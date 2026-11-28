@@ -28,6 +28,13 @@ createServer(async (req, res) => {
   const mathOnly = input.includes('仅公式');
   const parts = input.includes('替换讲解') ? ['新的完整讲解：这是替换后的版本。'] : mathOnly ? ['$', '\\frac{x', '}{2}', '$'] : input.includes('滚动回答') ? Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 段：${'阅读内容。'.repeat(70)}\n\n`) : splitMath ? ['先说明原理。\n\n', '$', '\\frac{x', '}{2}', '$', '\n\n公式之后继续说明。\n\n', '\\[\\sqrt{'] : slow ? Array.from({ length: 30 }, (_, i) => `部分回答 ${i + 1}。`) : ['本页主题：理解公式与图表。\n\n', '关键内容：\\(x^2+y^2\\)。\n\n\\[\nE=\\int_{-\\infty}^{\\infty}|x(t)|^2\\,dt\n\\]\n\n', '简要总结：结合原文继续提问。'];
   if (wait || feedback) await new Promise(resolve => setTimeout(resolve, input.includes('等待动画') ? 6500 : wait ? 1800 : 900));
+  // 「展示思考」: stream thinking (reasoning_content, as DeepSeek-style APIs do) before the answer text.
+  if (input.includes('展示思考')) {
+    for (const thought of ['先看本页标题与图表，', '再确认公式 $x^2+y^2$ 的含义。']) {
+      res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: { reasoning_content: thought }, finish_reason: null }] })}\n\n`);
+      await new Promise(resolve => setTimeout(resolve, 400));
+    }
+  }
   for (const part of parts) {
     if (res.destroyed) return;
     chunk(part); await new Promise(resolve => setTimeout(resolve, slow ? 350 : feedback ? 800 : 120));

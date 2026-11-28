@@ -257,3 +257,26 @@ test('scrolling up a long answer shows 「回到底部」 above the transparent 
     .toBeLessThan(40);
   await expect(jump).toHaveCount(0);
 });
+
+test('the model\'s thinking is kept collapsed above the answer, expands on demand and survives a refresh', async ({ page }) => {
+  await uploadDocument(page, { name: '思考.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Thinking') });
+  const input = page.getByRole('textbox', { name: '你的问题' });
+  await input.fill('展示思考：这一页讲什么？');
+  await input.press('Enter');
+  const answer = page.locator('[data-testid="message"].assistant').first();
+  const reasoning = answer.getByTestId('message-reasoning');
+  // Only thinking has arrived so far: the collapsed header says so.
+  await expect(reasoning.getByTestId('message-reasoning-toggle')).toContainText('思考中');
+  await expect(answer).toHaveAttribute('data-status', 'completed', { timeout: 15_000 });
+  await expect(answer.getByTestId('message-content')).toContainText('本页主题');
+  await expect(reasoning.getByTestId('message-reasoning-content')).toBeHidden();
+  await reasoning.getByTestId('message-reasoning-toggle').click();
+  await expect(reasoning.getByTestId('message-reasoning-content')).toContainText('先看本页标题与图表');
+  await expect(reasoning.getByTestId('message-reasoning-content').locator('.katex')).toHaveCount(1);
+
+  await page.reload();
+  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
+  const restored = page.locator('[data-testid="message"].assistant').first().getByTestId('message-reasoning');
+  await restored.getByTestId('message-reasoning-toggle').click();
+  await expect(restored.getByTestId('message-reasoning-content')).toContainText('再确认公式');
+});

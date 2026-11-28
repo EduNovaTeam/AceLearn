@@ -20,12 +20,19 @@ async function patchSettings(page: Page, patch: unknown) {
   expect(response.ok()).toBe(true);
 }
 
+/** Changes fields of the built-in default model row (the only one this test configures). */
+async function updateDefaultModel(page: Page, fields: Record<string, unknown>) {
+  const { settings } = await (await page.request.get('/api/settings')).json();
+  const [first, ...rest] = settings.models;
+  await patchSettings(page, { models: [{ ...first, ...fields }, ...rest] });
+}
+
 async function evidence(name: string, body: string) {
   await writeFile(test.info().outputPath(name), body);
   await test.info().attach(name, { body, contentType: 'text/plain' });
 }
 
-/** Sends a question and returns the answer text plus the raw /api/chat stream (to see tool chunks). */
+/** Sends a question and returns the answer, its thinking section and the raw /api/chat stream (to see tool chunks). */
 async function ask(page: Page, question: string) {
   const answers = page.getByTestId('chat-viewport').getByTestId('message');
   const before = await answers.count();
@@ -35,9 +42,10 @@ async function ask(page: Page, question: string) {
   const body = await (await streamed).text();
   await expect(page.getByTestId('composer-send')).toHaveAttribute('aria-label', '发送问题', { timeout: 180_000 });
   await expect(page.getByTestId('generation-feedback')).toHaveCount(0);
-  const answer = answers.nth(before + 1).getByTestId('message-content');
+  const message = answers.nth(before + 1);
+  const answer = message.getByTestId('message-content');
   await expect(answer).not.toBeEmpty();
-  return { text: await answer.innerText(), body };
+  return { text: await answer.innerText(), body, reasoning: message.getByTestId('message-reasoning') };
 }
 
 test('explains and answers with a real model, with and without tools, in both languages', async ({ page }) => {
@@ -65,15 +73,32 @@ test('explains and answers with a real model, with and without tools, in both la
   expect(withTools.text).toMatch(/y/i);
 
   // 3. Tool calls off: one request, nearby pages' text inlined, no tool chunks.
-  await patchSettings(page, { capabilities: { toolCalls: false } });
+  await updateDefaultModel(page, { toolCalls: false });
   const withoutTools = await ask(page, '再确认一次：第 3 页上的公式是什么？只回答公式。');
   await evidence('3-answer-no-tools.txt', `${withoutTools.text}\n\n--- stream ---\n${withoutTools.body}`);
   expect(withoutTools.body).not.toContain('read_pages');
   expect(withoutTools.text).toMatch(/x/i);
-  await patchSettings(page, { capabilities: { toolCalls: true } });
+  await updateDefaultModel(page, { toolCalls: true });
 
-  // 4. English UI → English explanation; image input off → text-only request still works.
-  await patchSettings(page, { language: 'en', capabilities: { imageInput: false } });
+  // 4. Thinking on: reasoning streams (also across the read_pages step), is shown collapsed and is kept after reload.
+  await updateDefaultModel(page, { reasoningEffort: 'low' });
+  const thinking = await ask(page, '第 2 页和第 3 页分别讲了什么？各用一句话。');
+  await expect(thinking.reasoning.getByTestId('message-reasoning-toggle')).toBeVisible();
+  await thinking.reasoning.getByTestId('message-reasoning-toggle').click();
+  const thought = await thinking.reasoning.getByTestId('message-reasoning-content').innerText();
+  await evidence('4-answer-thinking.txt', `${thinking.text}\n\n--- thinking ---\n${thought}\n\n--- stream ---\n${thinking.body}`);
+  expect(thinking.body).toContain('reasoning-delta');
+  expect(thought.replace(/\s+/g, '').length).toBeGreaterThan(20);
+  await page.reload();
+  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
+  const restored = page.getByTestId('chat-viewport').getByTestId('message-reasoning').last();
+  await restored.getByTestId('message-reasoning-toggle').click();
+  await expect(restored.getByTestId('message-reasoning-content')).toContainText(thought.trim().slice(0, 10));
+  await updateDefaultModel(page, { reasoningEffort: 'none' });
+
+  // 5. English UI → English explanation; image input off → text-only request still works.
+  await patchSettings(page, { language: 'en' });
+  await updateDefaultModel(page, { imageInput: false });
   await page.reload();
   await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
   await scrollToPage(page, 2);
@@ -82,10 +107,11 @@ test('explains and answers with a real model, with and without tools, in both la
   await page.getByTestId('explain-page').first().click();
   await expect(lecture(page)).toHaveAttribute('data-status', 'completed', { timeout: 180_000 });
   const english = await lecture(page).innerText();
-  await evidence('4-explanation-en-text-only.txt', english);
+  await evidence('5-explanation-en-text-only.txt', english);
   expect(english.replace(/\s+/g, '').length).toBeGreaterThan(80);
   expect((english.match(/[\u4e00-\u9fa5]/g) ?? []).length).toBeLessThan(english.length / 20);
-  await patchSettings(page, { language: 'auto', capabilities: { imageInput: true } });
+  await patchSettings(page, { language: 'auto' });
+  await updateDefaultModel(page, { imageInput: true });
 
   expect(errors).toEqual([]);
 });
