@@ -15,8 +15,8 @@ components, theme tokens and API wrappers, and ask the maintainer instead of gue
 ## Hard rules
 
 - Local only: the server listens on 127.0.0.1, checks `Host`, and rejects foreign `Origin`s on writes. Never add CORS, remote listeners, accounts, telemetry or cloud storage.
-- Model calls happen only when the user asks for an explanation or sends a question, and only to the endpoint configured in Settings. The API key never leaves the server process (settings responses expose `apiKeySet` only).
-- Every model capability stays optional: image input, tool calls and context compaction each have a setting, and the code must keep working with any of them turned off.
+- Model calls happen only when the user asks for an explanation or sends a question, and only to the endpoints configured in Settings. API keys are stored in the local database and returned only to the local settings UI (shown masked until revealed); never log them or send them anywhere else.
+- Every model capability stays optional: image input and tool calls are per model configuration, context compaction is global, and the code must keep working with any of them turned off.
 - Data lives in the data directory (`deckrush.db`, `documents/`, Chromium profile in `browser/`). Do not write elsewhere.
 - All user-visible text goes through `t()` with matching zh and en keys. Server error texts stay Chinese in code and get an English entry in `frontend/src/api/ServerTextCatalog.js` (`tests/server-text-catalog.test.ts` enforces it).
 - Styling uses Naive UI and the `--nw-*` theme tokens; icons from `@vicons/ionicons5`. No other component or CSS framework.
