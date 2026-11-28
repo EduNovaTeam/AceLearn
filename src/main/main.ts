@@ -116,7 +116,9 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     const running = server;
     server = null;
-    void running.close().finally(() => app.quit());
+    // Quit again from a later task: the close can finish inside this will-quit callback's microtask drain, while
+    // Electron still counts the first quit as in progress and would ignore an immediate app.quit().
+    void running.close().finally(() => setImmediate(() => app.quit()));
   });
   app.whenReady().then(start).catch((error: unknown) => {
     dialog.showErrorBox('DeckRush', `启动失败 / Failed to start:\n${error instanceof Error ? error.message : String(error)}\n\n${dataDir}`);
