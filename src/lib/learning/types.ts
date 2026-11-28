@@ -1,0 +1,35 @@
+/** Shapes shared by the /api/chat request validator and prompt builder (the browser sends the same JSON). */
+export type MessageStatus = 'pending' | 'streaming' | 'completed' | 'stopped' | 'error';
+export type RequestKind = 'explain' | 'question';
+export interface LearningMessage {
+  id: string;
+  documentId: string;
+  sequence: number;
+  role: 'user' | 'assistant';
+  pageNumber: number;
+  kind: RequestKind;
+  content: string;
+  status: MessageStatus;
+  requestId: string;
+  error?: string;
+}
+export interface PageMaterial {
+  pageNumber: number;
+  text: string;
+  image?: string;
+}
+export interface ChatRequest {
+  /** 客户端学习会话 id：模型上下文直接以它为主键落库，历史只在该会话首次出现时播种。 */
+  sessionId: string;
+  sessionTitle?: string;
+  documentId: string;
+  requestId: string;
+  pageNumber: number;
+  totalPages: number;
+  kind: RequestKind;
+  input: string;
+  currentPage: PageMaterial & { image: string };
+  /** 当前页上下最多 5 页（不含当前页）：explain 会随轮下发；question 只进 read_pages 注册表。 */
+  nearbyPages: PageMaterial[];
+  history: LearningMessage[];
+}

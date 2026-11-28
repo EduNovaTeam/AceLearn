@@ -1,0 +1,382 @@
+/**
+ * 学习数据落库：会话、课件原件（磁盘文件）、界面消息与侧栏/分栏偏好。
+ *
+ * - 会话 id、课件 documentId、消息 id 都由浏览器生成（crypto.randomUUID），服务端只校验格式。
+ * - 每个会话恰好一份课件原件（<dataDir>/documents/<id>.<pdf|pptx|docx>）；列表、搜索、打开会话都不读原件。
+ * - last_used_at：创建、打开、改名、保存阅读位置或消息时刷新。
+ * - 删除会话同时删除课件文件、界面消息与模型上下文（外键级联）。
+ */
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { documentsDir, type Db } from '@/server/db';
+
+export const DOCUMENT_MIME = {
+  pdf: 'application/pdf',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+} as const;
+export type DocumentType = keyof typeof DOCUMENT_MIME;
+/** 同前端 MAX_DOCUMENT_BYTES。 */
+export const MAX_DOCUMENT_BYTES = 100 * 1024 * 1024;
+const MAX_PAGES = 10_000;
+const MAX_MESSAGE_LENGTH = 200_000;
+export const MAX_MESSAGES_PER_WRITE = 200;
+
+/** 请求内容不合法（400）。 */
+export class LearningInputError extends Error {}
+/** 会话不存在（404）。 */
+export class LearningNotFoundError extends Error {}
+/** 归属冲突：位置/消息不属于该会话、会话 id 已被占用（409）。 */
+export class LearningConflictError extends Error {}
+
+export const SESSION_MISSING = '会话不存在或已被删除。';
+
+const Uuid = z.uuid().transform(value => value.toLowerCase());
+const Page = z.number().int().min(1).max(MAX_PAGES);
+const Offset = z.number().int().min(0).max(MAX_MESSAGE_LENGTH);
+/** 会话名称：去掉首尾空白后 1～80 个字符（同前端改名校验）。 */
+const SessionTitle = z.string().trim().refine(title => title.length > 0 && [...title].length <= 80);
+const NewSession = z.object({
+  id: Uuid, documentId: Uuid, title: SessionTitle, fileName: z.string().trim().min(1).max(255),
+  fileType: z.enum(['pdf', 'pptx', 'docx']), totalPages: Page,
+});
+const Panel = z.object({ collapsed: z.boolean(), width: z.number().min(0).max(10_000).transform(Math.round) });
+const SettingsPatch = z.object({ sidebarPinned: z.boolean().optional(), explanationPanel: Panel.optional(), chatPanel: Panel.optional() })
+  .refine(patch => Object.values(patch).some(value => value !== undefined));
+const Quote = z.object({
+  id: z.string().max(64), text: z.string().max(600), kind: z.enum(['page', 'explanation']), page: Page, start: Offset,
+  length: Offset, messageId: Uuid.optional(),
+});
+/** 浏览器提交的一条界面消息（形状同前端 LearningMessage）。 */
+const Message = z.object({
+  id: Uuid, documentId: Uuid, sequence: z.number().int().min(0).max(1_000_000), role: z.enum(['user', 'assistant']),
+  pageNumber: Page, kind: z.enum(['explain', 'question']), content: z.string().max(MAX_MESSAGE_LENGTH),
+  status: z.enum(['pending', 'streaming', 'completed', 'stopped', 'error']), requestId: Uuid,
+  error: z.string().max(2_000).optional(), quotes: z.array(Quote).max(4).optional(),
+});
+
+export type PanelPreferences = z.output<typeof Panel>;
+export type QuoteView = z.output<typeof Quote>;
+export type MessageView = z.output<typeof Message>;
+export type NewSessionInput = z.output<typeof NewSession>;
+export interface SessionView { id: string; title: string; customTitle: boolean; createdAt: number; updatedAt: number }
+export interface WorkspaceView {
+  sessionId: string; documentId: string; fileName: string; fileType: DocumentType; fileSize: number;
+  totalPages: number; currentPage: number;
+}
+export interface LearningSettings { sidebarPinned: boolean; explanationPanel: PanelPreferences | null; chatPanel: PanelPreferences | null }
+export interface SessionSearchRow {
+  id: string; title: string; fileName: string; fileType: DocumentType; updatedAt: number; messageCount: number;
+  matchKind: 'title' | 'file' | 'message'; snippet: string;
+}
+
+/** 校验失败统一报 400 文案。 */
+export function parse<T extends z.ZodType>(schema: T, value: unknown, message: string): z.output<T> {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new LearningInputError(message);
+  return parsed.data;
+}
+
+export function isUuid(value: unknown): value is string {
+  return Uuid.safeParse(value).success;
+}
+
+export function sessionTitle(value: unknown): string {
+  return parse(SessionTitle, value, '会话名称需为 1～80 个字符。');
+}
+
+/** 上传的原件与声明的类型一致：PDF 以 %PDF- 开头，PPTX / DOCX 是 ZIP 包。 */
+export function matchesDocumentType(content: Uint8Array, type: DocumentType): boolean {
+  if (type === 'pdf') return content.length >= 5 && Buffer.from(content.subarray(0, 5)).toString('latin1') === '%PDF-';
+  return content.length >= 4 && content[0] === 0x50 && content[1] === 0x4b && content[2] === 0x03 && content[3] === 0x04;
+}
+
+/** 新会话的元数据（课件原件另行校验）；名称不合法时报名称文案。 */
+export function newSessionInput(value: unknown): NewSessionInput {
+  const parsed = NewSession.safeParse(value);
+  if (parsed.success) return parsed.data;
+  if (parsed.error.issues.some(issue => issue.path[0] === 'title')) sessionTitle(undefined);
+  throw new LearningInputError('会话信息无效。');
+}
+
+export function documentPath(dataDir: string, sessionId: string, fileType: DocumentType): string {
+  return join(documentsDir(dataDir), `${sessionId}.${fileType}`);
+}
+
+function writeDocument(dataDir: string, sessionId: string, fileType: DocumentType, content: Uint8Array): void {
+  mkdirSync(documentsDir(dataDir), { recursive: true });
+  const target = documentPath(dataDir, sessionId, fileType);
+  const temporary = `${target}.tmp-${randomUUID()}`;
+  writeFileSync(temporary, content, { mode: 0o600 });
+  renameSync(temporary, target);
+}
+
+function removeDocument(dataDir: string, sessionId: string, fileType: DocumentType): void {
+  rmSync(documentPath(dataDir, sessionId, fileType), { force: true });
+}
+
+function storedPanel(raw: unknown): PanelPreferences | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const parsed = Panel.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch { return null; }
+}
+
+interface SessionRow {
+  id: string; title: string; custom_title: number; created_at: number; updated_at: number;
+}
+interface WorkspaceRow extends SessionRow {
+  document_id: string; file_name: string; file_type: DocumentType; file_size: number; total_pages: number; current_page: number;
+}
+
+function sessionView(row: SessionRow): SessionView {
+  return {
+    id: String(row.id), title: String(row.title), customTitle: Number(row.custom_title) === 1,
+    createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
+  };
+}
+
+function messageView(row: Record<string, unknown>, documentId: string): MessageView {
+  let quotes: QuoteView[] | undefined;
+  if (typeof row['quotes_json'] === 'string' && row['quotes_json']) {
+    try {
+      const parsed = z.array(Quote).safeParse(JSON.parse(row['quotes_json']));
+      quotes = parsed.success ? parsed.data : undefined;
+    } catch { quotes = undefined; }
+  }
+  return {
+    id: String(row['id']), documentId, sequence: Number(row['sequence']), role: row['role'] as MessageView['role'],
+    pageNumber: Number(row['page_number']), kind: row['kind'] as MessageView['kind'], content: String(row['content']),
+    status: row['status'] as MessageView['status'], requestId: String(row['request_id']),
+    ...(typeof row['error'] === 'string' && row['error'] ? { error: row['error'] } : {}),
+    ...(quotes?.length ? { quotes } : {}),
+  };
+}
+
+const SESSION_COLUMNS = 'id, title, custom_title, created_at, updated_at';
+
+/** 侧栏会话列表：最近更新在前。 */
+export function listSessions(db: Db): SessionView[] {
+  return db.all<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY updated_at DESC, id ASC`).map(sessionView);
+}
+
+/** 启动时：上次没走完的生成（页面关闭、断网）不会再有人写回，标成「已停止」。 */
+export function stopUnfinishedMessages(db: Db, now = Date.now()): number {
+  return db.run("UPDATE messages SET status = 'stopped', updated_at = ? WHERE status IN ('pending', 'streaming')", [now]).changes;
+}
+
+export function readSettings(db: Db): LearningSettings {
+  const row = db.get<{ sidebar_pinned: number; explanation_panel_json: string | null; chat_panel_json: string | null }>(
+    'SELECT sidebar_pinned, explanation_panel_json, chat_panel_json FROM learning_settings WHERE id = 1',
+  );
+  return {
+    sidebarPinned: row ? Number(row.sidebar_pinned) !== 0 : true,
+    explanationPanel: storedPanel(row?.explanation_panel_json),
+    chatPanel: storedPanel(row?.chat_panel_json),
+  };
+}
+
+/** 部分更新：只改请求里出现的键。 */
+export function saveSettings(db: Db, patch: unknown, now = Date.now()): LearningSettings {
+  const updates = parse(SettingsPatch, patch, '布局偏好无效。');
+  return db.transaction(() => {
+    db.run('INSERT INTO learning_settings (id, sidebar_pinned, updated_at) VALUES (1, 1, ?) ON CONFLICT (id) DO NOTHING', [now]);
+    const next = { ...readSettings(db), ...updates };
+    db.run(
+      'UPDATE learning_settings SET sidebar_pinned = ?, explanation_panel_json = ?, chat_panel_json = ?, updated_at = ? WHERE id = 1',
+      [next.sidebarPinned, next.explanationPanel ? JSON.stringify(next.explanationPanel) : null,
+        next.chatPanel ? JSON.stringify(next.chatPanel) : null, now],
+    );
+    return next;
+  });
+}
+
+/** 上传课件建会话：先原子写原件，再写元数据；元数据失败时清理文件。 */
+export function createSession(db: Db, dataDir: string, input: NewSessionInput, content: Uint8Array, now = Date.now()): SessionView {
+  if (content.length === 0) throw new LearningInputError('课件文件为空。');
+  if (content.length > MAX_DOCUMENT_BYTES) throw new LearningInputError('课件超过 100 MB，请选择较小的文件。');
+  if (!matchesDocumentType(content, input.fileType)) throw new LearningInputError('课件内容与文件类型不符。');
+  if (db.get('SELECT 1 FROM sessions WHERE id = ? OR document_id = ?', [input.id, input.documentId])) {
+    throw new LearningConflictError('会话已存在。');
+  }
+  writeDocument(dataDir, input.id, input.fileType, content);
+  try {
+    db.run(
+      `INSERT INTO sessions (id, title, custom_title, document_id, file_name, file_type, file_size, total_pages,
+         current_page, created_at, updated_at, last_used_at)
+       VALUES (?, ?, 0, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+      [input.id, input.title, input.documentId, input.fileName, input.fileType, content.length, input.totalPages, now, now, now],
+    );
+  } catch (cause) {
+    removeDocument(dataDir, input.id, input.fileType);
+    if (cause instanceof Error && /UNIQUE|constraint/i.test(cause.message)) throw new LearningConflictError('会话已存在。');
+    throw cause;
+  }
+  return { id: input.id, title: input.title, customTitle: false, createdAt: now, updatedAt: now };
+}
+
+/** 打开会话：会话、课件信息（不含原件）与全部界面消息；同时刷新 last_used_at。 */
+export function openSession(db: Db, sessionId: string, now = Date.now()): {
+  session: SessionView; workspace: WorkspaceView; messages: MessageView[];
+} | null {
+  if (!isUuid(sessionId)) return null;
+  return db.transaction(() => {
+    const row = db.get<WorkspaceRow>(
+      `UPDATE sessions SET last_used_at = ? WHERE id = ?
+       RETURNING ${SESSION_COLUMNS}, document_id, file_name, file_type, file_size, total_pages, current_page`,
+      [now, sessionId],
+    );
+    if (!row) return null;
+    const documentId = String(row.document_id);
+    const messages = db.all(
+      `SELECT id, sequence, role, page_number, kind, content, quotes_json, status, error, request_id
+       FROM messages WHERE session_id = ? ORDER BY sequence ASC, id ASC`,
+      [sessionId],
+    );
+    return {
+      session: sessionView(row),
+      workspace: {
+        sessionId: String(row.id), documentId, fileName: String(row.file_name), fileType: row.file_type,
+        fileSize: Number(row.file_size), totalPages: Number(row.total_pages), currentPage: Number(row.current_page),
+      },
+      messages: messages.map(message => messageView(message, documentId)),
+    };
+  });
+}
+
+/** 课件原件（打开会话时下载）。 */
+export function readDocument(db: Db, dataDir: string, sessionId: string): { content: Uint8Array; fileType: DocumentType } | null {
+  if (!isUuid(sessionId)) return null;
+  const row = db.get<{ file_type: DocumentType }>('SELECT file_type FROM sessions WHERE id = ?', [sessionId]);
+  if (!row) return null;
+  try {
+    return { content: readFileSync(documentPath(dataDir, sessionId, row.file_type)), fileType: row.file_type };
+  } catch {
+    return null;
+  }
+}
+
+export function renameSession(db: Db, sessionId: string, title: string, now = Date.now()): SessionView {
+  const row = isUuid(sessionId)
+    ? db.get<SessionRow>(
+      `UPDATE sessions SET title = ?, custom_title = 1, updated_at = ?, last_used_at = ?
+       WHERE id = ? RETURNING ${SESSION_COLUMNS}`,
+      [title, now, now, sessionId],
+    )
+    : undefined;
+  if (!row) throw new LearningNotFoundError('会话不存在。');
+  return sessionView(row);
+}
+
+function lockSession(db: Db, sessionId: string): { documentId: string; totalPages: number } {
+  const row = isUuid(sessionId)
+    ? db.get<{ document_id: string; total_pages: number }>('SELECT document_id, total_pages FROM sessions WHERE id = ?', [sessionId])
+    : undefined;
+  if (!row) throw new LearningNotFoundError(SESSION_MISSING);
+  return { documentId: String(row.document_id), totalPages: Number(row.total_pages) };
+}
+
+/** 阅读位置（聚焦页）；不改变列表排序。 */
+export function savePosition(db: Db, sessionId: string, documentId: unknown, page: unknown, now = Date.now()): void {
+  db.transaction(() => {
+    const session = lockSession(db, sessionId);
+    if (typeof documentId !== 'string' || documentId.toLowerCase() !== session.documentId) {
+      throw new LearningConflictError('阅读位置不属于当前会话。');
+    }
+    const currentPage = parse(Page, page, '页码无效。');
+    if (currentPage > session.totalPages) throw new LearningInputError('页码无效。');
+    db.run('UPDATE sessions SET current_page = ?, last_used_at = ? WHERE id = ?', [currentPage, now, sessionId]);
+  });
+}
+
+/** 写入/覆盖一批界面消息；消息一经写入就固定归属于该会话。 */
+export function saveMessages(db: Db, sessionId: string, values: unknown, now = Date.now()): number {
+  const messages = parse(z.array(Message).max(MAX_MESSAGES_PER_WRITE), values, '消息内容无效。');
+  return db.transaction(() => {
+    const session = lockSession(db, sessionId);
+    for (const message of messages) {
+      if (message.documentId !== session.documentId) throw new LearningConflictError('消息不属于当前会话。');
+      if (message.pageNumber > session.totalPages) throw new LearningInputError('页码无效。');
+      const { changes } = db.run(
+        `INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, quotes_json, status, error,
+           request_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET sequence = excluded.sequence, role = excluded.role, page_number = excluded.page_number,
+           kind = excluded.kind, content = excluded.content, quotes_json = excluded.quotes_json, status = excluded.status,
+           error = excluded.error, request_id = excluded.request_id, updated_at = excluded.updated_at
+         WHERE messages.session_id = excluded.session_id`,
+        [message.id, sessionId, message.sequence, message.role, message.pageNumber, message.kind, message.content,
+          message.quotes?.length ? JSON.stringify(message.quotes) : null, message.status, message.error || null, message.requestId, now],
+      );
+      if (!changes) throw new LearningConflictError('消息归属不可修改。');
+    }
+    if (messages.length) db.run('UPDATE sessions SET updated_at = ?, last_used_at = ? WHERE id = ?', [now, now, sessionId]);
+    return messages.length;
+  });
+}
+
+/** 删除会话、课件原件、界面消息与模型上下文（外键级联）。 */
+export function deleteSession(db: Db, dataDir: string, sessionId: string): void {
+  if (!isUuid(sessionId)) throw new LearningNotFoundError('会话不存在。');
+  const row = db.get<{ file_type: DocumentType }>('SELECT file_type FROM sessions WHERE id = ?', [sessionId]);
+  if (!row) throw new LearningNotFoundError('会话不存在。');
+  db.run('DELETE FROM sessions WHERE id = ?', [sessionId]);
+  removeDocument(dataDir, sessionId, row.file_type);
+}
+
+const SNIPPET_RADIUS = 40;
+const SEARCH_LIMIT = 50;
+
+/** 第一处命中左右各 radius 个字符的单行摘录（同原前端 matchSnippet）。 */
+export function matchSnippet(text: string, query: string, radius = SNIPPET_RADIUS): string {
+  const raw = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const index = raw.toLowerCase().indexOf(query.toLowerCase());
+  if (index < 0) return '';
+  const start = Math.max(0, index - radius);
+  const end = Math.min(raw.length, index + query.length + radius);
+  return `${start > 0 ? '…' : ''}${raw.slice(start, end)}${end < raw.length ? '…' : ''}`;
+}
+
+function likePattern(query: string): string {
+  return `%${query.replace(/[\\%_]/g, char => `\\${char}`)}%`;
+}
+
+/**
+ * 侧栏「搜索聊天」：空查询返回最近会话；否则依次按会话名、课件文件名、消息正文（问答与讲解）
+ * 匹配，最近更新在前。messageCount 只数问答（讲解不算对话）。
+ */
+export function searchSessions(db: Db, query: unknown): SessionSearchRow[] {
+  const q = typeof query === 'string' ? query.trim().slice(0, 200) : '';
+  const count = "(SELECT count(*) FROM messages m WHERE m.session_id = s.id AND m.kind <> 'explain' AND m.content <> '')";
+  const base = `SELECT s.id, s.title, s.file_name, s.file_type, s.updated_at, ${count} AS message_count`;
+  const toRow = (row: Record<string, unknown>, matchKind: SessionSearchRow['matchKind'], snippet: string): SessionSearchRow => ({
+    id: String(row['id']), title: String(row['title']), fileName: String(row['file_name']), fileType: row['file_type'] as DocumentType,
+    updatedAt: Number(row['updated_at']), messageCount: Number(row['message_count']), matchKind, snippet,
+  });
+  if (!q) {
+    const rows = db.all(`${base} FROM sessions s ORDER BY s.updated_at DESC, s.id ASC LIMIT ${SEARCH_LIMIT}`);
+    return rows.map(row => toRow(row, 'title', ''));
+  }
+  const pattern = likePattern(q);
+  const rows = db.all(
+    `${base},
+       CASE WHEN s.title LIKE ? ESCAPE '\\' THEN 'title' WHEN s.file_name LIKE ? ESCAPE '\\' THEN 'file' ELSE 'message' END AS match_kind,
+       CASE WHEN s.title LIKE ? ESCAPE '\\' OR s.file_name LIKE ? ESCAPE '\\' THEN NULL ELSE
+         (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.content LIKE ? ESCAPE '\\'
+          ORDER BY m.sequence ASC, m.id ASC LIMIT 1) END AS matched_content
+     FROM sessions s
+     WHERE s.title LIKE ? ESCAPE '\\' OR s.file_name LIKE ? ESCAPE '\\'
+       OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.content LIKE ? ESCAPE '\\')
+     ORDER BY s.updated_at DESC, s.id ASC LIMIT ${SEARCH_LIMIT}`,
+    [pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern],
+  );
+  return rows.map((row) => {
+    const kind = row['match_kind'] as SessionSearchRow['matchKind'];
+    if (kind === 'file') return toRow(row, kind, String(row['file_name']));
+    if (kind === 'message') return toRow(row, kind, matchSnippet(String(row['matched_content'] ?? ''), q));
+    return toRow(row, kind, '');
+  });
+}

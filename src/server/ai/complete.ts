@@ -1,0 +1,63 @@
+/** 一次性文本调用（上下文压缩）：同一 OpenAI 兼容连接，收齐正文与 provider 用量后返回。 */
+import { streamText, type ModelMessage } from 'ai';
+import { ChatContextCompactionError, type CompactionPrompt, type CompactionRunner } from '@/server/chat/compaction';
+import type { ResolvedModel } from '@/server/settings';
+import { createLanguageModel, modelRequestOptions } from './model';
+
+export interface CompletionUsage { inputTokens: number; outputTokens: number; totalTokens: number }
+export interface CompletionResult {
+  text: string;
+  /** provider 未回报用量时为 null。 */
+  usage: CompletionUsage | null;
+  finishReason: string;
+  modelName: string;
+}
+export interface CompletionOptions {
+  system?: string;
+  messages: ModelMessage[];
+  maxOutputTokens: number;
+  temperature?: number;
+  abortSignal?: AbortSignal;
+}
+
+export async function completeText(model: ResolvedModel, options: CompletionOptions): Promise<CompletionResult> {
+  const result = streamText({
+    model: createLanguageModel(model),
+    maxRetries: 0,
+    ...(options.system ? { system: options.system } : {}),
+    messages: options.messages,
+    maxOutputTokens: options.maxOutputTokens,
+    ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
+    ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
+    ...modelRequestOptions(model),
+  });
+  const [text, usage, finishReason] = await Promise.all([result.text, result.totalUsage, result.finishReason]);
+  const input = usage?.inputTokens ?? 0, output = usage?.outputTokens ?? 0;
+  const total = usage?.totalTokens ?? input + output;
+  return {
+    text,
+    usage: total > 0 ? { inputTokens: input, outputTokens: output, totalTokens: total } : null,
+    finishReason: String(finishReason),
+    modelName: model.modelId,
+  };
+}
+
+/** 压缩 runner：功能模型未配置时抛压缩错误（调用方按「本轮不压缩」降级）。 */
+export function createCompactionRunner(resolve: () => ResolvedModel | null): CompactionRunner {
+  return async (prompt: CompactionPrompt) => {
+    const model = resolve();
+    if (!model) throw new ChatContextCompactionError('尚未配置用于上下文压缩的模型。');
+    let result: CompletionResult;
+    try {
+      result = await completeText(model, {
+        system: prompt.system,
+        messages: prompt.messages,
+        maxOutputTokens: prompt.maxTokens,
+        temperature: 0.1,
+      });
+    } catch (cause) {
+      throw new ChatContextCompactionError(`上下文压缩模型调用失败：${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+    return { text: result.text, reportedInputTokens: result.usage?.inputTokens ?? 0 };
+  };
+}

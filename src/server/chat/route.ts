@@ -1,0 +1,215 @@
+/**
+ * POST /api/chat：讲解（单次直连）与提问（AI SDK 工具循环，最多两次模型请求）。
+ * 客户端断开时通过 request.signal / 响应 close 中止上游请求。
+ */
+import {
+  consumeStream, createUIMessageStream, createUIMessageStreamResponse, isStepCount, streamText,
+} from 'ai';
+import type { Hono } from 'hono';
+import type { PromptLanguage } from '@/lib/ai/context';
+import { modelConfiguration } from '@/lib/ai/provider';
+import { readRequest } from '@/lib/ai/request';
+import type { ChatRequest } from '@/lib/learning/types';
+import { createCompactionRunner } from '@/server/ai/complete';
+import { createLanguageModel, modelRequestOptions } from '@/server/ai/model';
+import type { AppBindings, AppContext } from '@/server/app';
+import { envInt } from '@/server/config';
+import { fail } from '@/server/http/respond';
+import { ChatContextBudgetError, recordProviderUsage } from './compaction';
+import { prepareChatContext, toModelMessages, type PreparedContext } from './context';
+import { appendChatMessage, finishChatMessage, seedChatSessionFromClient, type ChatMessageStatus } from './store';
+import { createReadPagesTool, type ReadPagesState } from './tools';
+
+const MODEL_FAILURE = '模型请求失败或超时，请检查模型配置和网络后再次提问。';
+const SESSION_MISSING = '会话不存在或已被删除。';
+const STREAM_HEADERS = { 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' };
+
+/** read_pages 可用的 token 预算：不超过上限，且给第二次模型请求留出输入余量。 */
+function readPagesBudget(prepared: PreparedContext): number {
+  const cap = envInt('AGENT_READ_PAGES_TOKEN_BUDGET', 12_000, 0, 200_000);
+  return Math.max(0, Math.min(cap, prepared.inputBudget - prepared.estimatedTokens - 1024));
+}
+
+function promptLanguage(header: string | undefined): PromptLanguage {
+  return (header ?? '').trim().toLowerCase().startsWith('en') ? 'en' : 'zh';
+}
+
+interface TurnRecord { sessionId: string; userMessageId: number; answerMessageId: number }
+
+interface SettleSource {
+  text: PromiseLike<string>;
+  totalUsage: PromiseLike<{ inputTokens?: number } | undefined>;
+  finishReason: PromiseLike<unknown>;
+}
+
+/** 回答结束（完成、出错或客户端中断）后写回正文与最终状态，并校准 checkpoint 用量。 */
+async function settleTurn(
+  db: AppContext['db'],
+  turn: TurnRecord,
+  modelId: string,
+  prepared: PreparedContext,
+  result: SettleSource,
+  clientAbort: AbortController,
+): Promise<void> {
+  const [textResult, usageResult, reasonResult] = await Promise.allSettled([result.text, result.totalUsage, result.finishReason]);
+  const text = textResult.status === 'fulfilled' ? textResult.value : '';
+  const usage = usageResult.status === 'fulfilled' ? usageResult.value : undefined;
+  const reason = reasonResult.status === 'fulfilled' ? String(reasonResult.value) : 'error';
+  const status: ChatMessageStatus = reason === 'length' || (clientAbort.signal.aborted && reason !== 'stop')
+    ? 'stopped'
+    : reason === 'stop' ? 'done' : 'failed';
+  finishChatMessage(db, turn.answerMessageId, { text, status });
+  const promptTokens = usage?.inputTokens ?? 0;
+  if (promptTokens > 0) {
+    try {
+      recordProviderUsage(db, turn.sessionId, {
+        modelName: modelId,
+        promptMessages: [{ role: 'system', content: prepared.system }, ...prepared.history, { role: 'user', content: prepared.current.text }],
+        promptTokens,
+        throughMessageId: turn.userMessageId,
+      });
+    } catch (cause) {
+      console.warn('[CHAT] 用量校准失败：', cause);
+    }
+  }
+}
+
+export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext): void {
+  const { db } = context;
+
+  app.post('/api/chat', async (c) => {
+    let payload: ChatRequest;
+    try { payload = await readRequest(c.req.raw); } catch (cause) {
+      return fail(cause instanceof Error ? cause.message : '请求无效。', 400);
+    }
+
+    const settings = context.settings.get();
+    const model = context.settings.resolve(payload.kind);
+    if (!model) return fail('尚未配置模型，请在「设置 → 模型」中填写接口地址、API Key 和模型。', 409);
+    if (!db.get('SELECT 1 FROM sessions WHERE id = ?', [payload.sessionId])) return fail(SESSION_MISSING, 404);
+
+    const outgoing = c.env?.outgoing;
+    const clientAbort = new AbortController();
+    const onClose = () => { if (!outgoing || !outgoing.writableEnded) clientAbort.abort(); };
+    outgoing?.once('close', onClose);
+    c.req.raw.signal.addEventListener('abort', () => clientAbort.abort(), { once: true });
+    const configured = modelConfiguration();
+    const signal = AbortSignal.any([clientAbort.signal, AbortSignal.timeout(configured.timeoutMs)]);
+    const language = promptLanguage(c.req.header('accept-language'));
+
+    seedChatSessionFromClient(db, payload.sessionId, payload.history);
+    const userMessageId = appendChatMessage(db, {
+      sessionId: payload.sessionId, role: 'user', text: payload.input, kind: payload.kind,
+      page: payload.pageNumber, requestId: payload.requestId, status: 'done',
+    });
+    const answer = (status: ChatMessageStatus) => appendChatMessage(db, {
+      sessionId: payload.sessionId, role: 'assistant', text: '', kind: payload.kind,
+      page: payload.pageNumber, requestId: payload.requestId, status,
+    });
+
+    let prepared: PreparedContext;
+    try {
+      prepared = await prepareChatContext(db, {
+        db,
+        sessionId: payload.sessionId,
+        currentUserMessageId: userMessageId,
+        request: payload,
+        modelId: model.modelId,
+        contextWindowTokens: settings.model.contextWindowTokens,
+        language,
+        capabilities: settings.capabilities,
+        compaction: {
+          modelName: context.settings.resolve('compaction')?.modelId ?? model.modelId,
+          contextWindowTokens: settings.model.contextWindowTokens,
+          runner: createCompactionRunner(() => context.settings.resolve('compaction')),
+        },
+      });
+    } catch (cause) {
+      answer('failed');
+      if (cause instanceof ChatContextBudgetError) return fail(cause.message, 503);
+      throw cause;
+    }
+
+    const answerMessageId = answer('streaming');
+    const turn: TurnRecord = { sessionId: payload.sessionId, userMessageId, answerMessageId };
+    const { system, messages } = toModelMessages(prepared);
+    const activeModel = createLanguageModel(model);
+
+    const failTurn = (cause: unknown): Response => {
+      console.warn('[CHAT] model request failed before output:', cause);
+      finishChatMessage(db, answerMessageId, { text: '', status: clientAbort.signal.aborted ? 'stopped' : 'failed' });
+      outgoing?.off('close', onClose);
+      return fail(MODEL_FAILURE, 503);
+    };
+
+    if (payload.kind === 'explain') {
+      try {
+        const result = streamText({
+          model: activeModel,
+          system,
+          messages,
+          maxOutputTokens: configured.explainOutputTokens,
+          maxRetries: 0,
+          abortSignal: signal,
+          ...modelRequestOptions(model),
+        });
+        const stream = createUIMessageStream({
+          execute: ({ writer }) => {
+            writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE }));
+            void settleTurn(db, turn, model.modelId, prepared, result, clientAbort).catch(cause => console.warn('[CHAT] settle failed:', cause));
+          },
+          onError: () => MODEL_FAILURE,
+        });
+        return createUIMessageStreamResponse({
+          stream,
+          consumeSseStream: ({ stream: sse }) => consumeStream({ stream: sse, abortSignal: clientAbort.signal }),
+          headers: STREAM_HEADERS,
+        });
+      } catch (cause) {
+        return failTurn(cause);
+      }
+    }
+
+    const toolState: ReadPagesState = {
+      referencePage: payload.pageNumber,
+      totalPages: payload.totalPages,
+      pages: prepared.pageLibrary,
+      budgetTokens: readPagesBudget(prepared),
+    };
+    const toolCalls = settings.capabilities.toolCalls;
+    try {
+      const result = streamText({
+        model: activeModel,
+        system,
+        messages,
+        maxOutputTokens: configured.outputTokens,
+        maxRetries: 0,
+        abortSignal: signal,
+        ...(toolCalls
+          ? {
+            tools: { read_pages: createReadPagesTool(toolState, language) },
+            activeTools: ['read_pages'],
+            stopWhen: isStepCount(2),
+            // 第二次模型请求不再提供工具：第一步可以读页，第二步必须直接作答。
+            prepareStep: ({ stepNumber }: { stepNumber: number }) => stepNumber === 0 ? {} : { activeTools: [] },
+          }
+          : {}),
+        ...modelRequestOptions(model),
+      });
+      const stream = createUIMessageStream({
+        execute: ({ writer }) => {
+          writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE }));
+          void settleTurn(db, turn, model.modelId, prepared, result, clientAbort).catch(cause => console.warn('[CHAT] settle failed:', cause));
+        },
+        onError: () => MODEL_FAILURE,
+      });
+      return createUIMessageStreamResponse({
+        stream,
+        consumeSseStream: ({ stream: sse }) => consumeStream({ stream: sse, abortSignal: clientAbort.signal }),
+        headers: STREAM_HEADERS,
+      });
+    } catch (cause) {
+      return failTurn(cause);
+    }
+  });
+}
