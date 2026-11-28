@@ -1,0 +1,40 @@
+# Unsigned builds that run without installation:
+# Windows portable .exe, macOS .app in a zip, Linux AppImage.
+appId: io.github.edunovateam.deckrush
+productName: DeckRush
+copyright: Copyright (C) 2026 白鞋油 (professor-lee)
+directories:
+  output: release
+  buildResources: build
+files:
+  - package.json
+  - dist-electron/**
+  - frontend/dist/**
+  - LICENSE
+  - THIRD_PARTY_NOTICES.md
+asar: true
+win:
+  icon: build/icon.ico
+  target:
+    - target: portable
+      arch: [x64]
+portable:
+  artifactName: ${productName}-${version}-win-x64-portable.${ext}
+mac:
+  icon: build/icon.png
+  category: public.app-category.education
+  # Ad-hoc signature only (Apple Silicon refuses unsigned code); no Developer ID, no notarization.
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+  target:
+    - target: zip
+      arch: [arm64, x64]
+  artifactName: ${productName}-${version}-mac-${arch}.${ext}
+linux:
+  icon: build/icon.png
+  category: Education
+  target:
+    - target: AppImage
+      arch: [x64]
+  artifactName: ${productName}-${version}-linux-${arch}.${ext}

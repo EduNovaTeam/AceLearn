@@ -1,0 +1,45 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*~
+
+# Logs
+*.log
+npm-debug.log*
+
+# Environment / secrets
+.env*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Dependencies and build output
+node_modules
+dist/
+dist-electron/
+release/
+*.tsbuildinfo
+frontend/public/pdfjs/
+
+# Tests
+coverage/
+playwright-report/
+test-results/
+
+# Local data (dev server data dir) and scratch files
+.data/
+tmp/
+*.tmp
+
+# Courseware samples are not committed; tests generate PDFs with pdf-lib
+*.pdf
+*.ppt
+*.pptx
+*.doc
+*.docx
