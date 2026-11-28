@@ -56,100 +56,153 @@
         </div>
 
         <div v-else-if="activeTab === 'model'" class="settings-panel model-panel">
-          <div class="setting-row model-row">
-            <div class="setting-row-text">
-              <div class="setting-title">{{ t('settings.model.baseUrl') }}</div>
-              <div class="setting-sub">{{ t('settings.model.baseUrlHelp') }}</div>
-            </div>
-            <NInput
-              class="model-input"
-              :value="form.baseUrl"
-              placeholder="https://api.example.com/v1"
-              :disabled="saving"
-              @update:value="(v) => { form.baseUrl = v }"
-              @blur="saveModelField('baseUrl', form.baseUrl.trim())"
-              @keyup.enter="saveModelField('baseUrl', form.baseUrl.trim())"
-            />
-          </div>
-
-          <div class="setting-row model-row">
-            <div class="setting-row-text">
-              <div class="setting-title">{{ t('settings.model.apiKey') }}</div>
-              <div class="setting-sub">{{ t('settings.model.apiKeyHelp') }}</div>
-            </div>
-            <div class="model-input key-control">
-              <NInput
-                type="password"
-                show-password-on="click"
-                :value="apiKeyDraft"
-                :placeholder="apiKeySet ? t('settings.model.keyReplace') : t('settings.model.keyPlaceholder')"
-                :disabled="saving"
-                data-testid="settings-api-key"
-                @update:value="(v) => { apiKeyDraft = v }"
-                @blur="saveApiKey"
-                @keyup.enter="saveApiKey"
-              />
-              <span v-if="apiKeySet" class="key-state">{{ t('settings.model.keySet') }}</span>
+          <div
+            v-for="row in rows"
+            :key="row.id"
+            class="model-card"
+            :data-testid="`settings-model-${row.id}`"
+          >
+            <div class="model-card-head">
+              <div class="model-card-title">
+                <span class="setting-title">{{ rowLabel(row) }}</span>
+              </div>
               <button
-                v-if="apiKeySet"
-                class="key-clear"
+                v-if="row.id !== 'default'"
                 type="button"
-                :disabled="saving"
-                data-testid="settings-api-key-clear"
-                @click="clearApiKey"
+                class="model-delete"
+                :class="{ 'is-confirming': confirmDeleteId === row.id }"
+                :data-testid="`settings-remove-${row.id}`"
+                @click="removeModel(row)"
               >
-                {{ t('settings.model.clearKey') }}
+                {{ confirmDeleteId === row.id ? t('settings.model.confirmDelete') : t('settings.model.deleteModel') }}
               </button>
             </div>
+
+            <div class="model-fields">
+              <div v-if="row.id !== 'default'" class="field">
+                <span class="field-label">{{ t('settings.model.name') }}</span>
+                <NInput
+                  :value="row.name"
+                  :placeholder="t('settings.model.namePlaceholder')"
+                  :data-testid="`settings-name-${row.id}`"
+                  @update:value="(value) => { row.name = value }"
+                  @blur="saveModels"
+                  @keyup.enter="saveModels"
+                />
+              </div>
+              <div class="field">
+                <span class="field-label">{{ t('settings.model.baseUrl') }}</span>
+                <NInput
+                  :value="row.baseUrl"
+                  placeholder="https://api.example.com/v1"
+                  :data-testid="`settings-base-url-${row.id}`"
+                  @update:value="(value) => { row.baseUrl = value }"
+                  @blur="saveModels"
+                  @keyup.enter="saveModels"
+                />
+                <span class="field-hint">{{ t('settings.model.baseUrlHelp') }}</span>
+              </div>
+              <div class="field">
+                <span class="field-label">{{ t('settings.model.apiKey') }}</span>
+                <div class="key-field">
+                  <NInput
+                    :type="keyVisible(row.id) ? 'text' : 'password'"
+                    :value="row.apiKey"
+                    :placeholder="t('settings.model.keyPlaceholder')"
+                    autocomplete="off"
+                    :data-testid="`settings-api-key-${row.id}`"
+                    @update:value="(value) => { row.apiKey = value }"
+                    @blur="saveModels"
+                    @keyup.enter="saveModels"
+                  />
+                  <button
+                    type="button"
+                    class="key-toggle"
+                    :aria-label="keyVisible(row.id) ? t('settings.model.hideKey') : t('settings.model.showKey')"
+                    :data-testid="`settings-api-key-reveal-${row.id}`"
+                    @click="toggleKey(row.id)"
+                  >
+                    <n-icon :size="16" :component="keyVisible(row.id) ? EyeOffOutline : EyeOutline" />
+                  </button>
+                </div>
+                <span class="field-hint">{{ t('settings.model.apiKeyHelp') }}</span>
+              </div>
+              <div class="field">
+                <span class="field-label">{{ t('settings.model.model') }}</span>
+                <NInput
+                  :value="row.model"
+                  :placeholder="t('settings.model.modelPlaceholder')"
+                  :data-testid="`settings-model-id-${row.id}`"
+                  @update:value="(value) => { row.model = value }"
+                  @blur="saveModels"
+                  @keyup.enter="saveModels"
+                />
+                <span class="field-hint">{{ t('settings.model.modelHelp') }}</span>
+              </div>
+              <div class="field">
+                <span class="field-label">{{ t('settings.model.contextWindow') }}</span>
+                <NInputNumber
+                  class="model-number"
+                  :value="row.contextWindowTokens"
+                  :min="8192"
+                  :max="2000000"
+                  :step="1024"
+                  :data-testid="`settings-context-window-${row.id}`"
+                  @update:value="(value) => { row.contextWindowTokens = value }"
+                  @blur="() => saveContextWindow(row)"
+                />
+                <span class="field-hint">{{ t('settings.model.contextWindowHelp') }}</span>
+              </div>
+              <div class="field">
+                <span class="field-label">{{ t('settings.model.reasoning') }}</span>
+                <NSelect
+                  :value="row.reasoningEffort"
+                  :options="reasoningOptions"
+                  :aria-label="t('settings.model.reasoning')"
+                  :data-testid="`settings-reasoning-${row.id}`"
+                  @update:value="(value) => { row.reasoningEffort = value; saveModels() }"
+                />
+                <span class="field-hint">{{ t('settings.model.reasoningHelp') }}</span>
+              </div>
+            </div>
+
+            <div class="model-capabilities">
+              <div class="model-switch">
+                <div class="setting-row-text">
+                  <div class="setting-title">{{ t('settings.model.imageInput') }}</div>
+                  <div class="setting-sub">{{ t('settings.model.imageInputHelp') }}</div>
+                </div>
+                <NSwitch
+                  :value="row.imageInput"
+                  :data-testid="`settings-image-${row.id}`"
+                  @update:value="(value) => { row.imageInput = value; saveModels() }"
+                />
+              </div>
+              <div class="model-switch">
+                <div class="setting-row-text">
+                  <div class="setting-title">{{ t('settings.model.toolCalls') }}</div>
+                  <div class="setting-sub">{{ t('settings.model.toolCallsHelp') }}</div>
+                </div>
+                <NSwitch
+                  :value="row.toolCalls"
+                  :data-testid="`settings-tools-${row.id}`"
+                  @update:value="(value) => { row.toolCalls = value; saveModels() }"
+                />
+              </div>
+            </div>
           </div>
 
-          <div class="setting-row model-row">
-            <div class="setting-row-text">
-              <div class="setting-title">{{ t('settings.model.model') }}</div>
-              <div class="setting-sub">{{ t('settings.model.modelHelp') }}</div>
-            </div>
-            <NInput
-              class="model-input"
-              :value="form.model"
-              :placeholder="t('settings.model.modelPlaceholder')"
-              :disabled="saving"
-              data-testid="settings-model-id"
-              @update:value="(v) => { form.model = v }"
-              @blur="saveModelField('model', form.model.trim())"
-              @keyup.enter="saveModelField('model', form.model.trim())"
-            />
-          </div>
-
-          <div class="setting-row model-row">
-            <div class="setting-row-text">
-              <div class="setting-title">{{ t('settings.model.contextWindow') }}</div>
-              <div class="setting-sub">{{ t('settings.model.contextWindowHelp') }}</div>
-            </div>
-            <NInputNumber
-              class="model-number"
-              :value="form.contextWindowTokens"
-              :min="8192"
-              :max="2000000"
-              :step="1024"
-              :disabled="saving"
-              @update:value="(v) => { form.contextWindowTokens = v }"
-              @blur="saveContextWindow"
-            />
-          </div>
-
-          <div class="setting-row model-row">
-            <div class="setting-row-text">
-              <div class="setting-title">{{ t('settings.model.reasoning') }}</div>
-              <div class="setting-sub">{{ t('settings.model.reasoningHelp') }}</div>
-            </div>
-            <NSelect
-              class="model-select"
-              :value="form.reasoningEffort"
-              :options="reasoningOptions"
-              :disabled="saving"
-              :aria-label="t('settings.model.reasoning')"
-              @update:value="saveReasoning"
-            />
+          <div class="model-add-row">
+            <n-button
+              secondary
+              size="small"
+              :loading="saving"
+              data-testid="settings-add-model"
+              @click="addModel"
+            >
+              <template #icon><n-icon :component="AddOutline" /></template>
+              {{ t('settings.model.addModel') }}
+            </n-button>
           </div>
 
           <div class="settings-subheader">
@@ -160,32 +213,27 @@
             <div class="setting-row-text">
               <div class="setting-title">{{ feature.label }}</div>
             </div>
-            <NInput
-              class="model-input"
-              :value="form.features[feature.key]"
-              :placeholder="t('settings.model.defaultModel')"
-              :disabled="saving"
+            <NSelect
+              class="model-select"
+              :value="features[feature.key]"
+              :options="modelOptions"
+              :loading="saving"
+              :aria-label="feature.label"
               :data-testid="`settings-feature-${feature.key}`"
-              @update:value="(v) => { form.features[feature.key] = v }"
-              @blur="saveFeature(feature.key, form.features[feature.key].trim())"
-              @keyup.enter="saveFeature(feature.key, form.features[feature.key].trim())"
+              @update:value="(value) => saveFeature(feature.key, value)"
             />
           </div>
 
-          <div class="settings-subheader">
-            <div class="setting-title">{{ t('settings.model.capabilities') }}</div>
-            <div class="setting-sub">{{ t('settings.model.capabilitiesHelp') }}</div>
-          </div>
-          <div v-for="capability in capabilityFields" :key="capability.key" class="setting-row">
+          <div class="setting-row">
             <div class="setting-row-text">
-              <div class="setting-title">{{ capability.label }}</div>
-              <div class="setting-sub">{{ capability.help }}</div>
+              <div class="setting-title">{{ t('settings.model.contextCompaction') }}</div>
+              <div class="setting-sub">{{ t('settings.model.contextCompactionHelp') }}</div>
             </div>
             <NSwitch
-              :value="capabilityValue(capability.key)"
-              :disabled="saving"
-              :data-testid="`settings-capability-${capability.key}`"
-              @update:value="(v) => saveCapability(capability.key, v)"
+              :value="compactionEnabled"
+              :loading="saving"
+              data-testid="settings-capability-contextCompaction"
+              @update:value="saveCompaction"
             />
           </div>
         </div>
@@ -197,8 +245,10 @@
 <script setup>
 import { t } from '@/i18n/Index.js'
 import { computed, reactive, ref, watch } from 'vue'
-import { NIcon, NInput, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
-import { CubeOutline, OptionsOutline, SparklesOutline } from '@vicons/ionicons5'
+import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
+import {
+  AddOutline, CubeOutline, EyeOffOutline, EyeOutline, OptionsOutline, SparklesOutline,
+} from '@vicons/ionicons5'
 import AppModal from '@/components/AppModal.vue'
 import ThemePicker from '@/components/MainPage-components/ThemePicker.vue'
 import { saveAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
@@ -238,55 +288,109 @@ const featureFields = computed(() => [
   { key: 'compaction', label: t('settings.model.featureCompaction') },
 ])
 
-const capabilityFields = computed(() => [
-  { key: 'imageInput', label: t('settings.model.imageInput'), help: t('settings.model.imageInputHelp') },
-  { key: 'toolCalls', label: t('settings.model.toolCalls'), help: t('settings.model.toolCallsHelp') },
-  { key: 'contextCompaction', label: t('settings.model.contextCompaction'), help: t('settings.model.contextCompactionHelp') },
-])
-
-// ── Model form (drafts mirrored from the stored settings) ──────────────────
+// ── Model rows (local drafts; the whole list is PUT on blur/change) ───────
 const DEFAULT_CONTEXT_WINDOW = 131072
-const form = reactive({
-  baseUrl: '',
-  model: '',
-  contextWindowTokens: DEFAULT_CONTEXT_WINDOW,
-  reasoningEffort: 'none',
-  features: { explain: '', question: '', compaction: '' },
-})
-const apiKeyDraft = ref('')
+const rows = ref([])
+const features = reactive({ explain: 'default', question: 'default', compaction: 'default' })
+const revealedKeys = ref(new Set())
+const confirmDeleteId = ref('')
+let rowsSynced = false
 
-function syncForm(value) {
-  const model = value?.model
-  if (!model) return
-  form.baseUrl = model.baseUrl || ''
-  form.model = model.model || ''
-  form.contextWindowTokens = Number(model.contextWindowTokens) || DEFAULT_CONTEXT_WINDOW
-  form.reasoningEffort = model.reasoningEffort || 'none'
-  form.features.explain = model.features?.explain || ''
-  form.features.question = model.features?.question || ''
-  form.features.compaction = model.features?.compaction || ''
-}
-watch(settings, syncForm, { immediate: true, deep: true })
-
-const apiKeySet = computed(() => Boolean(settings.value?.model?.apiKeySet))
-
-function capabilityValue(key) {
-  return Boolean(settings.value?.capabilities?.[key])
-}
-
-async function patch(payload) {
-  if (saving.value) return null
-  saving.value = true
-  try {
-    const result = await saveAppSettings(payload)
-    if (!result.ok) {
-      message.error(result.error || t('settings.model.saveFailed'))
-      return null
-    }
-    return result
-  } finally {
-    saving.value = false
+function newRow(overrides = {}) {
+  return {
+    id: crypto.randomUUID(),
+    name: '',
+    baseUrl: '',
+    apiKey: '',
+    model: '',
+    contextWindowTokens: DEFAULT_CONTEXT_WINDOW,
+    reasoningEffort: 'none',
+    imageInput: true,
+    toolCalls: true,
+    ...overrides,
   }
+}
+
+function normalizeRow(value, index) {
+  return {
+    id: value?.id === 'default' || index === 0 ? 'default' : String(value?.id ?? '') || crypto.randomUUID(),
+    name: String(value?.name ?? ''),
+    baseUrl: String(value?.baseUrl ?? ''),
+    apiKey: String(value?.apiKey ?? ''),
+    model: String(value?.model ?? ''),
+    contextWindowTokens: Number.isInteger(value?.contextWindowTokens) ? value.contextWindowTokens : DEFAULT_CONTEXT_WINDOW,
+    reasoningEffort: value?.reasoningEffort || 'none',
+    imageInput: value?.imageInput !== false,
+    toolCalls: value?.toolCalls !== false,
+  }
+}
+
+function syncRows(value) {
+  if (!value) return
+  const models = Array.isArray(value.models) && value.models.length ? value.models : [newRow({ id: 'default' })]
+  rows.value = models.map((row, index) => normalizeRow(row, index))
+  for (const key of ['explain', 'question', 'compaction']) {
+    features[key] = value.features?.[key] || 'default'
+  }
+  rowsSynced = true
+}
+
+watch(settings, (value) => {
+  if (props.show && !rowsSynced) syncRows(value)
+}, { immediate: true })
+
+watch(() => props.show, (open) => {
+  confirmDeleteId.value = ''
+  revealedKeys.value = new Set()
+  if (open) {
+    rowsSynced = false
+    syncRows(settings.value)
+  } else {
+    rowsSynced = false
+  }
+})
+
+const compactionEnabled = computed(() => settings.value?.capabilities?.contextCompaction !== false)
+
+const modelOptions = computed(() => rows.value.map(row => ({ value: row.id, label: rowLabel(row) })))
+
+function rowLabel(row) {
+  const name = String(row.name || '').trim()
+  if (name) return name
+  if (row.id === 'default') return t('settings.model.defaultName')
+  return String(row.model || '').trim() || t('settings.model.unnamed')
+}
+
+function serializeRows() {
+  return rows.value.map(row => ({
+    id: row.id,
+    name: String(row.name || ''),
+    baseUrl: String(row.baseUrl || ''),
+    apiKey: String(row.apiKey || ''),
+    model: String(row.model || ''),
+    contextWindowTokens: Number(row.contextWindowTokens) || DEFAULT_CONTEXT_WINDOW,
+    reasoningEffort: row.reasoningEffort || 'none',
+    imageInput: Boolean(row.imageInput),
+    toolCalls: Boolean(row.toolCalls),
+  }))
+}
+
+// One write at a time: PUT /api/settings replaces the whole list, so conflicting
+// in-flight patches must not race.
+let writeQueue = Promise.resolve()
+function patch(payload) {
+  const run = writeQueue.then(async () => {
+    saving.value = true
+    try {
+      const result = await saveAppSettings(payload)
+      if (!result.ok) message.error(result.error || t('settings.model.saveFailed'))
+      return result
+    } finally {
+      saving.value = false
+    }
+  })
+  writeQueue = run.then(() => undefined, () => undefined)
+  return run
 }
 
 async function saveLanguage(value) {
@@ -294,55 +398,70 @@ async function saveLanguage(value) {
   await patch({ language: value })
 }
 
-function saveModelField(key, value) {
-  if (value === (settings.value?.model?.[key] || '')) return
-  void patch({ model: { [key]: value } })
+async function saveModels() {
+  const result = await patch({ models: serializeRows() })
+  if (!result.ok) return
+  // Removing a row makes the server fall back any feature that referenced it.
+  const stored = result.settings?.features
+  for (const key of ['explain', 'question', 'compaction']) {
+    if (!rows.value.some(row => row.id === features[key])) features[key] = stored?.[key] || 'default'
+  }
 }
 
-async function saveApiKey() {
-  const key = apiKeyDraft.value.trim()
-  if (!key) return
-  const result = await patch({ model: { apiKey: key } })
-  if (result) apiKeyDraft.value = ''
-}
-
-async function clearApiKey() {
-  const result = await patch({ model: { apiKey: '' } })
-  if (result) apiKeyDraft.value = ''
-}
-
-function saveContextWindow() {
-  const value = Number(form.contextWindowTokens)
-  if (!Number.isFinite(value) || value < 8192 || value > 2000000) {
+function saveContextWindow(row) {
+  const value = Number(row.contextWindowTokens)
+  if (!Number.isInteger(value) || value < 8192 || value > 2000000) {
     message.error(t('settings.model.contextWindowInvalid'))
+    row.contextWindowTokens = DEFAULT_CONTEXT_WINDOW
+  }
+  void saveModels()
+}
+
+function addModel() {
+  if (rows.value.length >= 20) {
+    message.error(t('settings.model.maxModels'))
     return
   }
-  if (value === Number(settings.value?.model?.contextWindowTokens)) return
-  void patch({ model: { contextWindowTokens: value } })
+  rows.value = [...rows.value, newRow()]
+  void saveModels()
 }
 
-function saveReasoning(value) {
-  if (!value || value === settings.value?.model?.reasoningEffort) return
-  void patch({ model: { reasoningEffort: value } })
+function removeModel(row) {
+  if (row.id === 'default' || saving.value) return
+  if (confirmDeleteId.value !== row.id) {
+    confirmDeleteId.value = row.id
+    return
+  }
+  confirmDeleteId.value = ''
+  rows.value = rows.value.filter(item => item.id !== row.id)
+  void saveModels()
 }
 
-function saveFeature(key, value) {
-  if (value === (settings.value?.model?.features?.[key] || '')) return
-  void patch({ model: { features: { [key]: value } } })
+function keyVisible(id) {
+  return revealedKeys.value.has(id)
 }
 
-function saveCapability(key, value) {
-  if (Boolean(value) === capabilityValue(key)) return
-  void patch({ capabilities: { [key]: Boolean(value) } })
+function toggleKey(id) {
+  const next = new Set(revealedKeys.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  revealedKeys.value = next
 }
 
-watch(
-  () => props.show,
-  (open) => {
-    if (open) activeTab.value = 'general'
-  },
-  { immediate: true },
-)
+async function saveFeature(key, value) {
+  if (!value) return
+  const stored = settings.value?.features?.[key] || 'default'
+  features[key] = value
+  if (value === stored) return
+  const result = await patch({ features: { [key]: value } })
+  if (!result.ok) features[key] = stored
+}
+
+async function saveCompaction(value) {
+  const stored = compactionEnabled.value
+  if (Boolean(value) === stored) return
+  await patch({ capabilities: { contextCompaction: Boolean(value) } })
+}
 </script>
 
 <style scoped>
@@ -433,42 +552,36 @@ watch(
   font-size: 13px;
 }
 
-/* ── Model tab ───────────────────────────────────────────────────────── */
+/* ── Model rows ──────────────────────────────────────────────────────── */
 .model-panel {
-  padding-bottom: 8px;
+  padding: 12px 14px 18px;
+  gap: 12px;
 }
-.model-row {
-  align-items: center;
+.model-card {
+  border: 1px solid var(--nw-border-soft, #eef0f3);
+  border-radius: 12px;
+  padding: 12px 14px 10px;
+  background: var(--nw-bg-base, #fff);
 }
-.model-input {
-  flex: 0 0 300px;
-  width: 300px;
-  max-width: 56%;
-}
-.model-number {
-  width: 150px;
-  flex: 0 0 auto;
-}
-.model-select {
-  width: 150px;
-  flex: 0 0 auto;
-}
-.key-control {
-  position: relative;
+.model-card-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.model-card-title {
+  display: flex;
+  align-items: baseline;
   gap: 8px;
+  min-width: 0;
 }
-.key-state {
-  flex: 0 0 auto;
-  border-radius: 999px;
-  padding: 2px 9px;
-  background: var(--nw-primary-container, rgba(47, 107, 255, 0.12));
-  color: var(--nw-primary, #2f6bff);
-  font-size: 12px;
+.model-card-title .setting-title {
+  overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.key-clear {
+.model-delete {
   flex: 0 0 auto;
   border: 1px solid var(--nw-border, #e5e7eb);
   border-radius: 6px;
@@ -479,16 +592,95 @@ watch(
   cursor: pointer;
   white-space: nowrap;
 }
-.key-clear:hover {
+.model-delete:hover {
+  border-color: var(--nw-danger, #dc2626);
+  color: var(--nw-danger, #dc2626);
+}
+.model-delete.is-confirming {
+  border-color: var(--nw-danger, #dc2626);
+  background: var(--nw-danger, #dc2626);
+  color: var(--nw-primary-fg, #fff);
+}
+.model-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nw-text-secondary, #5a6470);
+}
+.field-hint {
+  font-size: 11.5px;
+  color: var(--nw-text-tertiary, #8a94a6);
+  line-height: 1.45;
+}
+.model-number { width: 100%; }
+.key-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.key-toggle {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--nw-border, #e5e7eb);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nw-text-secondary, #5a6470);
+  cursor: pointer;
+}
+.key-toggle:hover {
   color: var(--nw-primary, #2f6bff);
   border-color: var(--nw-primary, #2f6bff);
 }
-.key-clear:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+.model-capabilities {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--nw-border-soft, #eef0f3);
+}
+.model-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.model-add-row {
+  display: flex;
+  justify-content: flex-start;
+  padding: 0 2px;
 }
 .settings-subheader {
-  padding: 16px 22px 8px;
+  padding: 8px 8px 6px;
   border-bottom: 1px solid var(--nw-border-soft, #eef0f3);
+}
+.model-row {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.model-select {
+  width: 180px;
+  flex: 0 0 auto;
+}
+@media (max-width: 640px) {
+  .model-fields,
+  .model-capabilities {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

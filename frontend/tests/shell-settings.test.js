@@ -32,21 +32,54 @@ import { applyTheme, useThemeRuntime } from '@/theme/ThemeRuntime.js'
 import UserSettingsModal from '@/components/MainPage-components/UserSettingsModal.vue'
 import ThemePicker from '@/components/MainPage-components/ThemePicker.vue'
 
+const DEFAULT_ROW = {
+  id: 'default',
+  name: '',
+  baseUrl: 'https://api.example.com/v1',
+  apiKey: 'sk-default-secret',
+  model: 'deepseek-chat',
+  contextWindowTokens: 131072,
+  reasoningEffort: 'none',
+  imageInput: true,
+  toolCalls: true,
+}
+const FAST_ROW = {
+  id: 'm2',
+  name: '快速模型',
+  baseUrl: 'https://fast.example.com/v1',
+  apiKey: 'sk-fast-secret',
+  model: 'qwen-fast',
+  contextWindowTokens: 32768,
+  reasoningEffort: 'low',
+  imageInput: false,
+  toolCalls: true,
+}
+
 function makeSettings(overrides = {}) {
   return {
     theme: 'rose-pine-dawn',
     language: 'zh-CN',
-    model: {
-      baseUrl: 'https://api.example.com/v1',
-      apiKeySet: true,
-      model: 'deepseek-chat',
-      contextWindowTokens: 131072,
-      reasoningEffort: 'none',
-      features: { explain: '', question: 'deepseek-reasoner', compaction: '' },
-    },
-    capabilities: { imageInput: true, toolCalls: true, contextCompaction: true },
+    models: [JSON.parse(JSON.stringify(DEFAULT_ROW)), JSON.parse(JSON.stringify(FAST_ROW))],
+    features: { explain: 'default', question: 'm2', compaction: 'default' },
+    capabilities: { contextCompaction: true },
     ...overrides,
   }
+}
+
+/** Mirror the server merge: whole model list replacement + feature fallback for removed rows. */
+function applyPatch(base, patch) {
+  const next = JSON.parse(JSON.stringify(base))
+  if (patch.theme) next.theme = patch.theme
+  if (patch.language) next.language = patch.language
+  if (patch.models) {
+    next.models = JSON.parse(JSON.stringify(patch.models))
+    for (const key of ['explain', 'question', 'compaction']) {
+      if (!next.models.some(row => row.id === next.features[key])) next.features[key] = 'default'
+    }
+  }
+  if (patch.features) Object.assign(next.features, patch.features)
+  if (patch.capabilities) Object.assign(next.capabilities, patch.capabilities)
+  return next
 }
 
 function mountSettings(settings = makeSettings()) {
@@ -57,9 +90,13 @@ function mountSettings(settings = makeSettings()) {
   })
 }
 
-async function openTab(wrapper, index) {
-  await wrapper.findAll('.settings-tag')[index].trigger('click')
+async function openModelTab(wrapper) {
+  await wrapper.findAll('.settings-tag')[2].trigger('click')
   await nextTick()
+}
+
+function modelPayload(callIndex = -1) {
+  return mocks.save.mock.calls.at(callIndex)[0].models
 }
 
 beforeEach(() => {
@@ -68,12 +105,16 @@ beforeEach(() => {
   languagePreference.value = 'zh-CN'
   applyTheme('rose-pine-dawn')
   mocks.save.mockReset()
-  mocks.save.mockImplementation(async (patch) => ({ ok: true, settings: makeSettings(patch) }))
+  mocks.save.mockImplementation(async (patch) => {
+    const stored = applyPatch(mocks.state.settings.value, patch)
+    mocks.state.settings.value = stored
+    return { ok: true, settings: stored }
+  })
   mocks.message.error.mockClear()
 })
 
 describe('UserSettingsModal', () => {
-  it('renders the three tabs and saves the language choice through /api/settings', async () => {
+  it('renders the three tabs, with 跟随系统 for auto, and saves the language through /api/settings', async () => {
     const wrapper = mountSettings()
     expect(wrapper.find('.app-modal-card').exists()).toBe(true)
     expect(wrapper.findAll('.settings-tag').map((tab) => tab.text())).toEqual([
@@ -81,8 +122,9 @@ describe('UserSettingsModal', () => {
       '个性化',
       '模型',
     ])
-
     const select = wrapper.findComponent(NSelect)
+    expect(select.props('options').map((option) => option.label)).toContain('跟随系统')
+
     select.vm.$emit('update:value', 'en')
     await flushPromises()
     expect(mocks.save).toHaveBeenCalledWith({ language: 'en' })
@@ -93,89 +135,128 @@ describe('UserSettingsModal', () => {
     const wrapper = mountSettings()
     wrapper.findComponent(NSelect).vm.$emit('update:value', 'en')
     await flushPromises()
-    expect(mocks.save).toHaveBeenCalledWith({ language: 'en' })
     expect(locale.value).toBe('zh-CN')
     expect(mocks.message.error).toHaveBeenCalledWith('保存失败')
   })
 
   it('shows the theme picker on the personalization tab', async () => {
     const wrapper = mountSettings()
-    await openTab(wrapper, 1)
+    await wrapper.findAll('.settings-tag')[1].trigger('click')
+    await nextTick()
     expect(wrapper.text()).toContain('主题外观')
     expect(wrapper.findComponent(ThemePicker).exists()).toBe(true)
   })
 
-  it('loads the stored model settings into the 模型 tab', async () => {
+  it('lists the configured model rows; only non-default rows can be deleted', async () => {
     const wrapper = mountSettings()
-    await openTab(wrapper, 2)
+    await openModelTab(wrapper)
 
-    expect(wrapper.text()).toContain('接口地址')
-    expect(wrapper.text()).toContain('已设置')
-    expect(wrapper.find('input[placeholder="https://api.example.com/v1"]').element.value)
-      .toBe('https://api.example.com/v1')
-    expect(wrapper.find('input[placeholder="例如 deepseek-chat"]').element.value).toBe('deepseek-chat')
-    // The API key itself is never returned by GET /api/settings, so the field starts empty.
-    expect(wrapper.find('[data-testid="settings-api-key"] input').element.value).toBe('')
+    expect(wrapper.find('[data-testid="settings-model-default"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="settings-model-m2"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('快速模型')
+    expect(wrapper.find('[data-testid="settings-remove-default"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="settings-remove-m2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="settings-add-model"]').exists()).toBe(true)
   })
 
-  it('saves a new API key without echoing it back, and can clear it', async () => {
+  it('stores the API key from settings masked, with a reveal toggle', async () => {
     const wrapper = mountSettings()
-    await openTab(wrapper, 2)
+    await openModelTab(wrapper)
 
-    const keyInput = wrapper.find('[data-testid="settings-api-key"] input')
-    await keyInput.setValue('sk-secret-value')
-    await keyInput.trigger('blur')
-    await flushPromises()
+    const input = wrapper.find('[data-testid="settings-api-key-default"] input')
+    expect(input.element.type).toBe('password')
+    expect(input.element.value).toBe('sk-default-secret')
 
-    expect(mocks.save).toHaveBeenCalledWith({ model: { apiKey: 'sk-secret-value' } })
-    expect(wrapper.find('[data-testid="settings-api-key"] input').element.value).toBe('')
-    expect(wrapper.html()).not.toContain('sk-secret-value')
-
-    mocks.save.mockClear()
-    await wrapper.find('[data-testid="settings-api-key-clear"]').trigger('click')
-    await flushPromises()
-    expect(mocks.save).toHaveBeenCalledWith({ model: { apiKey: '' } })
+    await wrapper.find('[data-testid="settings-api-key-reveal-default"]').trigger('click')
+    expect(wrapper.find('[data-testid="settings-api-key-default"] input').element.type).toBe('text')
+    await wrapper.find('[data-testid="settings-api-key-reveal-default"]').trigger('click')
+    expect(wrapper.find('[data-testid="settings-api-key-default"] input').element.type).toBe('password')
   })
 
-  it('saves model fields and per-feature model ids', async () => {
+  it('saves edited row fields as a whole model list (keeping every API key)', async () => {
     const wrapper = mountSettings()
-    await openTab(wrapper, 2)
+    await openModelTab(wrapper)
 
-    const modelInput = wrapper.find('input[placeholder="例如 deepseek-chat"]')
-    await modelInput.setValue('qwen-max')
-    await modelInput.trigger('blur')
+    const baseUrl = wrapper.find('[data-testid="settings-base-url-m2"] input')
+    await baseUrl.setValue('https://changed.example.com/v1')
+    await baseUrl.trigger('blur')
     await flushPromises()
-    expect(mocks.save).toHaveBeenCalledWith({ model: { model: 'qwen-max' } })
 
-    mocks.save.mockClear()
-    const explainInput = wrapper.find('[data-testid="settings-feature-explain"] input')
-    await explainInput.setValue('deepseek-chat')
-    await explainInput.trigger('blur')
-    await flushPromises()
-    expect(mocks.save).toHaveBeenCalledWith({ model: { features: { explain: 'deepseek-chat' } } })
+    const models = modelPayload()
+    expect(models).toHaveLength(2)
+    expect(models[0].id).toBe('default')
+    expect(models[1]).toMatchObject({
+      id: 'm2', baseUrl: 'https://changed.example.com/v1', apiKey: 'sk-fast-secret', name: '快速模型',
+    })
   })
 
-  it('toggles capability switches through /api/settings', async () => {
+  it('adds a row with a new id and saves the list', async () => {
     const wrapper = mountSettings()
-    await openTab(wrapper, 2)
+    await openModelTab(wrapper)
+
+    await wrapper.find('[data-testid="settings-add-model"]').trigger('click')
+    await flushPromises()
+
+    const models = modelPayload()
+    expect(models).toHaveLength(3)
+    expect(models[0].id).toBe('default')
+    expect(models[2].id).not.toBe('default')
+    expect(models[2].id).not.toBe('m2')
+    expect(models[2]).toMatchObject({ contextWindowTokens: 131072, reasoningEffort: 'none', imageInput: true, toolCalls: true })
+  })
+
+  it('deletes a row only after the second click and lets features fall back to default', async () => {
+    const wrapper = mountSettings()
+    await openModelTab(wrapper)
+
+    const remove = wrapper.find('[data-testid="settings-remove-m2"]')
+    await remove.trigger('click')
+    expect(remove.text()).toBe('确认删除')
+    expect(mocks.save).not.toHaveBeenCalled()
+
+    await wrapper.find('[data-testid="settings-remove-m2"]').trigger('click')
+    await flushPromises()
+    expect(modelPayload()).toHaveLength(1)
+    expect(modelPayload()[0].id).toBe('default')
+    // question referenced m2; the server (mock) fell it back to default.
+    expect(mocks.state.settings.value.features.question).toBe('default')
+    expect(wrapper.find('[data-testid="settings-model-m2"]').exists()).toBe(false)
+  })
+
+  it('saves per-row image/tool switches as part of the model list', async () => {
+    const wrapper = mountSettings()
+    await openModelTab(wrapper)
 
     const switches = wrapper.findAllComponents(NSwitch)
-    expect(switches).toHaveLength(3)
+    expect(switches).toHaveLength(5)
     expect(wrapper.text()).toContain('关闭后只发送页面文字，不再发送页面截图')
-    expect(wrapper.text()).toContain('关闭后提问只发一次请求，并把附近页面的文字直接附上')
-    expect(wrapper.text()).toContain('关闭后不压缩历史，只保留最近完整的对话轮次')
 
     switches[0].vm.$emit('update:value', false)
     await flushPromises()
-    expect(mocks.save).toHaveBeenCalledWith({ capabilities: { imageInput: false } })
+    let models = modelPayload()
+    expect(models[0]).toMatchObject({ id: 'default', imageInput: false, apiKey: 'sk-default-secret' })
 
     mocks.save.mockClear()
-    switches[1].vm.$emit('update:value', false)
+    switches[3].vm.$emit('update:value', false)
     await flushPromises()
-    expect(mocks.save).toHaveBeenCalledWith({ capabilities: { toolCalls: false } })
+    models = modelPayload()
+    expect(models[1]).toMatchObject({ id: 'm2', toolCalls: false })
+  })
+
+  it('changes feature model selects and the global context-compaction switch', async () => {
+    const wrapper = mountSettings()
+    await openModelTab(wrapper)
+
+    expect(wrapper.text()).toContain('功能模型')
+    const selects = wrapper.findAllComponents(NSelect)
+    expect(selects).toHaveLength(5)
+    selects[2].vm.$emit('update:value', 'm2')
+    await flushPromises()
+    expect(mocks.save).toHaveBeenCalledWith({ features: { explain: 'm2' } })
 
     mocks.save.mockClear()
-    switches[2].vm.$emit('update:value', false)
+    const switches = wrapper.findAllComponents(NSwitch)
+    switches[4].vm.$emit('update:value', false)
     await flushPromises()
     expect(mocks.save).toHaveBeenCalledWith({ capabilities: { contextCompaction: false } })
   })

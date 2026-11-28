@@ -6,15 +6,19 @@ import { locale } from '@/i18n/Index.js'
 const settings = {
   theme: 'rose-pine-dawn',
   language: 'zh-CN',
-  model: {
+  models: [{
+    id: 'default',
+    name: '',
     baseUrl: 'https://api.example.com/v1',
-    apiKeySet: true,
+    apiKey: 'sk-local',
     model: 'deepseek-chat',
     contextWindowTokens: 131072,
     reasoningEffort: 'none',
-    features: { explain: '', question: '', compaction: '' },
-  },
-  capabilities: { imageInput: true, toolCalls: true, contextCompaction: true },
+    imageInput: true,
+    toolCalls: true,
+  }],
+  features: { explain: 'default', question: 'default', compaction: 'default' },
+  capabilities: { contextCompaction: true },
 }
 
 beforeEach(() => { locale.value = 'zh-CN' })

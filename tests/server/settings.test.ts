@@ -1,10 +1,15 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_MODEL, type AppSettings, type ModelConfig } from '@/lib/settings';
 import { createTestServer, type TestServer } from './helpers';
 
 let server: TestServer;
 beforeEach(() => { server = createTestServer(); });
 afterEach(() => server.cleanup());
+
+function row(overrides: Partial<ModelConfig> = {}): ModelConfig {
+  return { ...DEFAULT_MODEL, ...overrides };
+}
 
 async function put(body: unknown, headers: Record<string, string> = {}): Promise<Response> {
   return server.app.request('/api/settings', {
@@ -12,21 +17,10 @@ async function put(body: unknown, headers: Record<string, string> = {}): Promise
   });
 }
 
-interface SettingsResponse {
-  ok: boolean;
-  settings: {
-    theme: string;
-    language: string;
-    model: {
-      baseUrl: string; apiKeySet: boolean; model: string; contextWindowTokens: number; reasoningEffort: string;
-      features: Record<string, string>;
-    };
-    capabilities: Record<string, unknown>;
-  };
-}
+interface SettingsResponse { ok: boolean; settings: AppSettings }
 
-describe('app settings', () => {
-  it('returns defaults without ever exposing the API key', async () => {
+describe('app settings v2', () => {
+  it('returns one default model row and default feature references', async () => {
     const response = await server.app.request('/api/settings');
     expect(response.status).toBe(200);
     const body = await response.json() as SettingsResponse;
@@ -34,57 +28,92 @@ describe('app settings', () => {
     expect(body.settings).toEqual({
       theme: 'rose-pine-dawn',
       language: 'auto',
-      model: {
-        baseUrl: '', apiKeySet: false, model: '', contextWindowTokens: 131072, reasoningEffort: 'none',
-        features: { explain: '', question: '', compaction: '' },
-      },
-      capabilities: { imageInput: true, toolCalls: true, contextCompaction: true },
+      models: [row()],
+      features: { explain: 'default', question: 'default', compaction: 'default' },
+      capabilities: { contextCompaction: true },
     });
   });
 
-  it('merges nested patches and reports apiKeySet without the key', async () => {
-    expect((await put({ theme: 'nord', model: { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'secret', model: 'test-model' } })).status).toBe(200);
-    const patched = await put({ capabilities: { imageInput: false }, model: { features: { explain: 'explain-model' } } });
+  it('returns the API key as-is and merges models/features/capabilities patches', async () => {
+    const patched = await put({
+      models: [
+        row({ name: '主模型', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'secret-key', model: 'main-model' }),
+        row({ id: 'fast', name: '快速', baseUrl: 'http://127.0.0.1:8/v1', apiKey: 'fast-key', model: 'fast-model', toolCalls: false }),
+      ],
+      features: { question: 'fast' },
+      capabilities: { contextCompaction: false },
+    });
     expect(patched.status).toBe(200);
     const body = await patched.json() as SettingsResponse;
-    expect(body.settings.theme).toBe('nord');
-    expect(body.settings.model).toMatchObject({
-      baseUrl: 'http://127.0.0.1:9/v1', apiKeySet: true, model: 'test-model',
-      features: { explain: 'explain-model', question: '', compaction: '' },
-    });
-    expect(body.settings.capabilities).toEqual({ imageInput: false, toolCalls: true, contextCompaction: true });
-    expect(Object.hasOwn(body.settings.model, 'apiKey')).toBe(false);
-    expect(JSON.stringify(body.settings)).not.toContain('secret');
+    expect(body.settings.models).toHaveLength(2);
+    expect(body.settings.models[0]).toMatchObject({ id: 'default', name: '主模型', apiKey: 'secret-key', model: 'main-model' });
+    expect(body.settings.models[1]).toMatchObject({ id: 'fast', toolCalls: false, imageInput: true });
+    expect(body.settings.features).toEqual({ explain: 'default', question: 'fast', compaction: 'default' });
+    expect(body.settings.capabilities).toEqual({ contextCompaction: false });
 
-    const cleared = await put({ model: { apiKey: '' } });
-    expect((await cleared.json() as SettingsResponse).settings.model.apiKeySet).toBe(false);
+    const reloaded = await (await server.app.request('/api/settings')).json() as SettingsResponse;
+    expect(reloaded.settings).toEqual(body.settings);
   });
 
-  it('rejects invalid input with a 400', async () => {
-    for (const invalid of [
-      { contextWindowTokens: 100 },
-      { language: 'fr' },
-      { model: { contextWindowTokens: 100 } },
-      { model: { reasoningEffort: 'max' } },
-      { model: { baseUrl: 'ftp://example.com' } },
-      { capabilities: { imageInput: 'yes' } },
+  it('falls feature references back to the default row after a model row is removed', async () => {
+    expect((await put({
+      models: [row(), row({ id: 'fast', model: 'fast-model', baseUrl: 'http://127.0.0.1:8/v1' })],
+      features: { question: 'fast', explain: 'fast' },
+    })).status).toBe(200);
+    expect((await (await server.app.request('/api/settings')).json() as SettingsResponse).settings.features)
+      .toEqual({ explain: 'fast', question: 'fast', compaction: 'default' });
+
+    const replaced = await put({ models: [row()] });
+    expect(replaced.status).toBe(200);
+    expect((await replaced.json() as SettingsResponse).settings.features)
+      .toEqual({ explain: 'default', question: 'default', compaction: 'default' });
+  });
+
+  it('validates the model list and row fields', async () => {
+    const cases: unknown[] = [
+      { models: [] },
+      { models: Array.from({ length: 21 }, (_value, index) => row({ id: index === 0 ? 'default' : `row-${index}` })) },
+      { models: [row({ id: 'other' })] },
+      { models: [row(), row({ id: 'default' })] },
+      { models: [row({ name: 'x'.repeat(41) })] },
+      { models: [row({ contextWindowTokens: 100 })] },
+      { models: [{ ...row(), reasoningEffort: 'max' }] },
+      { models: [{ ...row(), imageInput: 'yes' }] },
+      { models: [{ ...row(), toolCalls: 1 }] },
+      { models: [row()], features: { question: 'missing' } },
+      { capabilities: { imageInput: false } },
       { unknown: true },
-    ]) {
-      expect((await put(invalid)).status).toBe(400);
+    ];
+    for (const invalid of cases) {
+      const response = await put(invalid);
+      expect(response.status).toBe(400);
+      expect((await response.json() as { error: string }).error).toBeTruthy();
     }
-    const body = await (await server.app.request('/api/settings')).json() as SettingsResponse;
-    expect(body.settings.theme).toBe('rose-pine-dawn');
+    const current = await (await server.app.request('/api/settings')).json() as SettingsResponse;
+    expect(current.settings.models).toEqual([row()]);
   });
 
-  it('seeds model settings from the environment only when no base URL is stored', () => {
+  it('seeds the default row from the environment only while its base URL is empty', () => {
+    server.settings.patch({
+      models: [
+        row(),
+        row({ id: 'other', baseUrl: 'http://other/v1', apiKey: 'other-key', model: 'other-model' }),
+      ],
+    });
     server.settings.seedFromEnvironment({
       DECKRUSH_MODEL_BASE_URL: 'http://127.0.0.1:1234/v1',
       DECKRUSH_MODEL_API_KEY: 'env-key',
       DECKRUSH_MODEL_ID: 'env-model',
     } as NodeJS.ProcessEnv);
-    expect(server.settings.get().model).toMatchObject({ baseUrl: 'http://127.0.0.1:1234/v1', apiKey: 'env-key', model: 'env-model' });
+    const settings = server.settings.get();
+    expect(settings.models[0]).toMatchObject({
+      id: 'default', baseUrl: 'http://127.0.0.1:1234/v1', apiKey: 'env-key', model: 'env-model',
+    });
+    expect(settings.models[1]).toMatchObject({
+      id: 'other', baseUrl: 'http://other/v1', apiKey: 'other-key', model: 'other-model',
+    });
 
-    server.settings.seedFromEnvironment({ DECKRUSH_MODEL_BASE_URL: 'http://other/v1' } as NodeJS.ProcessEnv);
-    expect(server.settings.get().model.baseUrl).toBe('http://127.0.0.1:1234/v1');
+    server.settings.seedFromEnvironment({ DECKRUSH_MODEL_BASE_URL: 'http://changed/v1' } as NodeJS.ProcessEnv);
+    expect(server.settings.get().models[0].baseUrl).toBe('http://127.0.0.1:1234/v1');
   });
 });

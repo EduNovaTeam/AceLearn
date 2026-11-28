@@ -1,27 +1,33 @@
 /**
- * 应用设置：单行 JSON 存储（单用户本地应用），模型 API Key 只保存在服务端，
- * 任何响应都只暴露 apiKeySet。启动时可用 DECKRUSH_MODEL_* 环境变量为「尚未配置接口地址」
- * 的实例播种模型参数（e2e / 开发便捷）。
+ * 应用设置：单行 JSON 存储（单用户本地应用），模型配置是一组行（默认行固定 models[0]），
+ * 每个功能按 id 引用一行。GET 返回完整设置（含 API Key，本地界面自己遮罩）。
+ * 启动时可用 DECKRUSH_MODEL_* 环境变量为默认行「尚未配置接口地址」的实例播种。
  */
 import {
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  DEFAULT_MODEL_ID,
   DEFAULT_SETTINGS,
+  mergeSettings,
   normalizeSettings,
   parseSettingsPatch,
-  publicSettings,
-  mergeSettings,
   type AppSettings,
+  type ModelConfig,
   type ModelFeature,
-  type PublicAppSettings,
+  type ReasoningEffort,
 } from '@/lib/settings';
 import type { Db } from './db';
 
 export interface ResolvedModel {
   feature: ModelFeature;
+  configId: string;
+  name: string;
   baseUrl: string;
   apiKey: string;
   modelId: string;
   contextWindowTokens: number;
-  reasoningEffort: AppSettings['model']['reasoningEffort'];
+  reasoningEffort: ReasoningEffort;
+  imageInput: boolean;
+  toolCalls: boolean;
 }
 
 export class ModelNotConfiguredError extends Error {
@@ -56,40 +62,43 @@ export class SettingsStore {
     return next;
   }
 
-  public(): PublicAppSettings {
-    return publicSettings(this.get());
-  }
-
-  /** 仅当存储里还没有接口地址时用环境变量补齐（不会覆盖用户在界面上填过的值）。 */
+  /** 仅当默认行还没有接口地址时用环境变量补齐；不会覆盖用户已填的值，也不碰其它行。 */
   seedFromEnvironment(env: NodeJS.ProcessEnv = process.env): void {
     const current = this.get();
-    if (current.model.baseUrl) return;
+    const first = current.models[0];
+    if (!first || first.baseUrl) return;
     const baseUrl = (env['DECKRUSH_MODEL_BASE_URL'] ?? '').trim();
     const model = (env['DECKRUSH_MODEL_ID'] ?? '').trim();
     const apiKey = (env['DECKRUSH_MODEL_API_KEY'] ?? '').trim();
     if (!baseUrl && !model && !apiKey) return;
-    const next = mergeSettings(current, {
-      model: {
+    const models = current.models.map((row, index): ModelConfig => index === 0
+      ? {
+        ...row,
         ...(baseUrl ? { baseUrl } : {}),
         ...(model ? { model } : {}),
         ...(apiKey ? { apiKey } : {}),
-      },
-    });
-    this.save(next);
+      }
+      : row);
+    this.save({ ...current, models });
   }
 
-  /** 按功能取实际模型 id：功能留空回退默认模型；任一为空返回 null（未配置）。 */
+  /** 功能引用的行；未知 id 回退默认行。该行缺少接口地址或模型 id 时返回 null（未配置）。 */
   resolve(feature: ModelFeature): ResolvedModel | null {
     const settings = this.get();
-    const modelId = settings.model.features[feature] || settings.model.model;
-    if (!settings.model.baseUrl.trim() || !modelId.trim()) return null;
+    const configId = settings.features[feature];
+    const row = settings.models.find(model => model.id === configId) ?? settings.models[0];
+    if (!row || !row.baseUrl.trim() || !row.model.trim()) return null;
     return {
       feature,
-      baseUrl: settings.model.baseUrl,
-      apiKey: settings.model.apiKey,
-      modelId,
-      contextWindowTokens: settings.model.contextWindowTokens,
-      reasoningEffort: settings.model.reasoningEffort,
+      configId: row.id || DEFAULT_MODEL_ID,
+      name: row.name,
+      baseUrl: row.baseUrl,
+      apiKey: row.apiKey,
+      modelId: row.model,
+      contextWindowTokens: row.contextWindowTokens || DEFAULT_CONTEXT_WINDOW_TOKENS,
+      reasoningEffort: row.reasoningEffort,
+      imageInput: row.imageInput,
+      toolCalls: row.toolCalls,
     };
   }
 }

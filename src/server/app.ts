@@ -47,13 +47,13 @@ export function createApp(context: AppContext): Hono<AppBindings> {
 
   app.use('*', localOnlySecurity(context));
 
-  app.get('/api/settings', (c) => c.json({ ok: true, settings: context.settings.public() }));
+  app.get('/api/settings', (c) => c.json({ ok: true, settings: context.settings.get() }));
   app.put('/api/settings', async (c) => {
     let body: unknown;
     try { body = await c.req.json(); } catch { return fail('请求格式错误', 400); }
     try {
       context.settings.patch(body);
-      return c.json({ ok: true, settings: context.settings.public() });
+      return c.json({ ok: true, settings: context.settings.get() });
     } catch (cause) {
       if (cause instanceof SettingsInputError) return fail(cause.message, 400);
       throw cause;

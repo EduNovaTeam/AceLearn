@@ -43,6 +43,9 @@ describe('English server-message catalog', () => {
       '服务端 MODEL_MAX_IMAGES 配置无效。',
       '设置无效：model.baseUrl：接口地址必须是以 http:// 或 https:// 开头的地址。',
       '上下文压缩模型调用失败：timeout',
+      '模型标识不能重复。',
+      '功能模型必须引用已有的模型。',
+      '上下文窗口必须在 8192 到 2000000 之间。',
     ]) {
       expect(translated(message)).toBe(true);
     }
