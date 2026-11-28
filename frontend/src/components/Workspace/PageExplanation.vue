@@ -34,11 +34,6 @@
           :data-quote-page="page"
           :data-quote-message="item.message.id"
         >
-          <ReasoningSection
-            v-if="item.message.reasoning?.trim()"
-            :reasoning="item.message.reasoning"
-            :active="reasoningActive(item.message)"
-          />
           <MarkdownContent
             :content="item.message.content"
             :streaming="item.message.status === 'pending' || item.message.status === 'streaming'"
@@ -86,7 +81,6 @@ import { t } from '@/i18n/Index.js'
 import { normalizeMathDelimiters } from '@/lib/learning/math-delimiters.js'
 import { resolveQuote } from '@/lib/learning/quotes.js'
 import MarkdownContent from './MarkdownContent.vue'
-import ReasoningSection from './ReasoningSection.vue'
 
 const props = defineProps({
   /** The focused page. */
@@ -102,12 +96,8 @@ const emit = defineEmits(['explain', 'reveal-page'])
 const scrollEl = ref(null)
 
 const visible = (message) => !!normalizeMathDelimiters(message?.content ?? '', true, true).trim()
-const hasReasoning = (message) => !!String(message?.reasoning ?? '').trim()
 const busy = computed(() => !!props.presentation?.busy)
-// A draft that already streamed reasoning is shown (with its 「思考中…」 header)
-// instead of the first-token spinner.
-const waiting = computed(() => busy.value && !visible(props.presentation.draft) && !hasReasoning(props.presentation.draft))
-const reasoningActive = (message) => (message.status === 'pending' || message.status === 'streaming') && !visible(message)
+const waiting = computed(() => busy.value && !visible(props.presentation.draft))
 const shown = computed(() => {
   if (!props.presentation) return []
   const { formal, draft } = props.presentation

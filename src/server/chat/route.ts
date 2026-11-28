@@ -160,7 +160,8 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
         });
         const stream = createUIMessageStream({
           execute: ({ writer }) => {
-            writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE, sendReasoning: true }));
+            // Explanations show no thinking; only chat answers keep the model's reasoning.
+            writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE, sendReasoning: false }));
             void settleTurn(db, turn, model.modelId, prepared, result, clientAbort).catch(cause => console.warn('[CHAT] settle failed:', cause));
           },
           onError: () => MODEL_FAILURE,

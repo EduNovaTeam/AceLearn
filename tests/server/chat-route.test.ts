@@ -93,7 +93,7 @@ describe('POST /api/chat', () => {
     expect((await response.json() as { error: string }).error).toBe('尚未配置模型，请在「设置 → 模型」中填写接口地址、API Key 和模型。');
   });
 
-  it('explains with one direct request, sends the ±5 pages and persists the turn', async () => {
+  it('explains with one direct request without streaming its reasoning, sends the ±5 pages and persists the turn', async () => {
     stub = await startModelStub((_body, _index, res) => writeSse(res, [
       chunk({ reasoning_content: '讲解思考' }), textChunk('讲解'), textChunk('正文'), chunk({}, 'stop'), DONE,
     ]));
@@ -102,8 +102,8 @@ describe('POST /api/chat', () => {
     expect(response.status).toBe(200);
     const streamed = await response.text();
     expect(streamed).toContain('正文');
-    expect(streamed).toContain('"type":"reasoning-delta"');
-    expect(streamed).toContain('讲解思考');
+    expect(streamed).not.toContain('"type":"reasoning-delta"');
+    expect(streamed).not.toContain('讲解思考');
     expect(stub.requests).toHaveLength(1);
     const body = requestBody(0);
     expect(body).toMatchObject({ model: 'test-model', max_tokens: 16384, stream: true, stream_options: { include_usage: true } });
