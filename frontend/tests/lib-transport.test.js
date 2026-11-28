@@ -47,3 +47,29 @@ it('retains an error on truncated or disconnected explanations', async () => {
   fetchStream(body)
   await expect(streamAnswer(request, new AbortController().signal, vi.fn())).rejects.toThrow('未完成')
 })
+
+it('reports streamed reasoning alongside the answer text', async () => {
+  fetchStream([
+    { type: 'start', messageId: 'm' },
+    { type: 'reasoning-start', id: 'r' },
+    { type: 'reasoning-delta', id: 'r', delta: '先看' },
+    { type: 'reasoning-delta', id: 'r', delta: '这一页' },
+    { type: 'reasoning-end', id: 'r' },
+    { type: 'text-start', id: 't' },
+    { type: 'text-delta', id: 't', delta: '讲解正文' },
+    { type: 'text-end', id: 't' },
+    { type: 'finish', finishReason: 'stop' },
+  ])
+  const text = vi.fn()
+  const reasoning = vi.fn()
+  await streamAnswer(request, new AbortController().signal, text, reasoning)
+  expect(reasoning.mock.calls.at(-1)).toEqual(['先看这一页'])
+  expect(text.mock.calls.at(-1)).toEqual(['讲解正文'])
+})
+
+it('leaves reasoning untouched when the stream has none', async () => {
+  fetchStream([...body, { type: 'finish', finishReason: 'stop' }])
+  const reasoning = vi.fn()
+  await streamAnswer(request, new AbortController().signal, vi.fn(), reasoning)
+  expect(reasoning.mock.calls.at(-1)).toEqual([''])
+})

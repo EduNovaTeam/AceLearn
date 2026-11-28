@@ -8,12 +8,11 @@
 <template>
   <div class="msg" :class="role" data-testid="message" :data-page="pageNumber" :data-status="status">
     <div v-if="role === 'assistant'" class="doc">
-      <template v-if="waiting">
-        <GenerationFeedback :has-visible-content="false" />
-        <n-skeleton class="reply-skeleton" text :repeat="3" />
-      </template>
-      <MarkdownContent v-else-if="content" :content="content" :streaming="status === 'pending' || status === 'streaming'" />
-      <p v-else-if="status === 'stopped' || status === 'error'" class="msg-empty">
+      <GenerationFeedback v-if="waiting" :has-visible-content="false" />
+      <ReasoningSection v-if="reasoning.trim()" :reasoning="reasoning" :active="thinking" />
+      <n-skeleton v-if="waiting || (thinking && !answerVisible)" class="reply-skeleton" text :repeat="3" />
+      <MarkdownContent v-if="answerVisible" :content="content" :streaming="status === 'pending' || status === 'streaming'" />
+      <p v-else-if="!waiting && !thinking && (status === 'stopped' || status === 'error')" class="msg-empty">
         {{ status === 'stopped' ? t('chat.noAnswer') : t('chat.failedAnswer') }}
       </p>
       <p v-if="status === 'stopped'" class="msg-stopped">{{ t('explanation.stopped') }}</p>
@@ -53,10 +52,13 @@ import { normalizeMathDelimiters } from '@/lib/learning/math-delimiters.js'
 import MarkdownContent from './MarkdownContent.vue'
 import GenerationFeedback from './GenerationFeedback.vue'
 import QuoteChip from './QuoteChip.vue'
+import ReasoningSection from './ReasoningSection.vue'
 
 const props = defineProps({
   role: { type: String, required: true },
   content: { type: String, default: '' },
+  /** Persisted model reasoning for this answer ('' when the model returned none). */
+  reasoning: { type: String, default: '' },
   /** 提问针对的页（0 = 没有页）。 */
   pageNumber: { type: Number, default: 0 },
   status: { type: String, required: true },
@@ -65,8 +67,12 @@ const props = defineProps({
 })
 const emit = defineEmits(['reveal-page', 'reveal-quote'])
 
+const answerVisible = computed(() => !!normalizeMathDelimiters(props.content, true, true).trim())
 const waiting = computed(() => (props.status === 'pending' || props.status === 'streaming')
-  && !normalizeMathDelimiters(props.content, true, true).trim())
+  && !answerVisible.value && !props.reasoning.trim())
+// Reasoning is still arriving (or the answer has not started yet) while streaming.
+const thinking = computed(() => (props.status === 'pending' || props.status === 'streaming')
+  && !answerVisible.value)
 </script>
 
 <style scoped>

@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 export type DbValue = string | number | bigint | null | Uint8Array;
 export type DbRow = Record<string, unknown>;
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS messages (
   kind TEXT NOT NULL,
   content TEXT NOT NULL,
   quotes_json TEXT,
+  reasoning TEXT,
   status TEXT NOT NULL,
   error TEXT,
   request_id TEXT NOT NULL,
@@ -92,6 +93,11 @@ CREATE TABLE IF NOT EXISTS context_checkpoints (
   updated_at INTEGER NOT NULL
 );
 `;
+
+/** 逐版本迁移：只有递增版本才执行，已存在的 v1 库补 reasoning 列。 */
+const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
+  2: ['ALTER TABLE messages ADD COLUMN reasoning TEXT'],
+};
 
 export interface RunResult { changes: number; lastInsertRowid: number }
 
@@ -176,7 +182,13 @@ export function openDatabase(dataDir: string): Db {
     if (version > SCHEMA_VERSION) throw new Error(`数据库版本 ${version} 高于当前程序支持的版本 ${SCHEMA_VERSION}。`);
     if (version < SCHEMA_VERSION) {
       db.transaction(() => {
-        db.exec(SCHEMA);
+        if (version === 0) {
+          db.exec(SCHEMA);
+        } else {
+          for (let next = version + 1; next <= SCHEMA_VERSION; next += 1) {
+            for (const statement of MIGRATIONS[next] ?? []) db.exec(statement);
+          }
+        }
         db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       });
     }

@@ -18,6 +18,7 @@
             :key="message.id"
             :role="message.role"
             :content="message.content"
+            :reasoning="message.reasoning ?? ''"
             :page-number="message.pageNumber ?? 0"
             :status="message.status"
             :error="message.error ?? undefined"

@@ -86,6 +86,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     const settings = context.settings.get();
     const model = context.settings.resolve(payload.kind);
     if (!model) return fail('尚未配置模型，请在「设置 → 模型」中填写接口地址、API Key 和模型。', 409);
+    const compactionModel = context.settings.resolve('compaction');
     if (!db.get('SELECT 1 FROM sessions WHERE id = ?', [payload.sessionId])) return fail(SESSION_MISSING, 404);
 
     const outgoing = c.env?.outgoing;
@@ -115,12 +116,16 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
         currentUserMessageId: userMessageId,
         request: payload,
         modelId: model.modelId,
-        contextWindowTokens: settings.model.contextWindowTokens,
+        contextWindowTokens: model.contextWindowTokens,
         language,
-        capabilities: settings.capabilities,
+        capabilities: {
+          imageInput: model.imageInput,
+          toolCalls: model.toolCalls,
+          contextCompaction: settings.capabilities.contextCompaction,
+        },
         compaction: {
-          modelName: context.settings.resolve('compaction')?.modelId ?? model.modelId,
-          contextWindowTokens: settings.model.contextWindowTokens,
+          modelName: compactionModel?.modelId ?? model.modelId,
+          contextWindowTokens: compactionModel?.contextWindowTokens ?? model.contextWindowTokens,
           runner: createCompactionRunner(() => context.settings.resolve('compaction')),
         },
       });
@@ -155,7 +160,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
         });
         const stream = createUIMessageStream({
           execute: ({ writer }) => {
-            writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE }));
+            writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE, sendReasoning: true }));
             void settleTurn(db, turn, model.modelId, prepared, result, clientAbort).catch(cause => console.warn('[CHAT] settle failed:', cause));
           },
           onError: () => MODEL_FAILURE,
@@ -176,7 +181,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
       pages: prepared.pageLibrary,
       budgetTokens: readPagesBudget(prepared),
     };
-    const toolCalls = settings.capabilities.toolCalls;
+    const toolCalls = model.toolCalls;
     try {
       const result = streamText({
         model: activeModel,
@@ -198,7 +203,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
       });
       const stream = createUIMessageStream({
         execute: ({ writer }) => {
-          writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE }));
+          writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE, sendReasoning: true }));
           void settleTurn(db, turn, model.modelId, prepared, result, clientAbort).catch(cause => console.warn('[CHAT] settle failed:', cause));
         },
         onError: () => MODEL_FAILURE,

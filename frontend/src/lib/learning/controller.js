@@ -131,9 +131,24 @@ export class LearningController {
 
   replaceAnswer(request, status, error) {
     this.records = this.records.map(message => (message.id === request.answerId
-      ? { ...message, content: request.content, status, ...(error ? { error } : {}) }
+      ? {
+        ...message,
+        content: request.content,
+        status,
+        ...(request.reasoning ? { reasoning: request.reasoning } : {}),
+        ...(error ? { error } : {}),
+      }
       : message))
     return this.records.find(message => message.id === request.answerId)
+  }
+
+  /** Batch UI refreshes while text or reasoning streams (storage writes stay throttled). */
+  scheduleFlush(request) {
+    if (request.timer) return
+    request.timer = setTimeout(() => {
+      request.timer = undefined
+      void this.flush(request)
+    }, 60)
   }
 
   async flush(request) {
@@ -194,7 +209,7 @@ export class LearningController {
     }
     const id = crypto.randomUUID()
     const request = {
-      id, kind, documentId: workspace.documentId, answerId: crypto.randomUUID(), valid: true, abort: new AbortController(), content: '',
+      id, kind, documentId: workspace.documentId, answerId: crypto.randomUUID(), valid: true, abort: new AbortController(), content: '', reasoning: '',
     }
     this.active[kind] = request
     const history = candidateHistory(this.records, page, workspace.documentId).map(message => ({
@@ -232,12 +247,11 @@ export class LearningController {
       }, request.abort.signal, content => {
         if (!this.isCurrent(request)) return
         request.content = content
-        if (!request.timer) {
-          request.timer = setTimeout(() => {
-            request.timer = undefined
-            void this.flush(request)
-          }, 60)
-        }
+        this.scheduleFlush(request)
+      }, reasoning => {
+        if (!this.isCurrent(request)) return
+        request.reasoning = typeof reasoning === 'string' ? reasoning : ''
+        this.scheduleFlush(request)
       })
       if (this.isCurrent(request)) await this.finalize(request, 'completed')
     } catch (cause) {

@@ -204,6 +204,44 @@ describe('questions and quotes', () => {
   })
 })
 
+describe('reasoning persistence', () => {
+  it('keeps streamed reasoning on the answer, saves it with the throttled writes and never sends it as history', async () => {
+    vi.useFakeTimers()
+    const gate = deferred()
+    let emitText, emitReasoning
+    const { controller, records, dependencies: deps } = await setup({
+      stream: async (_request, _signal, text, reasoning) => {
+        emitText = text
+        emitReasoning = reasoning
+        await gate.promise
+      },
+    })
+    const sending = controller.send('问题')
+    await vi.advanceTimersByTimeAsync(0)
+    emitReasoning('先分析')
+    expect(controller.getSnapshot().messages[1].reasoning).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(70)
+    let answer = controller.getSnapshot().messages[1]
+    expect(answer).toMatchObject({ reasoning: '先分析', content: '' })
+    expect(records.get(answer.id)?.reasoning).toBe('先分析')
+
+    emitReasoning('先分析再回答')
+    emitText('答案')
+    gate.resolve()
+    await sending
+    answer = controller.getSnapshot().messages[1]
+    expect(answer).toMatchObject({ reasoning: '先分析再回答', content: '答案', status: 'completed' })
+    expect(records.get(answer.id)?.reasoning).toBe('先分析再回答')
+
+    // Reasoning is display-only: the next request's history must not carry it.
+    deps.stream = vi.fn(async (_request, _signal, text) => { text('第二个回答') })
+    await controller.send('再问')
+    const history = vi.mocked(deps.stream).mock.calls[0][0].history
+    expect(history.find(message => message.role === 'assistant')).not.toHaveProperty('reasoning')
+  })
+})
+
 describe('generation lifecycle', () => {
   it('publishes generation feedback before the question is saved', async () => {
     const gate = deferred()

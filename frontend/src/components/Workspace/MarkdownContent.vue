@@ -9,7 +9,7 @@
   on KaTeX failures) is kept.
 -->
 <template>
-  <div v-if="html" ref="root" data-testid="message-content" class="markdown" v-html="html" @click="onClick" />
+  <div v-if="html" ref="root" :data-testid="testId || undefined" class="markdown" v-html="html" @click="onClick" />
 </template>
 
 <script>
@@ -90,6 +90,8 @@ import { sanitizeMathHtml } from '@/lib/learning/safe-math.js'
 const props = defineProps({
   content: { type: String, default: '' },
   streaming: { type: Boolean, default: false },
+  /** data-testid of the rendered root; the reasoning body passes '' so `message-content` stays unique to answers. */
+  testId: { type: String, default: 'message-content' },
 })
 
 const root = ref(null)

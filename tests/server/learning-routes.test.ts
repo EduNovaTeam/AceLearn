@@ -136,6 +136,28 @@ describe('learning storage routes', () => {
     expect(await search('')).toHaveLength(2);
   });
 
+  it('round-trips reasoning text on UI messages', async () => {
+    const { meta } = await upload();
+    const question = message(String(meta.documentId), { reasoning: '先看定义，再套公式。' });
+    const answer = message(String(meta.documentId), {
+      role: 'assistant', sequence: 1, content: '因为推导成立。', reasoning: '检查边界条件。',
+    });
+    const put = (messages: unknown[]) => server.app.request(`/api/learning/sessions/${meta.id}/messages`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages }),
+    });
+    expect((await put([question, answer])).status).toBe(200);
+    const body = await opened(String(meta.id));
+    expect(body.messages).toEqual([
+      { ...question, reasoning: '先看定义，再套公式。' },
+      { ...answer, reasoning: '检查边界条件。' },
+    ]);
+
+    // 未提供 reasoning 的消息不返回该字段。
+    const plain = message(String(meta.documentId), { sequence: 2 });
+    expect((await put([plain])).status).toBe(200);
+    expect((await opened(String(meta.id))).messages.at(-1)).not.toHaveProperty('reasoning');
+  });
+
   it('deleting a session removes its courseware, messages and model context', async () => {
     const { meta: kept } = await upload();
     const { meta: removed } = await upload();

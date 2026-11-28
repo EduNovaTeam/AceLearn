@@ -9,7 +9,7 @@
 //   chatPanel: import('../layout/panels.js').PanelPreferences|null }} AppSettings
 // @typedef {{ id: string, documentId: string, sequence: number, role: 'user'|'assistant', pageNumber: number,
 //   kind: RequestKind, content: string, status: MessageStatus, requestId: string, error?: string,
-//   quotes?: import('./quotes.js').Quote[] }} LearningMessage
+//   reasoning?: string, quotes?: import('./quotes.js').Quote[] }} LearningMessage
 // @typedef {{ pageNumber: number, text: string, image?: string }} PageMaterial
 // @typedef {{ sessionId: string, sessionTitle?: string, documentId: string, requestId: string,
 //   pageNumber: number, totalPages: number, kind: RequestKind, input: string,

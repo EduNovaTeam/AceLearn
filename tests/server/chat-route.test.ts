@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_MODEL, type ModelConfig } from '@/lib/settings';
 import { parseMessageContent } from '@/server/chat/store';
 import { createSession, newSessionInput } from '@/server/learning/store';
 import { createTestServer, DONE, chunk, pdfBytes, startModelStub, textChunk, toolCallChunk, writeSse, type ModelStub, type TestServer } from './helpers';
@@ -34,10 +35,13 @@ function payload(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function configure(url: string, capabilities: Record<string, boolean> = {}) {
+function modelRow(overrides: Partial<ModelConfig> = {}): ModelConfig {
+  return { ...DEFAULT_MODEL, ...overrides };
+}
+
+async function configure(url: string, rowOverrides: Partial<ModelConfig> = {}) {
   server.settings.patch({
-    model: { baseUrl: url, apiKey: 'test-key', model: 'test-model' },
-    capabilities: { imageInput: true, toolCalls: true, contextCompaction: true, ...capabilities },
+    models: [modelRow({ baseUrl: url, apiKey: 'test-key', model: 'test-model', ...rowOverrides })],
   });
 }
 
@@ -91,12 +95,15 @@ describe('POST /api/chat', () => {
 
   it('explains with one direct request, sends the ±5 pages and persists the turn', async () => {
     stub = await startModelStub((_body, _index, res) => writeSse(res, [
-      textChunk('讲解'), textChunk('正文'), chunk({}, 'stop'), DONE,
+      chunk({ reasoning_content: '讲解思考' }), textChunk('讲解'), textChunk('正文'), chunk({}, 'stop'), DONE,
     ]));
     await configure(stub.url);
     const response = await chat(payload({ kind: 'explain', input: '讲解本页' }));
     expect(response.status).toBe(200);
-    expect(await response.text()).toContain('正文');
+    const streamed = await response.text();
+    expect(streamed).toContain('正文');
+    expect(streamed).toContain('"type":"reasoning-delta"');
+    expect(streamed).toContain('讲解思考');
     expect(stub.requests).toHaveLength(1);
     const body = requestBody(0);
     expect(body).toMatchObject({ model: 'test-model', max_tokens: 16384, stream: true, stream_options: { include_usage: true } });
@@ -115,15 +122,22 @@ describe('POST /api/chat', () => {
   it('answers questions through at most two model requests and the second request offers no tools', async () => {
     stub = await startModelStub((_body, index, res) => {
       if (index === 0) {
-        writeSse(res, [toolCallChunk('read_pages', { pages: [1, 3] }), chunk({}, 'tool_calls'), DONE]);
+        writeSse(res, [
+          chunk({ reasoning_content: '第一步思考' }), toolCallChunk('read_pages', { pages: [1, 3] }),
+          chunk({}, 'tool_calls'), DONE,
+        ]);
         return;
       }
-      writeSse(res, [textChunk('答案'), chunk({}, 'stop'), DONE]);
+      writeSse(res, [chunk({ reasoning_content: '第二步思考' }), textChunk('答案'), chunk({}, 'stop'), DONE]);
     });
     await configure(stub.url);
     const response = await chat(payload());
     expect(response.status).toBe(200);
-    expect(await response.text()).toContain('答案');
+    const streamed = await response.text();
+    expect(streamed).toContain('答案');
+    expect(streamed.match(/"type":"reasoning-delta"/g)).toHaveLength(2);
+    expect(streamed).toContain('第一步思考');
+    expect(streamed).toContain('第二步思考');
     expect(stub.requests).toHaveLength(2);
 
     const first = requestBody(0);
@@ -144,38 +158,55 @@ describe('POST /api/chat', () => {
     ]));
   });
 
-  it('inlines nearby page text and sends no tools when tool calls are disabled', async () => {
+  it('uses the question row model id and inlines nearby pages when that row disables tools', async () => {
     stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('直接回答'), chunk({}, 'stop'), DONE]));
-    await configure(stub.url, { toolCalls: false });
+    server.settings.patch({
+      models: [
+        modelRow({ baseUrl: stub.url, apiKey: 'test-key', model: 'main-model' }),
+        modelRow({ id: 'fast', baseUrl: stub.url, apiKey: 'test-key', model: 'fast-model', toolCalls: false, imageInput: false }),
+      ],
+      features: { question: 'fast' },
+    });
     const response = await chat(payload());
     expect(await response.text()).toContain('直接回答');
     expect(stub.requests).toHaveLength(1);
     const body = requestBody(0);
+    expect(body.model).toBe('fast-model');
     expect(body.tools).toBeUndefined();
-    const lastText = (body.messages ?? []).flatMap(message => typeof message.content === 'string' ? [] : message.content as Array<{ type: string; text?: string }>)
-      .filter(part => part.type === 'text').at(-1)?.text ?? '';
+    const parts = (body.messages ?? []).flatMap(message => typeof message.content === 'string'
+      ? [{ type: 'text', text: message.content }]
+      : message.content as Array<{ type: string; text?: string }>);
+    expect(parts.some(part => part.type === 'image_url')).toBe(false);
+    const lastText = parts.filter(part => part.type === 'text').at(-1)?.text ?? '';
     expect(lastText).toContain('【课件材料：第 1 页】');
     expect(lastText).toContain('第一页');
     expect(lastText).toContain('第三页');
   });
 
-  it('sends no image parts when image input is disabled', async () => {
+  it('uses the explain row model id and sends no images when that row disables image input', async () => {
     stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('文字回答'), chunk({}, 'stop'), DONE]));
-    await configure(stub.url, { imageInput: false });
+    server.settings.patch({
+      models: [
+        modelRow({ baseUrl: stub.url, apiKey: 'test-key', model: 'main-model' }),
+        modelRow({ id: 'text-only', baseUrl: stub.url, apiKey: 'test-key', model: 'text-model', imageInput: false }),
+      ],
+      features: { explain: 'text-only' },
+    });
     const response = await chat(payload({ kind: 'explain', input: '讲解本页' }));
     expect(await response.text()).toContain('文字回答');
+    expect(requestBody(0).model).toBe('text-model');
     const parts = (requestBody(0).messages ?? []).flatMap(message => typeof message.content === 'string' ? [] : message.content as Array<{ type: string }>);
     expect(parts.some(part => part.type === 'image_url')).toBe(false);
   });
 
   it('applies reasoning effort and the DeepSeek thinking switch from settings', async () => {
     stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('好的'), chunk({}, 'stop'), DONE]));
-    server.settings.patch({ model: { baseUrl: stub.url, apiKey: 'test-key', model: 'deepseek-chat', reasoningEffort: 'high' } });
+    server.settings.patch({ models: [modelRow({ baseUrl: stub.url, apiKey: 'test-key', model: 'deepseek-chat', reasoningEffort: 'high' })] });
     expect(await (await chat(payload({ kind: 'explain', input: '讲解本页' }))).text()).toContain('好的');
     expect(requestBody(0).reasoning_effort).toBe('high');
     expect(requestBody(0).thinking).toEqual({ type: 'enabled' });
 
-    server.settings.patch({ model: { reasoningEffort: 'none' } });
+    server.settings.patch({ models: [modelRow({ baseUrl: stub.url, apiKey: 'test-key', model: 'deepseek-chat', reasoningEffort: 'none' })] });
     expect(await (await chat(payload({ kind: 'explain', input: '再讲一次' }))).text()).toContain('好的');
     expect(requestBody(1).reasoning_effort).toBeUndefined();
     expect(requestBody(1).thinking).toEqual({ type: 'disabled' });

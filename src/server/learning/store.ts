@@ -55,6 +55,7 @@ const Message = z.object({
   pageNumber: Page, kind: z.enum(['explain', 'question']), content: z.string().max(MAX_MESSAGE_LENGTH),
   status: z.enum(['pending', 'streaming', 'completed', 'stopped', 'error']), requestId: Uuid,
   error: z.string().max(2_000).optional(), quotes: z.array(Quote).max(4).optional(),
+  reasoning: z.string().max(200_000).optional(),
 });
 
 export type PanelPreferences = z.output<typeof Panel>;
@@ -153,6 +154,7 @@ function messageView(row: Record<string, unknown>, documentId: string): MessageV
     status: row['status'] as MessageView['status'], requestId: String(row['request_id']),
     ...(typeof row['error'] === 'string' && row['error'] ? { error: row['error'] } : {}),
     ...(quotes?.length ? { quotes } : {}),
+    ...(typeof row['reasoning'] === 'string' && row['reasoning'] ? { reasoning: row['reasoning'] } : {}),
   };
 }
 
@@ -232,7 +234,7 @@ export function openSession(db: Db, sessionId: string, now = Date.now()): {
     if (!row) return null;
     const documentId = String(row.document_id);
     const messages = db.all(
-      `SELECT id, sequence, role, page_number, kind, content, quotes_json, status, error, request_id
+      `SELECT id, sequence, role, page_number, kind, content, quotes_json, reasoning, status, error, request_id
        FROM messages WHERE session_id = ? ORDER BY sequence ASC, id ASC`,
       [sessionId],
     );
@@ -301,15 +303,16 @@ export function saveMessages(db: Db, sessionId: string, values: unknown, now = D
       if (message.documentId !== session.documentId) throw new LearningConflictError('消息不属于当前会话。');
       if (message.pageNumber > session.totalPages) throw new LearningInputError('页码无效。');
       const { changes } = db.run(
-        `INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, quotes_json, status, error,
+        `INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, quotes_json, reasoning, status, error,
            request_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET sequence = excluded.sequence, role = excluded.role, page_number = excluded.page_number,
-           kind = excluded.kind, content = excluded.content, quotes_json = excluded.quotes_json, status = excluded.status,
-           error = excluded.error, request_id = excluded.request_id, updated_at = excluded.updated_at
+           kind = excluded.kind, content = excluded.content, quotes_json = excluded.quotes_json, reasoning = excluded.reasoning,
+           status = excluded.status, error = excluded.error, request_id = excluded.request_id, updated_at = excluded.updated_at
          WHERE messages.session_id = excluded.session_id`,
         [message.id, sessionId, message.sequence, message.role, message.pageNumber, message.kind, message.content,
-          message.quotes?.length ? JSON.stringify(message.quotes) : null, message.status, message.error || null, message.requestId, now],
+          message.quotes?.length ? JSON.stringify(message.quotes) : null, message.reasoning || null, message.status,
+          message.error || null, message.requestId, now],
       );
       if (!changes) throw new LearningConflictError('消息归属不可修改。');
     }
