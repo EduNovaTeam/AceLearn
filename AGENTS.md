@@ -1,0 +1,29 @@
+# Maintainer and AI agent rules
+
+DeckRush is a single-user, local desktop app. Read the relevant code before changing it, reuse existing helpers,
+components, theme tokens and API wrappers, and ask the maintainer instead of guessing product, data or visual decisions.
+
+## Layout
+
+- `src/server/` — local HTTP server (Hono on `@hono/node-server`, `node:sqlite`). `src/server/index.ts` starts it; `src/server/dev.ts` is the standalone dev/test entry.
+- `src/lib/` — request validation and teaching rules shared by the server.
+- `src/main/` — Electron main process: data directory (`paths.ts`), server start-up, the window.
+- `frontend/` — Vue 3 + Vite (JavaScript) + Naive UI app. Pages and components reach the server only through `frontend/src/api/`.
+- `tests/` — Vitest for server and main (`tests/server`, `tests/main`), Playwright browser acceptance (`tests/e2e`, model stand-in `tests/e2e/provider.mjs`). Frontend tests live in `frontend/tests`.
+- `scripts/build-main.mjs` bundles main + server into `dist-electron/main.js`; runtime libraries are therefore devDependencies.
+
+## Hard rules
+
+- Local only: the server listens on 127.0.0.1, checks `Host`, and rejects foreign `Origin`s on writes. Never add CORS, remote listeners, accounts, telemetry or cloud storage.
+- Model calls happen only when the user asks for an explanation or sends a question, and only to the endpoint configured in Settings. The API key never leaves the server process (settings responses expose `apiKeySet` only).
+- Every model capability stays optional: image input, tool calls and context compaction each have a setting, and the code must keep working with any of them turned off.
+- Data lives in the data directory (`deckrush.db`, `documents/`, Chromium profile in `browser/`). Do not write elsewhere.
+- All user-visible text goes through `t()` with matching zh and en keys. Server error texts stay Chinese in code and get an English entry in `frontend/src/api/ServerTextCatalog.js` (`tests/server-text-catalog.test.ts` enforces it).
+- Styling uses Naive UI and the `--nw-*` theme tokens; icons from `@vicons/ionicons5`. No other component or CSS framework.
+
+## Workflow
+
+- Develop on a branch, keep commits focused: `type(scope): 摘要`, body says why, what changed and how it was verified.
+- Every change comes with updated or new tests; do not weaken or skip existing ones to make a change pass.
+- Before handing over: `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:web`, and `npm run test:e2e` when UI behavior changed.
+- Do not commit build or test output (`dist-electron/`, `frontend/dist/`, `release/`, `test-results/`, `.data/`).
