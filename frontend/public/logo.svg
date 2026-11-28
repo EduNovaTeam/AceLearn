@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="DeckRush">
+  <rect width="512" height="512" rx="112" fill="#2b59c3"/>
+  <rect x="96" y="120" width="320" height="224" rx="28" fill="#ffffff"/>
+  <path d="M256 344v52M200 400h112" stroke="#ffffff" stroke-width="28" stroke-linecap="round" fill="none"/>
+  <path d="M198 182l52 50-52 50M262 182l52 50-52 50" stroke="#2b59c3" stroke-width="32" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

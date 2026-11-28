@@ -1,0 +1,253 @@
+<!--
+  Learning chat: a scrolling message feed (max 820px column) with the frosted
+  composer dock overlaid at the bottom. Pending quotes sit above the composer as
+  attachment chips. Only questions appear here; page explanations live in the
+  explanation panel, and the `actions` slot renders under each answer.
+-->
+<template>
+  <div class="chat-area" :aria-label="t('chat.threadLabel')">
+    <div class="history">
+      <div ref="scrollEl" class="msg-scroll" data-testid="chat-viewport" @scroll.passive="onScroll">
+        <div class="msg-list">
+          <div v-if="!visibleMessages.length" class="chat-greeting">
+            <div class="greeting">{{ emptyTitle || t('chat.emptyTitle') }}</div>
+            <p class="greeting-hint">{{ emptyBody || t('chat.emptyBody') }}</p>
+          </div>
+          <ChatMessage
+            v-for="message in visibleMessages"
+            :key="message.id"
+            :role="message.role"
+            :content="message.content"
+            :page-number="message.pageNumber ?? 0"
+            :status="message.status"
+            :error="message.error ?? undefined"
+            :quotes="message.quotes ?? []"
+            @reveal-page="(page) => emit('reveal-page', page)"
+            @reveal-quote="(quote) => emit('reveal-quote', quote)"
+          ><slot name="actions" :message="message" /></ChatMessage>
+        </div>
+        <div class="composer-spacer" :style="{ height: `${dockHeight + 8}px` }" />
+      </div>
+      <div ref="dockEl" class="composer-dock">
+        <Transition name="jump">
+          <n-button
+            v-if="showJump"
+            circle
+            size="small"
+            class="jump-bottom glass-surface"
+            data-testid="jump-to-bottom"
+            :aria-label="t('chat.jumpToBottom')"
+            :title="t('chat.jumpToBottom')"
+            @click="jumpToBottom"
+          >
+            <template #icon><n-icon :size="16" :component="ArrowDownOutline" /></template>
+          </n-button>
+        </Transition>
+        <div v-if="focusedPage || quotes.length || draftQuote" class="quote-row" data-testid="pending-quotes">
+          <!-- 当前聚焦页始终是第一个引用：问题绑定它，不能删除；点击回到原处。 -->
+          <QuoteChip
+            v-if="focusedPage"
+            :quote="{ kind: 'page', page: focusedPage, text: t('chat.pageBadge', { page: focusedPage }) }"
+            pinned
+            @open="emit('reveal-page', focusedPage)"
+          />
+          <QuoteChip
+            v-for="quote in quotes"
+            :key="quote.id"
+            :quote="quote"
+            removable
+            @open="(item) => emit('reveal-quote', item)"
+            @remove="(item) => emit('remove-quote', item)"
+          />
+          <!-- 预览或讲解中尚未点「引用」的选区：虚线预引用，点击「引用」后变成上面的正式引用。 -->
+          <QuoteChip v-if="draftQuote" :quote="draftQuote" draft />
+        </div>
+        <ChatComposer
+          ref="composer"
+          :disabled="disabled"
+          :streaming="streaming"
+          @submit="onSubmit"
+          @stop="emit('stop')"
+        />
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NButton, NIcon } from 'naive-ui'
+import { ArrowDownOutline } from '@vicons/ionicons5'
+import { t } from '@/i18n/Index.js'
+import ChatMessage from './ChatMessage.vue'
+import ChatComposer from './ChatComposer.vue'
+import QuoteChip from './QuoteChip.vue'
+
+const props = defineProps({
+  messages: { type: Array, required: true },
+  quotes: { type: Array, default: () => [] },
+  /** Selection in the preview or the explanation that has not been quoted yet. */
+  draftQuote: { type: Object, default: null },
+  /** Page the next question is about (the preview's focused page). */
+  focusedPage: { type: Number, default: 0 },
+  emptyTitle: { type: String, default: '' },
+  emptyBody: { type: String, default: '' },
+  streaming: { type: Boolean, default: false },
+  disabled: { type: Boolean, default: false },
+})
+const emit = defineEmits(['send', 'stop', 'reveal-page', 'reveal-quote', 'remove-quote'])
+
+const visibleMessages = computed(() => props.messages.filter(message => message.kind !== 'explain'))
+
+// Follow new content while the reader stays at the bottom; scrolling up keeps the history in place.
+const FOLLOW_THRESHOLD = 40
+// 「回到底部」 shows once the reader is this far above the end of the thread.
+const JUMP_THRESHOLD = 240
+const scrollEl = ref(null)
+const dockEl = ref(null)
+const composer = ref(null)
+const dockHeight = ref(0)
+const showJump = ref(false)
+let following = true
+let dockObserver = null
+
+function onScroll() {
+  const element = scrollEl.value
+  if (!element) return
+  const distance = element.scrollHeight - element.clientHeight - element.scrollTop
+  following = distance < FOLLOW_THRESHOLD
+  showJump.value = distance > JUMP_THRESHOLD
+}
+async function scrollToBottom() {
+  await nextTick()
+  const element = scrollEl.value
+  if (element) element.scrollTop = element.scrollHeight
+}
+function jumpToBottom() {
+  following = true
+  showJump.value = false
+  const element = scrollEl.value
+  const smooth = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  element?.scrollTo({ top: element.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+}
+const contentSignature = computed(() => visibleMessages.value.map(message => `${message.id}:${message.content.length}:${message.status}`).join('|'))
+watch(contentSignature, () => { if (following) void scrollToBottom() }, { flush: 'post' })
+watch(dockHeight, () => { if (following) void scrollToBottom() })
+
+function onSubmit(text) {
+  following = true
+  emit('send', text)
+}
+
+function focus() { composer.value?.focus() }
+defineExpose({ focus })
+
+onMounted(() => {
+  dockObserver = new ResizeObserver(() => {
+    dockHeight.value = Math.round(dockEl.value?.getBoundingClientRect().height ?? 0)
+  })
+  dockObserver.observe(dockEl.value)
+  void scrollToBottom()
+})
+onBeforeUnmount(() => dockObserver?.disconnect())
+</script>
+
+<style scoped>
+.chat-area {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  background: linear-gradient(180deg, transparent 0%, var(--nw-bg-base) 38%, var(--nw-bg-base) 100%);
+  -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.history {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+}
+.msg-scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 52px 24px 16px;
+  min-height: 0;
+}
+.msg-list {
+  width: 100%;
+  max-width: 820px;
+  min-width: 0;
+  margin: 0 auto;
+}
+.composer-spacer { flex: 0 0 auto; }
+.chat-greeting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 240px;
+  text-align: center;
+}
+.greeting { font-size: 22px; font-weight: 500; color: var(--nw-text-primary); }
+.greeting-hint {
+  margin: 0;
+  max-width: 20rem;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--nw-text-tertiary);
+  white-space: pre-line;
+}
+/* Composer dock: frosted gradient over the thread, opaque at the bottom. */
+.composer-dock {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding: 8px 16px 14px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--nw-bg-base) 50%, transparent) 0%,
+    color-mix(in srgb, var(--nw-bg-base) 85%, transparent) 40%,
+    var(--nw-bg-base) 75%
+  );
+  -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.composer-dock > * { width: min(820px, 100%); }
+/* 「回到底部」: centred just above the input area. */
+.composer-dock > .jump-bottom {
+  position: absolute;
+  top: -40px;
+  left: 50%;
+  width: 32px;
+  height: 32px;
+  transform: translateX(-50%);
+  background: var(--nw-glass-bg, var(--nw-bg-elevated));
+  -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  border: 1px solid var(--nw-border);
+  box-shadow: 0 4px 14px var(--nw-shadow, rgba(15, 23, 42, 0.12));
+}
+.jump-enter-active,
+.jump-leave-active { transition: opacity 160ms ease, transform 160ms ease; }
+.jump-enter-from,
+.jump-leave-to { opacity: 0; transform: translate(-50%, 6px); }
+@media (prefers-reduced-motion: reduce) {
+  .jump-enter-active,
+  .jump-leave-active { transition: none; }
+}
+.quote-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+</style>

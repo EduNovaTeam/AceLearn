@@ -1,0 +1,23 @@
+// Shared shapes (JSDoc, not runtime) and page validation for the learning workspace.
+//
+// @typedef {'pending'|'streaming'|'completed'|'stopped'|'error'} MessageStatus
+// @typedef {'explain'|'question'} RequestKind
+// @typedef {{ sessionId?: string, documentId: string, fileName: string, fileType: 'pdf'|'pptx'|'docx',
+//   fileSize: number, totalPages: number, currentPage: number }} Workspace
+// @typedef {{ id: string, title: string, customTitle: boolean, createdAt: number, updatedAt: number }} LearningSession
+// @typedef {{ sidebarPinned: boolean, explanationPanel: import('../layout/panels.js').PanelPreferences|null,
+//   chatPanel: import('../layout/panels.js').PanelPreferences|null }} AppSettings
+// @typedef {{ id: string, documentId: string, sequence: number, role: 'user'|'assistant', pageNumber: number,
+//   kind: RequestKind, content: string, status: MessageStatus, requestId: string, error?: string,
+//   quotes?: import('./quotes.js').Quote[] }} LearningMessage
+// @typedef {{ pageNumber: number, text: string, image?: string }} PageMaterial
+// @typedef {{ sessionId: string, sessionTitle?: string, documentId: string, requestId: string,
+//   pageNumber: number, totalPages: number, kind: RequestKind, input: string,
+//   currentPage: PageMaterial & { image: string }, nearbyPages: PageMaterial[],
+//   history: LearningMessage[] }} ChatRequest
+
+export function validPage(value, totalPages) {
+  if (typeof value === 'string' && !/^\d+$/.test(value.trim())) return null
+  const page = Number(value)
+  return Number.isSafeInteger(page) && page >= 1 && page <= totalPages ? page : null
+}

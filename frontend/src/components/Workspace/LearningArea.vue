@@ -1,0 +1,260 @@
+<!--
+  Learning area of the open session (remounted per session through the
+  parent's key), three columns side by side: the focused page's explanation on
+  the left, the file preview in the middle and the chat on the right. Both side
+  columns can be resized and collapsed. Owns the pending quotes shared by all
+  three: a selection on a page or in the explanation adds a quote, the chat
+  shows and sends them, and quote chips / page labels reveal their source.
+-->
+<template>
+  <div ref="root" class="learning-area" data-testid="learning-area">
+    <SidePanel
+      name="explanation"
+      side="left"
+      :preferences="app.explanationPanel"
+      :spec="EXPLANATION_PANEL"
+      :width="layout.explanation.width"
+      :max="layout.explanation.max"
+      :on-change="coordinator.setExplanationPanel"
+      :generating="explaining"
+    >
+      <PageExplanation
+        ref="explanation"
+        :page="workspace.currentPage"
+        :presentation="presentations.get(workspace.currentPage) ?? null"
+        :explaining-page="explaining ? snapshot.explainPage : null"
+        :disabled="disabled || explaining"
+        @explain="onExplain"
+        @reveal-page="revealPage"
+      />
+    </SidePanel>
+    <DocumentPreview
+      ref="preview"
+      :workspace="workspace"
+      :document="app.document"
+      :explained="explainedPages"
+      :generating="explaining"
+      :disabled="disabled"
+      @explain="onExplain"
+      @focus="controller.focusPage"
+      @rendered="renderTick++"
+    />
+    <SidePanel
+      name="chat"
+      side="right"
+      :preferences="app.chatPanel"
+      :spec="CHAT_PANEL"
+      :width="layout.chat.width"
+      :max="layout.chat.max"
+      :on-change="coordinator.setChatPanel"
+      :generating="asking"
+      @toggled="onChatToggled"
+    >
+      <LearningChat
+        ref="chat"
+        :messages="snapshot.messages"
+        :quotes="quotes"
+        :draft-quote="draftQuote"
+        :focused-page="workspace.currentPage"
+        :streaming="asking"
+        :disabled="disabled"
+        @send="onSend"
+        @stop="controller.stop('question')"
+        @reveal-page="revealPage"
+        @reveal-quote="revealQuote"
+        @remove-quote="removeQuote"
+      />
+    </SidePanel>
+    <div
+      v-if="selection.action.value"
+      class="quote-action"
+      data-quote-action
+      :style="{ left: `${selection.action.value.x}px`, top: `${selection.action.value.y}px` }"
+      @pointerdown.prevent
+      @mousedown.prevent
+    >
+      <n-button size="small" type="primary" round data-testid="quote-selection" @click="selection.confirm">
+        <template #icon><n-icon :component="ChatbubbleEllipsesOutline" /></template>
+        {{ t('chat.quoteSelection') }}
+      </n-button>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NButton, NIcon, useMessage } from 'naive-ui'
+import { ChatbubbleEllipsesOutline } from '@vicons/ionicons5'
+import { t } from '@/i18n/Index.js'
+import { useExternalStore } from '@/composables/useExternalStore.js'
+import { useQuoteSelection } from '@/composables/useQuoteSelection.js'
+import { pageExplanation } from '@/lib/learning/explanations.js'
+import {
+  FLASH_HIGHLIGHT, MAX_QUOTES, paintHighlight, QUOTE_HIGHLIGHT, resolveQuote, sameQuote,
+} from '@/lib/learning/quotes.js'
+import { CHAT_PANEL, EXPLANATION_PANEL, panelLayout } from '@/lib/layout/panels.js'
+import DocumentPreview from './DocumentPreview.vue'
+import PageExplanation from './PageExplanation.vue'
+import SidePanel from './SidePanel.vue'
+import LearningChat from './LearningChat.vue'
+
+const props = defineProps({
+  coordinator: { type: Object, required: true },
+  app: { type: Object, required: true },
+})
+
+const message = useMessage()
+const controller = props.app.controller
+const snapshot = useExternalStore(() => props.app.controller)
+const workspace = computed(() => snapshot.value.workspace)
+const disabled = computed(() => props.app.busy || !props.app.ready)
+/** 两条通道各自的生成状态：讲解只锁讲解入口，提问只锁右侧对话的发送。 */
+const asking = computed(() => snapshot.value.phases.question !== 'idle')
+const explaining = computed(() => snapshot.value.phases.explain !== 'idle')
+
+const root = ref(null)
+const preview = ref(null)
+const explanation = ref(null)
+const chat = ref(null)
+const areaWidth = ref(0)
+const renderTick = ref(0)
+const quotes = ref([])
+/** Selection waiting for 「引用」: shown dashed above the composer, not sent. */
+const draftQuote = ref(null)
+let observer = null
+let flashTimer = null
+
+const layout = computed(() => panelLayout(areaWidth.value, props.app.explanationPanel, props.app.chatPanel))
+
+/** Pages with an explanation (finished, unfinished or being generated). */
+const presentations = computed(() => {
+  const current = snapshot.value, documentId = current.workspace.documentId
+  const generating = current.phases.explain !== 'idle' ? current.explainPage : null
+  const pages = new Set(current.messages
+    .filter(item => item.kind === 'explain' && item.role === 'assistant' && item.documentId === documentId)
+    .map(item => item.pageNumber))
+  if (generating) pages.add(generating)
+  const map = new Map()
+  for (const page of pages) {
+    const { formal, draft } = pageExplanation(current.messages, documentId, page)
+    const busy = page === generating
+    if (formal || draft || busy) map.set(page, { formal, draft, busy })
+  }
+  return map
+})
+const explainedPages = computed(() => new Set(presentations.value.keys()))
+
+function onExplain(page) {
+  void controller.explainPage(page)
+  if (props.app.explanationPanel.collapsed) props.coordinator.setExplanationPanel({ collapsed: false })
+}
+
+// ── Quotes ───────────────────────────────────────────────────────────────
+const selection = useQuoteSelection(root, {
+  onQuote: addQuote,
+  onPreview: (quote) => { draftQuote.value = quote },
+})
+
+function addQuote(quote) {
+  if (quotes.value.some(item => sameQuote(item, quote))) return
+  const next = [...quotes.value, quote]
+  if (next.length > MAX_QUOTES) {
+    next.shift()
+    message.info(t('chat.quoteLimit', { count: MAX_QUOTES }))
+  }
+  quotes.value = next
+  if (props.app.chatPanel.collapsed) props.coordinator.setChatPanel({ collapsed: false })
+}
+
+function removeQuote(quote) {
+  quotes.value = quotes.value.filter(item => item.id !== quote.id)
+}
+
+/** Quotes painted on their sources: the pending ones and every quote already sent in this session. */
+const highlightedQuotes = computed(() => [
+  ...snapshot.value.messages.flatMap(item => (item.role === 'user' ? item.quotes ?? [] : [])),
+  ...quotes.value,
+])
+// Pages render lazily and the explanation panel follows the focused page: repaint whenever either changes.
+watch([highlightedQuotes, renderTick, () => workspace.value.currentPage, () => presentations.value.get(workspace.value.currentPage)], () => {
+  paintHighlight(QUOTE_HIGHLIGHT, root.value ? highlightedQuotes.value.map(quote => resolveQuote(root.value, quote)) : [])
+}, { flush: 'post', deep: true })
+
+// One yellow pulse; the quote highlight underneath stays.
+function flash(range) {
+  clearTimeout(flashTimer)
+  paintHighlight(FLASH_HIGHLIGHT, [range], 1)
+  flashTimer = setTimeout(() => paintHighlight(FLASH_HIGHLIGHT, []), 900)
+}
+
+/** Bring a quote's source into view and flash it: a page in the preview, or that page's explanation. */
+async function revealQuote(quote) {
+  let range = null
+  if (quote.kind === 'explanation') {
+    await preview.value?.revealPage(quote.page)
+    if (props.app.explanationPanel.collapsed) props.coordinator.setExplanationPanel({ collapsed: false })
+    await nextTick()
+    range = await explanation.value?.revealQuote(quote) ?? null
+  } else {
+    range = await preview.value?.revealQuote(quote) ?? null
+  }
+  if (range) flash(range)
+  else message.warning(t('chat.quoteMissing'))
+}
+
+function revealPage(page) { void preview.value?.revealPage(page) }
+
+// ── Chat ─────────────────────────────────────────────────────────────────
+function onSend(text) {
+  void controller.send(text, 'question', { quotes: quotes.value })
+  // send() publishes synchronously once it accepts the question; only then are the quotes consumed.
+  const accepted = controller.getSnapshot()
+  if (accepted.phases.question !== 'idle') quotes.value = []
+}
+
+async function onChatToggled(collapsed) {
+  if (collapsed) return
+  await nextTick()
+  chat.value?.focus()
+}
+
+onMounted(() => {
+  const measure = () => {
+    areaWidth.value = root.value?.clientWidth ?? 0
+    // Columns moved: the 「引用」 button no longer sits next to its text.
+    selection.dismiss()
+  }
+  measure()
+  observer = new ResizeObserver(measure)
+  observer.observe(root.value)
+})
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  clearTimeout(flashTimer)
+  paintHighlight(QUOTE_HIGHLIGHT, [])
+  paintHighlight(FLASH_HIGHLIGHT, [])
+})
+</script>
+
+<style scoped>
+.learning-area {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+/* 「引用」 beside a finished selection (learning-area coordinates). */
+.quote-action {
+  position: absolute;
+  z-index: 40;
+  animation: quote-action-in 120ms ease-out both;
+}
+.quote-action .n-button { box-shadow: 0 6px 16px var(--nw-shadow, rgba(15, 23, 42, 0.16)); }
+@keyframes quote-action-in { from { opacity: 0; transform: translateX(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .quote-action { animation: none; }
+}
+</style>

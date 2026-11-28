@@ -1,0 +1,286 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, h, nextTick } from 'vue'
+
+const mocks = vi.hoisted(() => ({
+  message: { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() },
+  /** Handlers LearningArea passed to the selection composable (text selection itself is covered by e2e). */
+  selection: null,
+}))
+vi.mock('naive-ui', async (importOriginal) => {
+  const actual = await importOriginal()
+  return { ...actual, useMessage: () => mocks.message }
+})
+vi.mock('@/composables/useQuoteSelection.js', async () => {
+  const { ref } = await import('vue')
+  return {
+    useQuoteSelection: (_root, handlers) => {
+      mocks.selection = handlers
+      return { action: ref(null), confirm: vi.fn(), dismiss: vi.fn() }
+    },
+  }
+})
+// 文件预览依赖 pdf.js 与真实布局，由 e2e 覆盖；这里只观察 LearningArea 传给它的
+// 状态和它抛出的聚焦/讲解事件。
+vi.mock('@/components/Workspace/DocumentPreview.vue', () => ({
+  default: {
+    name: 'DocumentPreviewStub',
+    props: ['workspace', 'title', 'document', 'explained', 'generating', 'disabled'],
+    emits: ['explain', 'focus', 'rendered'],
+    setup(props, { expose }) {
+      expose({ revealPage: vi.fn(async () => true), revealQuote: vi.fn(async () => null) })
+      return () => h('div', { 'data-testid': 'document-preview-stub' })
+    },
+  },
+}))
+
+import { locale } from '@/i18n/Index.js'
+import LearningArea from '@/components/Workspace/LearningArea.vue'
+import { newSession } from '@/lib/storage/learning-store.js'
+import { MemoryLearningStore } from './memory-learning-store.js'
+import { SessionCoordinator } from '@/lib/learning/sessions.js'
+import { useExternalStore } from '@/composables/useExternalStore.js'
+
+beforeEach(() => {
+  locale.value = 'zh-CN'
+  vi.clearAllMocks()
+})
+
+const coordinators = []
+const wrappers = []
+
+async function setup() {
+  const db = new MemoryLearningStore()
+  const session = newSession('第一课')
+  await db.create(session, {
+    documentId: 'doc-1',
+    fileName: '讲义.pdf',
+    fileType: 'pdf',
+    fileSize: 3,
+    totalPages: 5,
+    currentPage: 1,
+  }, new Blob(['pdf']))
+  const coordinator = new SessionCoordinator(db, {
+    load: async () => ({
+      totalPages: 5,
+      materials: {
+        prepare: async (snapshot) => ({
+          currentPage: { pageNumber: snapshot.pageNumber, text: 'PDF', image: 'image' },
+          nearbyPages: [],
+        }),
+        destroy: async () => {},
+        view: { kind: 'pdf', pdf: { numPages: 5 } },
+      },
+    }),
+    stream: vi.fn(async (_request, _signal, emit) => { emit('回答') }),
+  })
+  coordinators.push(coordinator)
+  await coordinator.restore()
+  await coordinator.open(session.id)
+  return { db, coordinator, session }
+}
+
+async function mountArea(coordinator) {
+  const Harness = defineComponent({
+    setup() {
+      const app = useExternalStore(coordinator)
+      return () => h(LearningArea, { coordinator, app: app.value })
+    },
+  })
+  const wrapper = mount(Harness, { attachTo: document.body })
+  wrappers.push(wrapper)
+  await nextTick()
+  return wrapper
+}
+
+afterEach(async () => {
+  for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  for (const coordinator of coordinators.splice(0)) coordinator.close()
+  document.body.innerHTML = ''
+})
+
+const quote = (index, page = 2) => ({
+  id: `q${index}`,
+  text: `第 ${index} 段引用原文`,
+  kind: 'page',
+  page,
+  start: index * 10,
+  length: 6,
+})
+const preview = (wrapper) => wrapper.findComponent({ name: 'DocumentPreviewStub' })
+const addQuote = async (item) => {
+  mocks.selection.onQuote(item)
+  await flushPromises()
+}
+const messagesOf = (coordinator) => coordinator.getSnapshot().controller.getSnapshot().messages
+const phaseOf = (coordinator) => coordinator.getSnapshot().controller.getSnapshot().phase
+const pendingChips = (wrapper) => wrapper.find('[data-testid="pending-quotes"]').findAll('[data-testid="quote-chip"]')
+
+describe('LearningArea quotes', () => {
+  it('sends the selected text with the question and clears the pending quotes', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+
+    await addQuote(quote(1))
+    expect(pendingChips(wrapper)).toHaveLength(1)
+
+    await wrapper.find('textarea').setValue('这一页怎么理解？')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const user = await vi.waitFor(() => {
+      const found = messagesOf(coordinator).find((message) => message.role === 'user')
+      expect(found).toBeDefined()
+      return found
+    })
+    expect(user.content).toBe('这一页怎么理解？')
+    expect(user.quotes).toHaveLength(1)
+    expect(user.quotes[0].id).toBe('q1')
+    expect(pendingChips(wrapper)).toHaveLength(0)
+    await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
+  })
+
+  it('ignores duplicate selections and keeps at most four quotes', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+
+    await addQuote(quote(1))
+    await addQuote(quote(1))
+    expect(pendingChips(wrapper)).toHaveLength(1)
+
+    for (const index of [2, 3, 4, 5]) await addQuote(quote(index))
+    expect(pendingChips(wrapper)).toHaveLength(4)
+    expect(mocks.message.info).toHaveBeenCalledWith('最多引用 4 段内容，已移除最早的一段。')
+    expect(wrapper.find('[data-testid="pending-quotes"]').text()).not.toContain('第 1 段引用原文')
+  })
+
+  it('removes a pending quote from its chip', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+
+    await addQuote(quote(1))
+    await wrapper.find('.quote-chip-remove').trigger('click')
+    await flushPromises()
+    expect(pendingChips(wrapper)).toHaveLength(0)
+  })
+
+  it('expands a collapsed chat panel when a quote arrives', async () => {
+    const { coordinator } = await setup()
+    await coordinator.setChatPanel({ collapsed: true })
+    const wrapper = await mountArea(coordinator)
+    expect(wrapper.find('[data-testid="chat-panel"]').classes()).toContain('collapsed')
+
+    await addQuote(quote(1))
+    expect(coordinator.getSnapshot().chatPanel.collapsed).toBe(false)
+    expect(wrapper.find('[data-testid="chat-panel"]').classes()).not.toContain('collapsed')
+  })
+
+  it('shows a pending selection as the dashed draft quote', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+    mocks.selection.onPreview(quote(1))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="draft-quote-chip"]').exists()).toBe(true)
+    mocks.selection.onPreview(null)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="draft-quote-chip"]').exists()).toBe(false)
+  })
+
+  it('warns when the quoted text no longer exists', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+
+    await addQuote(quote(1))
+    await wrapper.find('[data-testid="quote-chip"] .quote-chip-open').trigger('click')
+    await flushPromises()
+    expect(preview(wrapper).vm.revealQuote).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1', page: 2 }))
+    expect(mocks.message.warning).toHaveBeenCalledWith('引用的内容已不存在。')
+  })
+})
+
+describe('LearningArea explanations', () => {
+  const explanationPanel = (wrapper) => wrapper.find('[data-testid="page-explanation"]')
+
+  it('shows the focused page in the explanation panel and explains it there, out of the question thread', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+    expect(explanationPanel(wrapper).attributes('data-page')).toBe('1')
+
+    preview(wrapper).vm.$emit('focus', 2)
+    await flushPromises()
+    expect(explanationPanel(wrapper).attributes('data-page')).toBe('2')
+    expect(preview(wrapper).props('explained').has(2)).toBe(false)
+
+    await wrapper.find('[data-testid="explanation-start"]').trigger('click')
+    await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
+    await flushPromises()
+
+    const messages = messagesOf(coordinator)
+    expect(messages.some((message) => message.kind === 'explain' && message.pageNumber === 2)).toBe(true)
+    expect(wrapper.findAll('[data-testid="message"]')).toHaveLength(0)
+    expect(preview(wrapper).props('explained').has(2)).toBe(true)
+    expect(explanationPanel(wrapper).find('[data-testid="explanation-message"]').text()).toContain('回答')
+
+    // Another page: its own (empty) explanation.
+    preview(wrapper).vm.$emit('focus', 3)
+    await flushPromises()
+    expect(explanationPanel(wrapper).find('[data-testid="explanation-empty"]').exists()).toBe(true)
+  })
+
+  it('expands a collapsed explanation panel when the preview asks for an explanation', async () => {
+    const { coordinator } = await setup()
+    await coordinator.setExplanationPanel({ collapsed: true })
+    const wrapper = await mountArea(coordinator)
+    expect(wrapper.find('[data-testid="explanation-panel"]').classes()).toContain('collapsed')
+
+    preview(wrapper).vm.$emit('explain', 1)
+    await flushPromises()
+    expect(coordinator.getSnapshot().explanationPanel.collapsed).toBe(false)
+    expect(wrapper.find('[data-testid="explanation-panel"]').classes()).not.toContain('collapsed')
+    await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
+  })
+
+  it('explains the requested page and keeps the lecture out of the question thread', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+
+    preview(wrapper).vm.$emit('explain', 2)
+    await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
+
+    const messages = messagesOf(coordinator)
+    expect(messages.some((message) => message.kind === 'explain' && message.pageNumber === 2)).toBe(true)
+    expect(wrapper.findAll('[data-testid="message"]')).toHaveLength(0)
+
+    expect(preview(wrapper).props('explained')).toEqual(new Set([2]))
+  })
+
+  it('a streaming answer locks only the composer; explanations stay available', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+
+    await wrapper.find('textarea').setValue('慢慢回答')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await nextTick()
+
+    expect(preview(wrapper).props('generating')).toBe(false)
+    expect(wrapper.find('[data-testid="explanation-start"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="composer-send"]').attributes('aria-label')).toBe('停止回答')
+    await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
+    expect(wrapper.find('[data-testid="composer-send"]').attributes('aria-label')).not.toBe('停止回答')
+  })
+
+  it('an explanation in progress locks only the explanation entries; the composer can still send', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+
+    preview(wrapper).vm.$emit('explain', 2)
+    await nextTick()
+    expect(preview(wrapper).props('generating')).toBe(true)
+    // The focused page (1) waits; the panel points at the page being explained.
+    expect(wrapper.find('[data-testid="explanation-start"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="explanation-elsewhere"]').text()).toContain('第 2 页')
+    expect(wrapper.find('[data-testid="composer-send"]').attributes('aria-label')).not.toBe('停止回答')
+    await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
+    expect(preview(wrapper).props('generating')).toBe(false)
+  })
+})

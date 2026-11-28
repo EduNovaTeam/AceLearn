@@ -1,0 +1,26 @@
+export default {
+  zh: {
+    'common.appName': 'DeckRush',
+    'common.appTagline': '阅读原文，逐页理解，自由提问',
+    'common.language': '界面语言',
+    'common.loading': '加载中…',
+    'common.retry': '重试',
+    'common.cancel': '取消',
+    'common.confirm': '确认',
+    'common.close': '关闭',
+    'common.back': '返回',
+    'common.save': '保存',
+  },
+  en: {
+    'common.appName': 'DeckRush',
+    'common.appTagline': 'Read the source, understand each page, ask freely',
+    'common.language': 'Interface language',
+    'common.loading': 'Loading…',
+    'common.retry': 'Retry',
+    'common.cancel': 'Cancel',
+    'common.confirm': 'Confirm',
+    'common.close': 'Close',
+    'common.back': 'Back',
+    'common.save': 'Save',
+  },
+}

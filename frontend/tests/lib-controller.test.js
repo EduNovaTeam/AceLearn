@@ -1,0 +1,420 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { LearningController } from '@/lib/learning/controller.js'
+import { composeInput } from '@/lib/learning/quotes.js'
+import { locale } from '@/i18n/Index.js'
+
+beforeEach(() => { locale.value = 'zh-CN' })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((a, b) => {
+    resolve = a
+    reject = b
+  })
+  return { promise, resolve, reject }
+}
+
+const workspace = {
+  documentId: 'doc',
+  fileName: 'test.pdf',
+  fileType: 'pdf',
+  fileSize: 4,
+  totalPages: 3,
+  currentPage: 1,
+}
+const quote = { id: 'q1', text: '引用原文', kind: 'page', page: 2, start: 3, length: 4 }
+
+function memoryStore(initial = workspace) {
+  let stored = { ...initial }
+  const records = new Map()
+  const store = {
+    restore: vi.fn(async () => ({ workspace: stored, messages: [...records.values()] })),
+    position: vi.fn(async (documentId, page) => {
+      if (stored.documentId === documentId) stored = { ...stored, currentPage: page }
+      else throw new Error('foreign document')
+    }),
+    messages: vi.fn(async (messages) => {
+      for (const message of messages) records.set(message.id, { ...message })
+    }),
+  }
+  return { store, records, workspace: () => stored }
+}
+
+function dependencies(overrides = {}) {
+  return {
+    prepare: vi.fn(async snapshot => ({
+      currentPage: { pageNumber: snapshot.pageNumber, text: 'PDF', image: 'image' },
+      nearbyPages: [],
+    })),
+    stream: vi.fn(async (_request, _signal, text) => { text('完成的回答') }),
+    session: () => ({ id: 'session-1', title: '测试课件' }),
+    ...overrides,
+  }
+}
+
+async function setup(overrides = {}) {
+  const memory = memoryStore()
+  const deps = dependencies(overrides)
+  const controller = new LearningController(memory.store, deps)
+  await controller.restore()
+  return { ...memory, dependencies: deps, controller }
+}
+
+describe('page focus', () => {
+  it('debounces the latest focused page, then flushes it on demand', async () => {
+    vi.useFakeTimers()
+    const { controller, store } = await setup()
+    controller.focusPage(2)
+    controller.focusPage(3)
+    await vi.advanceTimersByTimeAsync(599)
+    expect(store.position).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await controller.checkpoint()
+    expect(store.position).toHaveBeenCalledTimes(1)
+    expect(store.position).toHaveBeenCalledWith('doc', 3)
+    expect(controller.getSnapshot().workspace).toMatchObject({ currentPage: 3 })
+
+    controller.focusPage(1)
+    await controller.flushPosition()
+    expect(store.position).toHaveBeenLastCalledWith('doc', 1)
+  })
+
+  it('focuses a page without interrupting a running answer', async () => {
+    const gate = deferred()
+    let signal
+    const { controller, store } = await setup({
+      stream: async (_request, abort, text) => {
+        signal = abort
+        text('回答')
+        await gate.promise
+      },
+    })
+    const sending = controller.send('问题')
+    await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe('submitted'))
+    controller.focusPage(3)
+    expect(controller.getSnapshot().workspace?.currentPage).toBe(3)
+    expect(signal.aborted).toBe(false)
+    await controller.flushPosition()
+    expect(store.position).toHaveBeenCalledWith('doc', 3)
+    gate.resolve()
+    await sending
+    expect(controller.getSnapshot().messages[1]).toMatchObject({ status: 'completed', pageNumber: 1 })
+  })
+
+  it('ignores out-of-range, fractional, unchanged and locked page focuses', async () => {
+    const { controller, store } = await setup()
+    for (const page of [0, 4, 1.5, '2.0', null, undefined, NaN]) controller.focusPage(page)
+    controller.focusPage(1)
+    await controller.flushPosition()
+    expect(store.position).not.toHaveBeenCalled()
+    expect(controller.getSnapshot().workspace?.currentPage).toBe(1)
+
+    controller.setLocked(true)
+    controller.focusPage(2)
+    expect(controller.getSnapshot().workspace?.currentPage).toBe(1)
+    controller.setLocked(false)
+    controller.focusPage(2)
+    expect(controller.getSnapshot().workspace?.currentPage).toBe(2)
+  })
+
+  it('reports a failed position save and blocks session checkpoints', async () => {
+    const { controller, store } = await setup()
+    vi.mocked(store.position).mockRejectedValueOnce(new Error('quota'))
+    controller.focusPage(2)
+    await controller.flushPosition()
+    expect(controller.getSnapshot().error).toContain('阅读位置保存失败')
+    await expect(controller.checkpoint()).rejects.toThrow('保留当前会话')
+  })
+})
+
+describe('questions and quotes', () => {
+  it('stores quotes on the user record and sends composed input and history', async () => {
+    const { controller, dependencies: deps } = await setup()
+    await controller.send('这是什么？', 'question', { quotes: [quote] })
+    const user = controller.getSnapshot().messages[0]
+    expect(user).toMatchObject({ role: 'user', kind: 'question', content: '这是什么？', pageNumber: 1 })
+    expect(user.quotes).toEqual([quote])
+    const expected = '【引用 1 · 第 2 页讲义原文】\n引用原文\n\n【问题】\n这是什么？'
+    expect(expected).toBe(composeInput('这是什么？', [quote]))
+    const request = vi.mocked(deps.stream).mock.calls[0][0]
+    expect(request).toMatchObject({
+      sessionId: 'session-1', sessionTitle: '测试课件',
+      documentId: 'doc', pageNumber: 1, kind: 'question', input: expected,
+      currentPage: { pageNumber: 1, text: 'PDF' }, nearbyPages: [],
+    })
+    expect(user).not.toHaveProperty('sessionId')
+    expect(user).not.toHaveProperty('sessionTitle')
+
+    await controller.send('再问一句')
+    const history = vi.mocked(deps.stream).mock.calls[1][0].history
+    const previousUser = history.find(message => message.role === 'user')
+    expect(previousUser).toMatchObject({ content: expected })
+    expect(previousUser).not.toHaveProperty('quotes')
+    expect(vi.mocked(deps.stream).mock.calls[1][0].input).toBe('再问一句')
+  })
+
+  it('stores a plain copy of the quote', async () => {
+    const { controller } = await setup()
+    await controller.send('问题', 'question', { quotes: [{ ...quote, highlight: 'deckrush-quote' }] })
+    expect(controller.getSnapshot().messages[0].quotes).toEqual([quote])
+  })
+
+  it('explains the requested page and never forwards quotes to an explanation', async () => {
+    const { controller, dependencies: deps } = await setup()
+    controller.focusPage(2)
+    await controller.explainPage(3)
+    const request = vi.mocked(deps.stream).mock.calls[0][0]
+    expect(request).toMatchObject({ kind: 'explain', pageNumber: 3, input: '讲解本页' })
+    expect(controller.getSnapshot().messages[0]).toMatchObject({
+      role: 'user', kind: 'explain', pageNumber: 3, content: '讲解本页',
+    })
+    expect(controller.getSnapshot().messages[0].quotes).toBeUndefined()
+    expect(controller.getSnapshot().workspace?.currentPage).toBe(2)
+
+    await controller.send('讲解本页', 'explain', { quotes: [quote] })
+    expect(vi.mocked(deps.stream).mock.calls[1][0].input).toBe('讲解本页')
+    expect(vi.mocked(deps.stream).mock.calls[1][0].pageNumber).toBe(2)
+  })
+
+  it('rejects empty questions and questions whose composed input exceeds 4000 characters', async () => {
+    const { controller, dependencies: deps } = await setup()
+    await controller.send('   ')
+    expect(controller.getSnapshot().error).toBe('请输入 1～4000 字的问题（含引用内容）。')
+    expect(controller.getSnapshot().messages).toEqual([])
+
+    await controller.send('问题', 'question', { quotes: [{ ...quote, text: 'x'.repeat(4000) }] })
+    expect(controller.getSnapshot().error).toBe('请输入 1～4000 字的问题（含引用内容）。')
+    expect(controller.getSnapshot().messages).toEqual([])
+    expect(deps.stream).not.toHaveBeenCalled()
+  })
+
+  it('binds questions to the focused page and filters history across pages', async () => {
+    const { controller, dependencies: deps } = await setup()
+    controller.focusPage(3)
+    await controller.send('直接提问')
+    expect(controller.getSnapshot().messages.every(message => message.pageNumber === 3)).toBe(true)
+    controller.focusPage(1)
+    await controller.send('回到第一页')
+    const calls = vi.mocked(deps.stream).mock.calls
+    expect(calls[0][0]).toMatchObject({ pageNumber: 3, history: [] })
+    expect(calls[1][0].history).toHaveLength(0)
+    expect(controller.getSnapshot().messages[0].pageNumber).toBe(3)
+  })
+})
+
+describe('generation lifecycle', () => {
+  it('publishes generation feedback before the question is saved', async () => {
+    const gate = deferred()
+    const { controller, store } = await setup()
+    vi.mocked(store.messages).mockImplementationOnce(() => gate.promise)
+    const sending = controller.send('讲解本页', 'explain')
+    expect(controller.getSnapshot()).toMatchObject({
+      phase: 'preparing', phases: { explain: 'preparing', question: 'idle' }, explainPage: 1, messages: [],
+    })
+    gate.resolve()
+    await sending
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', phases: { explain: 'idle', question: 'idle' }, explainPage: null })
+  })
+
+  it('keeps explanation and question lanes independent: asking, answering and stopping while a page is explained', async () => {
+    const explainGate = deferred()
+    const { controller, dependencies: deps } = await setup({
+      stream: vi.fn(async (request, _signal, text) => {
+        if (request.kind === 'explain') await explainGate.promise
+        text(request.kind === 'explain' ? '讲解正文' : '回答正文')
+      }),
+    })
+    const explaining = controller.send('讲解本页', 'explain')
+    await vi.waitFor(() => expect(controller.getSnapshot().phases.explain).toBe('submitted'))
+    // 讲解生成中：提问照常发送并完成，讲解通道不受影响。
+    await controller.send('这里为什么成立？')
+    expect(deps.stream).toHaveBeenCalledTimes(2)
+    expect(controller.getSnapshot().phases).toEqual({ explain: 'submitted', question: 'idle' })
+    const answer = controller.getSnapshot().messages.find(message => message.kind === 'question' && message.role === 'assistant')
+    expect(answer).toMatchObject({ content: '回答正文', status: 'completed' })
+    // 停止提问不会停掉讲解；同一通道仍然一次只跑一个请求。
+    await controller.stop('question')
+    await controller.send('讲解本页', 'explain')
+    expect(deps.stream).toHaveBeenCalledTimes(2)
+    explainGate.resolve()
+    await explaining
+    const lecture = controller.getSnapshot().messages.find(message => message.kind === 'explain' && message.role === 'assistant')
+    expect(lecture).toMatchObject({ content: '讲解正文', status: 'completed' })
+    expect(controller.getSnapshot().phase).toBe('idle')
+  })
+
+  it('flushes partial text on a timer, freezes it on stop and ignores late completion', async () => {
+    vi.useFakeTimers()
+    const gate = deferred()
+    let emit
+    const { controller, records, store } = await setup({
+      stream: async (_request, _signal, text) => {
+        emit = text
+        await gate.promise
+      },
+    })
+    const sending = controller.send('问题')
+    await vi.advanceTimersByTimeAsync(0)
+    emit('已收到')
+    expect(controller.getSnapshot().messages[1].content).toBe('')
+    await vi.advanceTimersByTimeAsync(70)
+    const answer = controller.getSnapshot().messages[1]
+    expect(records.get(answer.id)?.content).toBe('已收到')
+    expect(answer.content).toBe('已收到')
+    expect(store.messages).toHaveBeenCalledTimes(2)
+
+    emit('已收到但尚未批量保存')
+    const stop1 = controller.stop()
+    const stop2 = controller.stop()
+    gate.resolve()
+    await Promise.all([stop1, stop2, sending])
+    emit('迟到')
+    expect(controller.getSnapshot().messages[1]).toMatchObject({ content: '已收到但尚未批量保存', status: 'stopped' })
+    expect(records.get(answer.id)?.status).toBe('stopped')
+  })
+
+  it('holds the submit lock until the final save completes', async () => {
+    const streamGate = deferred(), saveGate = deferred()
+    const { controller, store, dependencies: deps } = await setup({ stream: vi.fn(() => streamGate.promise) })
+    const sending = controller.send('问题')
+    await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe('submitted'))
+    vi.mocked(store.messages).mockImplementationOnce(() => saveGate.promise)
+    const stopping = controller.stop()
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'submitted', phases: { question: 'submitted' } })
+    await controller.send('不能抢先发送')
+    expect(deps.stream).toHaveBeenCalledTimes(1)
+    saveGate.resolve()
+    streamGate.resolve()
+    await Promise.all([stopping, sending])
+    expect(controller.getSnapshot().messages[1].status).toBe('stopped')
+  })
+
+  it('retains partial text on a network error and allows another question', async () => {
+    const { controller, dependencies: deps } = await setup({
+      stream: async (_request, _signal, text) => {
+        text('部分内容')
+        throw new Error('断网')
+      },
+    })
+    await controller.send('问题')
+    expect(controller.getSnapshot().messages[1]).toMatchObject({ content: '部分内容', status: 'error', error: '断网' })
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', phases: { question: 'idle' }, error: '断网' })
+    deps.stream = vi.fn(async (_request, _signal, text) => text('新回答'))
+    await controller.send('再问')
+    expect(controller.getSnapshot().messages).toHaveLength(4)
+    expect(controller.getSnapshot().messages[3]).toMatchObject({ content: '新回答', status: 'completed' })
+  })
+
+  it('stops before the first token and lets a new page question start', async () => {
+    const gate = deferred()
+    let lateText, oldSignal
+    const { controller, dependencies: deps } = await setup({
+      stream: async (_request, signal, text) => {
+        oldSignal = signal
+        lateText = text
+        await gate.promise
+      },
+    })
+    const sending = controller.send('旧问题')
+    await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe('submitted'))
+    controller.focusPage(2)
+    await controller.stop()
+    expect(oldSignal.aborted).toBe(true)
+    deps.stream = vi.fn(async (_request, _signal, text) => text('新页回答'))
+    await controller.send('新问题')
+    lateText('不应出现的迟到文字')
+    gate.resolve()
+    await sending
+    expect(controller.getSnapshot().messages[1]).toMatchObject({ status: 'stopped', pageNumber: 1, content: '' })
+    expect(controller.getSnapshot().messages[3]).toMatchObject({ status: 'completed', pageNumber: 2, content: '新页回答' })
+  })
+
+  it('cancels during preparation and never streams its late material', async () => {
+    const gate = deferred()
+    const { controller, dependencies: deps } = await setup({ prepare: () => gate.promise })
+    const sending = controller.send('问题')
+    await vi.waitFor(() => expect(controller.getSnapshot().messages).toHaveLength(2))
+    await controller.stop()
+    gate.resolve({ currentPage: { pageNumber: 1, text: '', image: 'image' }, nearbyPages: [] })
+    await sending
+    expect(deps.stream).not.toHaveBeenCalled()
+    expect(controller.getSnapshot().messages[1]).toMatchObject({ status: 'stopped', content: '' })
+  })
+
+  it('keeps the question lane locked until the final save of a stopped answer', async () => {
+    const gate = deferred(), saveGate = deferred()
+    const { controller, store } = await setup({ stream: () => gate.promise })
+    const sending = controller.send('问题')
+    await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe('submitted'))
+    vi.mocked(store.messages).mockImplementationOnce(() => saveGate.promise)
+    const stopping = controller.stop()
+    expect(controller.getSnapshot().phases.question).not.toBe('idle')
+    saveGate.resolve()
+    gate.resolve()
+    await Promise.all([stopping, sending])
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', phases: { question: 'idle' } })
+  })
+
+  it('does not call the model when page material preparation fails', async () => {
+    const deps = dependencies({ prepare: vi.fn(async () => { throw new Error('页面材料准备失败') }) })
+    const memory = memoryStore()
+    const controller = new LearningController(memory.store, deps)
+    await controller.restore()
+    await controller.send('讲解本页', 'explain')
+    expect(deps.stream).not.toHaveBeenCalled()
+    expect(controller.getSnapshot()).toMatchObject({
+      phase: 'idle', phases: { explain: 'idle' }, explainPage: null, error: '页面材料准备失败',
+    })
+    expect(controller.getSnapshot().messages[1].status).toBe('error')
+  })
+
+  it('does not call the model when the initial messages cannot be saved', async () => {
+    const memory = memoryStore()
+    vi.mocked(memory.store.messages).mockRejectedValueOnce(new Error('容量不足'))
+    const deps = dependencies()
+    const controller = new LearningController(memory.store, deps)
+    await controller.restore()
+    await controller.send('讲解本页', 'explain')
+    expect(deps.stream).not.toHaveBeenCalled()
+    expect(controller.getSnapshot().phase).toBe('idle')
+    expect(controller.getSnapshot().messages).toHaveLength(2)
+    expect(controller.getSnapshot().messages[1].status).toBe('error')
+    expect(controller.getSnapshot().error).toBe('容量不足')
+  })
+
+  it('marks the answer incomplete when its final save fails and blocks checkpoints', async () => {
+    const gate = deferred()
+    const { controller, store } = await setup({
+      stream: async (_request, _signal, text) => {
+        text('完整回答')
+        await gate.promise
+      },
+    })
+    const sending = controller.send('问题')
+    await vi.waitFor(() => expect(controller.getSnapshot().messages[1]?.content).toBe('完整回答'))
+    vi.mocked(store.messages).mockRejectedValue(new Error('quota'))
+    gate.resolve()
+    await sending
+    expect(controller.getSnapshot().messages[1]).toMatchObject({
+      content: '完整回答', status: 'error', error: '保存失败，内容未完成保存',
+    })
+    expect(controller.getSnapshot().error).toContain('回答保存失败')
+    await expect(controller.checkpoint()).rejects.toThrow('保留当前会话')
+  })
+
+  it('reports a restore failure and never generates before the store is restored', async () => {
+    const memory = memoryStore()
+    vi.mocked(memory.store.restore).mockRejectedValueOnce(new Error('blocked'))
+    const deps = dependencies()
+    const controller = new LearningController(memory.store, deps)
+    await controller.send('问题')
+    expect(deps.stream).not.toHaveBeenCalled()
+    expect(controller.getSnapshot().messages).toEqual([])
+    await controller.restore()
+    expect(controller.getSnapshot()).toMatchObject({
+      ready: true, error: '无法读取学习记录，请检查网络后刷新。', messages: [],
+    })
+  })
+})

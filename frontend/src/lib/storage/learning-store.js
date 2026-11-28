@@ -1,0 +1,99 @@
+// 学习数据存储：会话、课件原件、消息与布局偏好都保存在本机服务端数据库（/api/learning/**）；
+// 浏览器只保留打开中的会话。
+import { apiCall } from '@/api/http.js'
+import { t } from '@/i18n/Index.js'
+import { CHAT_PANEL, EXPLANATION_PANEL, panelPreferences } from '../layout/panels.js'
+
+const PANELS = { chatPanel: CHAT_PANEL, explanationPanel: EXPLANATION_PANEL }
+/** 生成中的回答每 60ms 刷新一次界面；落库最多每秒一次，最终状态总是立即写入。 */
+export const STREAMING_SAVE_INTERVAL = 1000
+/** 课件最大 100 MB：上传与下载不套用默认的 30 秒请求超时。 */
+const FILE_TRANSFER = { timeout: 0 }
+
+export function newSession(title) {
+  const now = Date.now()
+  return { id: crypto.randomUUID(), title, customTitle: false, createdAt: now, updatedAt: now }
+}
+
+/** 一次存储请求：成功返回响应体，失败抛出带服务端（已本地化）文案的 Error。 */
+function call(method, url, options = {}) {
+  return apiCall(method, url, options, t('workbench.storageFailed'))
+}
+
+const sessionPath = sessionId => `/api/learning/sessions/${encodeURIComponent(sessionId)}`
+
+export class LearningStore {
+  /** 应用启动：偏好与会话列表；服务端顺带把上次没写完的生成标为已停止。 */
+  async initialize() {
+    const { settings, sessions } = await call('get', '/api/learning/state')
+    return { settings, sessions }
+  }
+
+  async listSessions() {
+    return (await call('get', '/api/learning/sessions')).sessions
+  }
+
+  /** 侧栏搜索：空查询为最近会话，否则匹配会话名、课件文件名与消息正文。 */
+  async search(query) {
+    return (await call('get', '/api/learning/sessions/search', { params: { q: String(query ?? '') } })).rows
+  }
+
+  async readSession(sessionId) {
+    const { session, workspace, messages } = await call('get', sessionPath(sessionId))
+    return { session, workspace, messages }
+  }
+
+  /** 课件原件。 */
+  async readDocument(sessionId) {
+    return call('get', `${sessionPath(sessionId)}/file`, { responseType: 'blob', ...FILE_TRANSFER })
+  }
+
+  async create(session, workspace, fileBlob) {
+    const form = new FormData()
+    form.append('session', JSON.stringify({
+      id: session.id,
+      title: session.title,
+      documentId: workspace.documentId,
+      fileName: workspace.fileName,
+      fileType: workspace.fileType,
+      totalPages: workspace.totalPages,
+    }))
+    form.append('file', fileBlob, workspace.fileName)
+    return (await call('post', '/api/learning/sessions', { data: form, ...FILE_TRANSFER })).session
+  }
+
+  async rename(sessionId, title) {
+    await call('patch', sessionPath(sessionId), { data: { title } })
+  }
+
+  async pin(sidebarPinned) {
+    await call('put', '/api/learning/settings', { data: { sidebarPinned } })
+  }
+
+  /** Saves one side panel's preferences (`chatPanel` / `explanationPanel`). */
+  async panel(key, value) {
+    const spec = PANELS[key]
+    if (!spec) throw new Error(`unknown panel: ${key}`)
+    await call('put', '/api/learning/settings', { data: { [key]: panelPreferences(value, spec) } })
+  }
+
+  async remove(sessionId) {
+    await call('delete', sessionPath(sessionId))
+  }
+
+  /** One session's controller store: restore, reading position and message writes. */
+  scoped(sessionId) {
+    let lastStreamingSave = 0
+    return {
+      restore: () => this.readSession(sessionId),
+      position: (documentId, currentPage) => call('put', `${sessionPath(sessionId)}/position`, { data: { documentId, currentPage } }),
+      messages: async (messages) => {
+        if (!messages.length) return
+        const streaming = messages.every(message => message.status === 'streaming')
+        if (streaming && Date.now() - lastStreamingSave < STREAMING_SAVE_INTERVAL) return
+        await call('put', `${sessionPath(sessionId)}/messages`, { data: { messages } })
+        if (streaming) lastStreamingSave = Date.now()
+      },
+    }
+  }
+}

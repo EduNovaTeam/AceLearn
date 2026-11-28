@@ -1,0 +1,121 @@
+<!--
+  One chat message: the assistant reply is a document block (spinner + rotating
+  thinking label + skeleton until the first token), the user message is a
+  right-aligned tinted bubble with its quotes above it (attachment position) and,
+  below it on the right as plain text, the page it was asked about.
+  The default slot renders under the assistant reply.
+-->
+<template>
+  <div class="msg" :class="role" data-testid="message" :data-page="pageNumber" :data-status="status">
+    <div v-if="role === 'assistant'" class="doc">
+      <template v-if="waiting">
+        <GenerationFeedback :has-visible-content="false" />
+        <n-skeleton class="reply-skeleton" text :repeat="3" />
+      </template>
+      <MarkdownContent v-else-if="content" :content="content" :streaming="status === 'pending' || status === 'streaming'" />
+      <p v-else-if="status === 'stopped' || status === 'error'" class="msg-empty">
+        {{ status === 'stopped' ? t('chat.noAnswer') : t('chat.failedAnswer') }}
+      </p>
+      <p v-if="status === 'stopped'" class="msg-stopped">{{ t('explanation.stopped') }}</p>
+      <p v-if="status === 'error'" class="msg-error">{{ error ?? t('chat.answerFailed') }}</p>
+      <slot />
+    </div>
+    <div v-else class="user-col">
+      <div v-if="quotes.length" class="attachment-row">
+        <QuoteChip
+          v-for="quote in quotes"
+          :key="quote.id"
+          :quote="quote"
+          @open="(item) => emit('reveal-quote', item)"
+        />
+      </div>
+      <div class="bubble">
+        <div class="user-text">{{ content }}</div>
+      </div>
+      <n-button
+        v-if="pageNumber"
+        text
+        size="tiny"
+        class="msg-page"
+        data-testid="message-page"
+        :aria-label="t('chat.backToPage', { page: pageNumber })"
+        @click="emit('reveal-page', pageNumber)"
+      >{{ t('chat.pageBadge', { page: pageNumber }) }}</n-button>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed } from 'vue'
+import { NButton, NSkeleton } from 'naive-ui'
+import { t } from '@/i18n/Index.js'
+import { normalizeMathDelimiters } from '@/lib/learning/math-delimiters.js'
+import MarkdownContent from './MarkdownContent.vue'
+import GenerationFeedback from './GenerationFeedback.vue'
+import QuoteChip from './QuoteChip.vue'
+
+const props = defineProps({
+  role: { type: String, required: true },
+  content: { type: String, default: '' },
+  /** 提问针对的页（0 = 没有页）。 */
+  pageNumber: { type: Number, default: 0 },
+  status: { type: String, required: true },
+  error: { type: String, default: undefined },
+  quotes: { type: Array, default: () => [] },
+})
+const emit = defineEmits(['reveal-page', 'reveal-quote'])
+
+const waiting = computed(() => (props.status === 'pending' || props.status === 'streaming')
+  && !normalizeMathDelimiters(props.content, true, true).trim())
+</script>
+
+<style scoped>
+.msg { display: flex; margin: 8px 0; }
+.msg.assistant { justify-content: stretch; margin: 18px 0 26px; }
+.msg.user { justify-content: flex-end; }
+.doc {
+  flex: 1 1 auto;
+  width: 100%;
+  font-size: 15px;
+  line-height: 1.75;
+  color: var(--nw-text-primary);
+  word-break: break-word;
+  text-align: left;
+}
+.reply-skeleton { margin: 4px 0 6px 0; }
+.msg-empty { margin: 0; font-size: 12px; color: var(--nw-text-tertiary); }
+.msg-stopped { margin: 8px 0 0; font-size: 12px; color: var(--nw-warning); }
+.msg-error { margin: 8px 0 0; font-size: 12px; color: var(--nw-danger); }
+.user-col {
+  max-width: 78%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.bubble {
+  padding: 10px 14px;
+  border-radius: 16px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--nw-text-primary);
+  word-break: break-word;
+  background: var(--nw-bubble-user);
+  border: 1px solid var(--nw-bubble-user-border);
+  white-space: pre-wrap;
+}
+.user-text { white-space: pre-wrap; }
+.attachment-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  max-width: 100%;
+}
+.msg-page {
+  margin-top: -2px;
+  font-size: 12px;
+  color: var(--nw-text-tertiary);
+}
+.msg-page:hover { color: var(--nw-primary); }
+</style>
