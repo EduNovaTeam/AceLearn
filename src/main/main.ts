@@ -1,0 +1,125 @@
+/**
+ * Electron main process: resolve the data directory, start the local server on 127.0.0.1 and show it in one window.
+ *
+ * The server is the same one used by `npm run dev`; the window only loads its origin. External links open in the
+ * system browser, everything else (new windows, permissions, foreign navigation) is denied.
+ */
+import { app, BrowserWindow, dialog, Menu, session, shell, type MenuItemConstructorOptions } from 'electron';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { startServer, type RunningServer } from '@/server/index';
+import { resolveDataDir } from './paths';
+
+const PORT_FILE = 'port';
+
+function isDirectory(path: string): boolean {
+  try { return statSync(path).isDirectory(); } catch { return false; }
+}
+
+const { dataDir } = resolveDataDir({
+  argv: process.argv, env: process.env, execPath: process.execPath, platform: process.platform,
+  isPackaged: app.isPackaged, defaultDir: app.getPath('userData'), isDirectory,
+});
+mkdirSync(dataDir, { recursive: true });
+// Keep everything (our database and Chromium's profile) inside the chosen data directory, so portable mode writes
+// nothing to the user profile.
+app.setPath('userData', dataDir);
+app.setPath('sessionData', join(dataDir, 'browser'));
+
+let server: RunningServer | null = null;
+let window: BrowserWindow | null = null;
+
+/**
+ * The page origin includes the port, and the renderer's localStorage (theme/language cache for the first paint) is
+ * per origin, so reuse the last port when it is free.
+ */
+function preferredPort(): number {
+  try {
+    const port = Number(readFileSync(join(dataDir, PORT_FILE), 'utf8').trim());
+    return Number.isInteger(port) && port > 1024 && port < 65536 ? port : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function launchServer(): Promise<RunningServer> {
+  const staticDir = join(app.getAppPath(), 'frontend', 'dist');
+  const port = preferredPort();
+  let running: RunningServer;
+  try {
+    running = await startServer({ dataDir, staticDir, port });
+  } catch (error) {
+    if (!port) throw error;
+    running = await startServer({ dataDir, staticDir, port: 0 });
+  }
+  if (running.port !== port) writeFileSync(join(dataDir, PORT_FILE), String(running.port));
+  return running;
+}
+
+function installMenu(): void {
+  const template: MenuItemConstructorOptions[] = [
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' } as const] : []),
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function openWindow(origin: string): void {
+  window = new BrowserWindow({
+    title: 'DeckRush',
+    width: 1440,
+    height: 900,
+    minWidth: 1024,
+    minHeight: 640,
+    show: false,
+    autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+  });
+  const isExternal = (url: string) => /^https?:/i.test(url) && !url.startsWith(`${origin}/`);
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (isExternal(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  window.webContents.on('will-navigate', (event, url) => {
+    if (url.startsWith(`${origin}/`)) return;
+    event.preventDefault();
+    if (isExternal(url)) void shell.openExternal(url);
+  });
+  window.once('ready-to-show', () => window?.show());
+  window.on('closed', () => { window = null; });
+  void window.loadURL(`${origin}/`);
+}
+
+async function start(): Promise<void> {
+  // Code blocks have a copy button; nothing else needs a permission.
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => {
+    callback(permission === 'clipboard-sanitized-write');
+  });
+  installMenu();
+  server = await launchServer();
+  openWindow(server.url);
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!window) return;
+    if (window.isMinimized()) window.restore();
+    window.focus();
+  });
+  app.on('window-all-closed', () => app.quit());
+  app.on('will-quit', (event) => {
+    if (!server) return;
+    event.preventDefault();
+    const running = server;
+    server = null;
+    void running.close().finally(() => app.quit());
+  });
+  app.whenReady().then(start).catch((error: unknown) => {
+    dialog.showErrorBox('DeckRush', `启动失败 / Failed to start:\n${error instanceof Error ? error.message : String(error)}\n\n${dataDir}`);
+    app.exit(1);
+  });
+}
