@@ -1,0 +1,120 @@
+import { expect, type Page } from '@playwright/test';
+
+export const E2E_BASE_URL = 'http://127.0.0.1:3100';
+/** Full output of the app server started by Playwright, for diagnosing failures. */
+export const E2E_SERVER_LOG = './test-results/e2e-server.log';
+
+/** Writes must come from the app's own origin (the server rejects foreign Origins). */
+const SAME_ORIGIN = { Origin: E2E_BASE_URL };
+
+/**
+ * 每个用例开始前清空当前账号的学习数据（会话、课件、消息）并恢复默认布局偏好，
+ * 相当于原先每个用例一份全新的浏览器 IndexedDB。
+ */
+export async function resetLearningData(page: Page): Promise<void> {
+  const listed = await page.request.get('/api/learning/sessions');
+  expect(listed.ok()).toBe(true);
+  for (const { id } of (await listed.json()).sessions as { id: string }[]) {
+    expect((await page.request.delete(`/api/learning/sessions/${id}`, { headers: SAME_ORIGIN })).ok()).toBe(true);
+  }
+  const reset = await page.request.put('/api/learning/settings', { headers: SAME_ORIGIN, data: {
+    sidebarPinned: true, explanationPanel: { collapsed: false, width: 380 }, chatPanel: { collapsed: false, width: 400 },
+  } });
+  expect(reset.ok()).toBe(true);
+}
+
+/** 当前账号保存在服务端的布局偏好。 */
+export async function savedLearningSettings(page: Page): Promise<{ chatPanel: { width: number; collapsed: boolean } | null }> {
+  return (await (await page.request.get('/api/learning/state')).json()).settings;
+}
+
+/** Naive UI 下拉菜单（NDropdown 挂到 body）中的一项。 */
+export function menuItem(page: Page, label: string) {
+  return page.locator('.n-dropdown-option-body', { hasText: label }).first();
+}
+
+/** 侧边栏中的一条会话行（标题是上传的课件文件名，或重命名后的名称）。 */
+export function sessionRow(page: Page, title: string) {
+  return page.getByTestId('session-row').filter({ hasText: title }).first();
+}
+
+/**
+ * The three-dot button only appears while hovering a session row; it opens the menu with
+ * 「修改名称」 and the two-step delete (「删除会话」→「确认删除」).
+ */
+export async function openSessionMenu(page: Page, title: string): Promise<void> {
+  const row = sessionRow(page, title);
+  await expect(row).toBeVisible();
+  await row.hover();
+  await row.getByRole('button', { name: '会话操作', exact: true }).click();
+}
+
+/** 默认页 NUpload 内部的 file input；accept 只在用户选择文件时生效，这里直接给它文件。 */
+export function uploadInput(page: Page) {
+  return page.locator('.n-upload input[type=file]');
+}
+
+export interface DocumentFile {
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+}
+
+/**
+ * 默认页上传一份课件：发送文件 → 路由跳 /read/<会话 id> → 整份讲义完成布局。
+ * 上传只在这一个 file input 上发生，不再有顶栏上传按钮。
+ */
+export async function uploadDocument(page: Page, file: DocumentFile): Promise<void> {
+  await expect(page.getByTestId('upload-dragger')).toBeVisible();
+  await expect(page.getByRole('button', { name: '新建会话', exact: true }))
+    .not.toHaveAttribute('aria-disabled', 'true');
+  await uploadInput(page).setInputFiles(file);
+  await expect(page).toHaveURL(/\/read\/[0-9a-f-]{36}$/);
+  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
+  await expect(sessionRow(page, file.name)).toHaveClass(/active/);
+}
+
+/** 文件预览的滚动状态：缩放、滚动位置与当前聚焦页。 */
+export interface PreviewState {
+  zoom: number;
+  scrollTop: number;
+  scrollLeft: number;
+  focused: number;
+  /** 滚动视口（不含滚动条）的大小。 */
+  width: number;
+  height: number;
+}
+
+export async function previewState(page: Page): Promise<PreviewState> {
+  return page.evaluate(() => {
+    const preview = document.querySelector('[data-testid="document-preview"]') as HTMLElement;
+    return {
+      zoom: Number(preview.dataset.zoom),
+      scrollTop: preview.scrollTop,
+      scrollLeft: preview.scrollLeft,
+      focused: Number(preview.dataset.focusedPage ?? 0),
+      width: preview.clientWidth,
+      height: preview.clientHeight,
+    };
+  });
+}
+
+/** 第 pageNumber 页竖直中心与预览区竖直中心的距离（px，带符号：正数表示页在中线下方）。 */
+export async function pageOffsetFromCentre(page: Page, pageNumber: number): Promise<number> {
+  return page.evaluate((target) => {
+    const preview = document.querySelector('[data-testid="document-preview"]') as HTMLElement;
+    const box = preview.getBoundingClientRect();
+    const element = document.querySelectorAll('.pdf-page')[target - 1].getBoundingClientRect();
+    return element.top + element.height / 2 - (box.top + preview.clientHeight / 2);
+  }, pageNumber);
+}
+
+/**
+ * 在预览区上滚动滚轮，让第 pageNumber 页的竖直中心落到预览区竖直中心（用来把后面的页移到可操作的位置）。
+ * 只发一次滚轮事件；调用方再用断言等待聚焦框/文字层跟上。
+ */
+export async function scrollToPage(page: Page, pageNumber: number): Promise<void> {
+  const preview = (await page.getByTestId('document-preview').boundingBox())!;
+  await page.mouse.move(preview.x + preview.width / 2, preview.y + preview.height / 2);
+  await page.mouse.wheel(0, Math.round(await pageOffsetFromCentre(page, pageNumber)));
+}

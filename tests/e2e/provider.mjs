@@ -1,0 +1,41 @@
+// Deterministic OpenAI-compatible model stand-in for the browser acceptance tests (http://127.0.0.1:4010/v1).
+// The reply is chosen by keywords in the latest user turn; /state, /reset, /feedback and /explanation?mode= let a
+// test inspect requests and steer timing.
+import { createServer } from 'node:http';
+const state = { requests: [], aborted: 0, completed: 0, feedback: false, explanationMode: '' };
+createServer(async (req, res) => {
+  if (req.url === '/state') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(state)); return; }
+  if (req.url === '/reset') { state.requests = []; state.aborted = 0; state.completed = 0; state.feedback = false; state.explanationMode = ''; res.end('ok'); return; }
+  if (req.url === '/feedback') { state.feedback = true; res.end('ok'); return; }
+  if (req.url.startsWith('/explanation?')) { state.explanationMode = new URL(req.url, 'http://127.0.0.1:4010').searchParams.get('mode') ?? ''; res.end('ok'); return; }
+  if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.statusCode = 404; res.end(); return; }
+  let body = ''; for await (const chunk of req) body += chunk;
+  const payload = JSON.parse(body); state.requests.push(payload);
+  // Latest user turn: [text, image] parts, or plain text when images are disabled. Only its text decides the reply.
+  const last = payload.messages.at(-1).content;
+  const userTurn = typeof last === 'string' ? last : last.filter(part => part.type === 'text').map(part => part.text).join('\n');
+  const input = userTurn.trimEnd().endsWith('讲解本页') && state.explanationMode ? state.explanationMode : userTurn;
+  if (input.includes('失败')) { res.statusCode = 500; res.end(JSON.stringify({ error: { message: 'test failure' } })); return; }
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  res.flushHeaders();
+  let done = false;
+  res.on('close', () => { if (!done) state.aborted++; });
+  function chunk(content, finishReason = null) {
+    res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: { content }, finish_reason: finishReason }] })}\n\n`);
+  }
+  const slow = input.includes('慢速'), wait = input.includes('等待'), feedback = state.feedback;
+  const splitMath = input.includes('分段公式');
+  const mathOnly = input.includes('仅公式');
+  const parts = input.includes('替换讲解') ? ['新的完整讲解：这是替换后的版本。'] : mathOnly ? ['$', '\\frac{x', '}{2}', '$'] : input.includes('滚动回答') ? Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 段：${'阅读内容。'.repeat(70)}\n\n`) : splitMath ? ['先说明原理。\n\n', '$', '\\frac{x', '}{2}', '$', '\n\n公式之后继续说明。\n\n', '\\[\\sqrt{'] : slow ? Array.from({ length: 30 }, (_, i) => `部分回答 ${i + 1}。`) : ['本页主题：理解公式与图表。\n\n', '关键内容：\\(x^2+y^2\\)。\n\n\\[\nE=\\int_{-\\infty}^{\\infty}|x(t)|^2\\,dt\n\\]\n\n', '简要总结：结合原文继续提问。'];
+  if (wait || feedback) await new Promise(resolve => setTimeout(resolve, input.includes('等待动画') ? 6500 : wait ? 1800 : 900));
+  for (const part of parts) {
+    if (res.destroyed) return;
+    chunk(part); await new Promise(resolve => setTimeout(resolve, slow ? 350 : feedback ? 800 : 120));
+    if (input.includes('断流')) { res.destroy(); return; }
+  }
+  // Keep the incomplete-math stream live while the test captures the frame
+  // and clicks stop; screenshot/font timing must not race a 800ms finish.
+  if (splitMath) await new Promise(resolve => setTimeout(resolve, 2000));
+  if (res.destroyed) return;
+  chunk('', 'stop'); res.write('data: [DONE]\n\n'); done = true; state.completed++; res.end();
+}).listen(4010, '127.0.0.1');
