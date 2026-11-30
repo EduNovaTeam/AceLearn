@@ -57,7 +57,8 @@ test('the bottom-right button shows the translation beside the original, then in
   await expect(page.locator('.pdf-page:not(.is-translation)[data-page-number="1"] [data-testid="pdf-translation-layer"]'))
     .toContainText('【译】Definitions: x and y');
   expect(Math.round((await page.locator('.pdf-page').first().boundingBox())!.width)).toBe(Math.round(single.width));
-  expect((await (await page.request.get('/api/learning/state')).json()).settings.translation)
+  // The setting is written in the background after the layout switches, so wait for it.
+  await expect.poll(async () => (await (await page.request.get('/api/learning/state')).json()).settings.translation)
     .toEqual({ showOriginal: false, sourceLanguage: 'auto', targetLanguage: 'zh-Hans' });
 
   // 隐藏再显示：已译的页直接显示，不再请求。
