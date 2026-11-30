@@ -1,3 +1,4 @@
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { programDir, resolveDataDir, type DataDirInput } from '@/main/paths';
 
@@ -17,8 +18,10 @@ describe('resolveDataDir', () => {
   });
 
   it('switches to portable mode when a data folder sits next to the program', () => {
-    const choice = resolveDataDir({ ...base, isDirectory: path => path === '/opt/DeckRush/data' });
-    expect(choice).toEqual({ dataDir: '/opt/DeckRush/data', portable: true });
+    // Paths are built with the host's node:path, as in the packaged app.
+    const portableDir = join('/opt/DeckRush', 'data');
+    const choice = resolveDataDir({ ...base, isDirectory: path => path === portableDir });
+    expect(choice).toEqual({ dataDir: portableDir, portable: true });
   });
 
   it('ignores a data folder next to the Electron binary in development', () => {
@@ -27,9 +30,9 @@ describe('resolveDataDir', () => {
 
   it('prefers --data-dir over the environment and portable mode', () => {
     const input = { ...base, env: { DECKRUSH_DATA_DIR: '/env/dir' }, isDirectory: () => true };
-    expect(resolveDataDir({ ...input, argv: ['x', '--data-dir', '/flag/dir'] }).dataDir).toBe('/flag/dir');
-    expect(resolveDataDir({ ...input, argv: ['x', '--data-dir=/flag/eq'] }).dataDir).toBe('/flag/eq');
-    expect(resolveDataDir(input).dataDir).toBe('/env/dir');
+    expect(resolveDataDir({ ...input, argv: ['x', '--data-dir', '/flag/dir'] }).dataDir).toBe(resolve('/flag/dir'));
+    expect(resolveDataDir({ ...input, argv: ['x', '--data-dir=/flag/eq'] }).dataDir).toBe(resolve('/flag/eq'));
+    expect(resolveDataDir(input).dataDir).toBe(resolve('/env/dir'));
   });
 });
 
