@@ -74,6 +74,14 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - With a thinking model, the reasoning is saved with the answer and shown collapsed above it as **Reasoning**
 - Long conversations are compacted: older turns are summarized once the history exceeds its budget, and the latest turns stay verbatim
 
+### Translation
+
+- The translate button at the bottom-right of the preview translates the courseware in place; click it again to hide the translation. Hovering over it opens the options: **Show original**, **Source language** (detect automatically or one of 20 languages) and **Translate to** (the system language or a chosen one)
+- With **Show original** on, the preview shows two columns, the original on the left and the translation on the right; with it off, the translation takes the place of the original text
+- PDF translations are drawn over the page in the surrounding colours; PowerPoint and Word translations replace the text in a copy of the rendered pages, keeping fonts, colours and bullets. Text inside images is not translated, and the button is disabled for files without enough text
+- Only the visible pages and two pages on either side are translated, at most two at a time. Translations are cached per page and target language, so reopening a page does not call the model again
+- Translated text can be quoted like the original
+
 ### Sessions
 
 - One session per courseware; the sidebar creates, searches (by session name, file name and message text), renames and deletes sessions, with a two-step confirmation for deletion
@@ -148,7 +156,7 @@ For portable mode on macOS, move `DeckRush.app` out of Downloads with Finder bef
 
 The data directory holds:
 
-- `deckrush.db` — SQLite database: sessions, explanations and messages (with the model's reasoning), learning memory and settings (including API keys)
+- `deckrush.db` — SQLite database: sessions, explanations and messages (with the model's reasoning), translations, learning memory and settings (including API keys)
 - `documents/` — the original courseware files
 - `browser/` — the window's browser profile
 - `port` — the last local port, reused so the window keeps its cached theme and language
@@ -169,7 +177,7 @@ Settings → Model holds a **Default model** and any number of additional models
 | Supports image input | On by default; turn off for text-only models |
 | Supports tool calls | On by default; turn off for models without tool calling |
 
-Under **Feature models**, each feature picks a model from a dropdown; unset features use the default model:
+Under **Feature models**, each feature can pick a model from a dropdown. Every feature uses the default model unless you pick another, and a picked model without an API base URL or model id also falls back to the default model:
 
 | Feature | Used for |
 | --- | --- |
@@ -178,6 +186,7 @@ Under **Feature models**, each feature picks a model from a dropdown; unset feat
 | Context compaction | Summarizing older turns |
 | Memory extraction | Turning accumulated conversations into memory candidates |
 | Memory consolidation | Merging candidates into the profile |
+| Translation | Translating the preview |
 
 ### Capability switches
 
@@ -192,7 +201,7 @@ Under **Feature models**, each feature picks a model from a dropdown; unset feat
 ## Privacy
 
 - Courseware, sessions, explanations and messages (with the model's reasoning), learning memory and settings (including API keys) stay in the local data directory. API keys are stored in plain text in the local database and shown in Settings only on request.
-- Data leaves your computer only when you click **Explain this page** or send a question: the page text, screenshot, conversation history and relevant learning memory go to the model endpoint you configured. While recording learning memory is on, accumulated conversations are also sent in the background to the models chosen for memory extraction and consolidation.
+- Data leaves your computer only when you click **Explain this page**, send a question or turn on translation: the page text, screenshot, conversation history and relevant learning memory go to the model endpoint you configured, and translation sends only the text of the pages it translates. While recording learning memory is on, accumulated conversations are also sent in the background to the models chosen for memory extraction and consolidation.
 - The app's local server listens on the loopback address (127.0.0.1) only and rejects requests from other web pages.
 
 ## Notes
