@@ -1,6 +1,6 @@
 # Unsigned builds that run without installation:
 # Windows portable .exe, macOS .app in a zip, Linux AppImage.
-appId: io.github.edunovateam.deckrush
+appId: io.github.professor-lee.deckrush
 productName: DeckRush
 copyright: Copyright (C) 2026 白鞋油 (professor-lee)
 directories:
