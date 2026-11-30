@@ -2,6 +2,7 @@
 import { serve, type ServerType } from '@hono/node-server';
 import { createApp, createContext } from './app';
 import { openDatabase } from './db';
+import { MemoryWorker } from './memory/worker';
 import { createSettingsStore } from './settings';
 
 export interface ServerOptions {
@@ -27,6 +28,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const db = openDatabase(dataDir);
   const settings = createSettingsStore(db);
   settings.seedFromEnvironment();
+  const memoryWorker = new MemoryWorker(db, settings);
   const context = createContext({
     db,
     dataDir,
@@ -34,6 +36,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     staticDir: options.staticDir,
     allowedOrigins: options.allowedOrigins ?? [],
     port: 0,
+    memoryWorker,
   });
   const app = createApp(context);
   const host = options.host ?? '127.0.0.1';
@@ -48,11 +51,13 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     server.once('error', reject);
     await promise;
   } catch (cause) {
+    memoryWorker.stop();
     db.close();
     throw cause;
   }
 
   if (!server) throw new Error('服务器未启动。');
+  memoryWorker.start();
   const listening = server;
   let closed: Promise<void> | undefined;
   return {
@@ -62,6 +67,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       if (closed) return closed;
       const done = Promise.withResolvers<void>();
       closed = done.promise;
+      memoryWorker.stop();
       listening.close((error) => {
         db.close();
         if (error) done.reject(error); else done.resolve();

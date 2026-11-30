@@ -47,6 +47,8 @@ export interface ChatCapabilities {
   imageInput: boolean;
   toolCalls: boolean;
   contextCompaction: boolean;
+  memory?: boolean;
+  personalization?: boolean;
 }
 
 export interface HistoryEntry {
@@ -90,6 +92,8 @@ export interface PrepareChatContextOptions {
   compaction?: CompactionRuntime;
   /** 本轮保留的输出 token；缺省按 kind 取 MODEL_OUTPUT_TOKENS / MODEL_EXPLAIN_OUTPUT_TOKENS。 */
   outputTokens?: number;
+  /** 已渲染的用户画像/记忆片段（注入到本轮 user 消息，不进入 system）。 */
+  memorySection?: string;
 }
 
 interface HistoryBudgetEntry extends EstimableMessage { role: 'user' | 'assistant'; content: string }
@@ -171,6 +175,8 @@ interface AssembleOptions {
   /** question 且关闭工具调用：临近页正文直接内联（受预算限制）。 */
   inlineNearby: boolean;
   maxImages: number;
+  memorySection: string;
+  memoryTools: { write: boolean; recall: boolean };
 }
 
 function assemble(
@@ -200,6 +206,7 @@ function assemble(
   }
 
   const sections: string[] = [];
+  if (options.memorySection.trim()) sections.push(options.memorySection.trim());
   let currentImage: string | null = null;
   let nextImage = imageIndex + 1;
   // 当前页截图无论放在历史还是本轮都计入总张数（MODEL_MAX_IMAGES）。
@@ -249,7 +256,12 @@ function assemble(
   if (options.language === 'en') sections.push('[Respond in English.]');
   sections.push(request.input);
   const currentText = sections.join('\n\n');
-  const system = teachingRules(request.kind, options.language, !options.inlineNearby);
+  const system = teachingRules(
+    request.kind,
+    options.language,
+    !options.inlineNearby,
+    request.kind === 'question' && !options.inlineNearby ? options.memoryTools : undefined,
+  );
 
   const estimable: EstimableMessage[] = [{ role: 'system', content: system }];
   for (const entry of history) {
@@ -453,6 +465,11 @@ export async function prepareChatContext(db: Db, options: PrepareChatContextOpti
     imageInput: capabilities.imageInput,
     inlineNearby: request.kind === 'question' && !capabilities.toolCalls,
     maxImages: configured.maxImages,
+    memorySection: options.memorySection ?? '',
+    memoryTools: {
+      write: Boolean(capabilities.memory && capabilities.toolCalls),
+      recall: Boolean(capabilities.personalization && capabilities.toolCalls),
+    },
   };
   const trim: TrimOptions = {
     db, budget, modelId: options.modelId, contextLimit: options.contextWindowTokens,

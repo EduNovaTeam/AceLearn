@@ -6,6 +6,8 @@ import { registerChatRoutes } from './chat/route';
 import type { Db } from './db';
 import { fail } from './http/respond';
 import { registerLearningRoutes } from './learning/routes';
+import { registerProfileRoutes } from './memory/profile-routes';
+import type { MemoryWorker } from './memory/worker';
 import { localOnlySecurity } from './security';
 import { createSettingsStore, type SettingsStore } from './settings';
 import { serveStatic } from './static';
@@ -20,6 +22,8 @@ export interface AppContext {
   allowedOrigins: string[];
   /** 实际监听端口；0 = 未知（测试）。Host 校验用。 */
   port: number;
+  /** 记忆流水线调度器（测试可不启动）。 */
+  memoryWorker?: MemoryWorker;
 }
 
 export interface AppContextOptions {
@@ -29,6 +33,7 @@ export interface AppContextOptions {
   staticDir?: string;
   allowedOrigins?: string[];
   port?: number;
+  memoryWorker?: MemoryWorker;
 }
 
 export function createContext(options: AppContextOptions): AppContext {
@@ -39,6 +44,7 @@ export function createContext(options: AppContextOptions): AppContext {
     staticDir: options.staticDir,
     allowedOrigins: options.allowedOrigins ?? [],
     port: options.port ?? 0,
+    memoryWorker: options.memoryWorker,
   };
 }
 
@@ -62,6 +68,7 @@ export function createApp(context: AppContext): Hono<AppBindings> {
 
   registerLearningRoutes(app, context);
   registerChatRoutes(app, context);
+  registerProfileRoutes(app, context);
 
   // 未知 /api 路由统一走信封，绝不回退到 SPA。
   app.all('/api/*', () => fail('接口不存在。', 404));

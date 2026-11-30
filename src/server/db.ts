@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 export type DbValue = string | number | bigint | null | Uint8Array;
 export type DbRow = Record<string, unknown>;
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -94,9 +94,177 @@ CREATE TABLE IF NOT EXISTS context_checkpoints (
 );
 `;
 
-/** 逐版本迁移：只有递增版本才执行，已存在的 v1 库补 reasoning 列。 */
+/** 学习记忆 / 画像存储（v3）：单用户，命名空间仍沿用 nw-user-1 / -sess-<id>。 */
+const MEMORY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS memory_learning_events (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  session_id TEXT,
+  event_type TEXT NOT NULL,
+  subject TEXT,
+  concept_ids TEXT NOT NULL DEFAULT '[]',
+  content TEXT NOT NULL,
+  correctness TEXT,
+  difficulty REAL,
+  error_type TEXT,
+  source TEXT,
+  source_message_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memory_learning_events_user ON memory_learning_events (user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS memory_chunks (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  chunk_type TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  raw_ref TEXT NOT NULL DEFAULT '{}',
+  tags TEXT NOT NULL DEFAULT '[]',
+  source_event_ids TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memory_chunks_user ON memory_chunks (user_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS profile_facts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  fact_type TEXT NOT NULL,
+  content TEXT NOT NULL,
+  structured_payload TEXT NOT NULL DEFAULT '{}',
+  confidence REAL NOT NULL DEFAULT 0.5,
+  sensitivity TEXT NOT NULL DEFAULT 'low',
+  source_event_ids TEXT NOT NULL DEFAULT '[]',
+  provider_refs TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'active',
+  valid_from TEXT,
+  valid_until TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  usage_count INTEGER NOT NULL DEFAULT 0,
+  last_usage TEXT,
+  source_updated_at TEXT,
+  source_memory_output_ids TEXT NOT NULL DEFAULT '[]',
+  active_source_memory_output_ids TEXT NOT NULL DEFAULT '[]',
+  memory_pipeline_managed INTEGER NOT NULL DEFAULT 0,
+  injectable INTEGER NOT NULL DEFAULT 1,
+  conflict_group_id TEXT,
+  slot_key TEXT
+);
+CREATE INDEX IF NOT EXISTS profile_facts_user_status ON profile_facts (user_id, status);
+CREATE INDEX IF NOT EXISTS profile_facts_slot ON profile_facts (user_id, slot_key);
+CREATE UNIQUE INDEX IF NOT EXISTS profile_facts_active_slot
+  ON profile_facts (user_id, slot_key) WHERE status = 'active' AND slot_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS memory_audit_logs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  object_type TEXT NOT NULL,
+  object_id TEXT,
+  before_state TEXT NOT NULL DEFAULT '{}',
+  after_state TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memory_audit_logs_user ON memory_audit_logs (user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS memory_jobs (
+  kind TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  job_key TEXT NOT NULL,
+  source_session_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  last_outcome TEXT,
+  worker_id TEXT,
+  ownership_token TEXT,
+  started_at TEXT,
+  finished_at TEXT,
+  lease_expires_at TEXT,
+  next_retry_at TEXT,
+  retry_remaining INTEGER NOT NULL DEFAULT 3,
+  last_error TEXT,
+  input_watermark TEXT,
+  input_fingerprint TEXT,
+  input_generation INTEGER NOT NULL DEFAULT 0,
+  claimed_input_generation INTEGER,
+  claimed_input_watermark TEXT,
+  claimed_input_fingerprint TEXT,
+  last_success_watermark TEXT,
+  last_success_fingerprint TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (kind, user_id, job_key)
+);
+CREATE INDEX IF NOT EXISTS memory_jobs_claim ON memory_jobs (kind, status, lease_expires_at, next_retry_at);
+
+CREATE TABLE IF NOT EXISTS memory_summaries (
+  user_id TEXT PRIMARY KEY,
+  summary_text TEXT NOT NULL DEFAULT '',
+  token_count INTEGER NOT NULL DEFAULT 0,
+  source_run_id TEXT,
+  source_fact_ids TEXT NOT NULL DEFAULT '[]',
+  summary_index_json TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_memory_outputs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  source_session_id TEXT NOT NULL,
+  course_profile_id TEXT,
+  source_cursor INTEGER NOT NULL DEFAULT 0,
+  source_fingerprint TEXT NOT NULL,
+  source_updated_at TEXT NOT NULL,
+  candidates_json TEXT NOT NULL DEFAULT '[]',
+  session_summary TEXT NOT NULL DEFAULT '',
+  source_outcome TEXT NOT NULL DEFAULT 'uncertain',
+  outcome TEXT NOT NULL,
+  generated_at TEXT NOT NULL,
+  usage_count INTEGER NOT NULL DEFAULT 0,
+  last_usage TEXT,
+  selected_for_phase2 INTEGER NOT NULL DEFAULT 0,
+  selected_source_fingerprint TEXT,
+  UNIQUE (user_id, source_session_id)
+);
+CREATE INDEX IF NOT EXISTS session_memory_outputs_rank ON session_memory_outputs (user_id, usage_count, last_usage);
+
+CREATE TABLE IF NOT EXISTS consolidation_runs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  ownership_token TEXT NOT NULL,
+  input_watermark TEXT,
+  completion_watermark TEXT,
+  selection_fingerprint TEXT NOT NULL,
+  baseline_run_id TEXT,
+  selection_diff TEXT NOT NULL DEFAULT '{"added":[],"modified":[],"removed":[]}',
+  summary_text TEXT,
+  failure TEXT,
+  created_at TEXT NOT NULL,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS consolidation_runs_user_status ON consolidation_runs (user_id, status, completed_at);
+
+CREATE TABLE IF NOT EXISTS selection_snapshots (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  source_output_id TEXT NOT NULL,
+  source_session_id TEXT NOT NULL,
+  source_fingerprint TEXT NOT NULL,
+  source_updated_at TEXT NOT NULL,
+  output_snapshot TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  committed_at TEXT,
+  is_successful_baseline INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (run_id, source_output_id)
+);
+`;
+
+/** 逐版本迁移：从 v1 起补 reasoning 列，从 v2 起补学习记忆/画像表。 */
 const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   2: ['ALTER TABLE messages ADD COLUMN reasoning TEXT'],
+  3: [MEMORY_SCHEMA],
 };
 
 export interface RunResult { changes: number; lastInsertRowid: number }
@@ -184,6 +352,7 @@ export function openDatabase(dataDir: string): Db {
       db.transaction(() => {
         if (version === 0) {
           db.exec(SCHEMA);
+          db.exec(MEMORY_SCHEMA);
         } else {
           for (let next = version + 1; next <= SCHEMA_VERSION; next += 1) {
             for (const statement of MIGRATIONS[next] ?? []) db.exec(statement);

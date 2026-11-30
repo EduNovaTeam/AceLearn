@@ -15,6 +15,9 @@ import { createLanguageModel, modelRequestOptions } from '@/server/ai/model';
 import type { AppBindings, AppContext } from '@/server/app';
 import { envInt } from '@/server/config';
 import { fail } from '@/server/http/respond';
+import { renderMemorySection } from '@/server/memory/inject';
+import { recordUserTurn } from '@/server/memory/record';
+import { createMemoryTools } from '@/server/memory/tools';
 import { ChatContextBudgetError, recordProviderUsage } from './compaction';
 import { prepareChatContext, toModelMessages, type PreparedContext } from './context';
 import { appendChatMessage, finishChatMessage, seedChatSessionFromClient, type ChatMessageStatus } from './store';
@@ -108,6 +111,30 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
       page: payload.pageNumber, requestId: payload.requestId, status,
     });
 
+    const memoryEnabled = settings.capabilities.memory;
+    // Only questions are learning events; 「讲解本页」 clicks say nothing about the learner.
+    if (memoryEnabled && payload.kind === 'question') {
+      try {
+        recordUserTurn(db, {
+          chatSessionId: payload.sessionId, messageId: userMessageId, text: payload.input, memoryEnabled,
+        });
+        context.memoryWorker?.wake();
+      } catch (cause) {
+        console.warn('[MEMORY] failed to record the user turn:', cause);
+      }
+    }
+    let memorySection = '';
+    if (settings.capabilities.personalization) {
+      try {
+        memorySection = renderMemorySection(db, {
+          query: payload.input, chatSessionId: payload.sessionId,
+          personalizationEnabled: true,
+        });
+      } catch (cause) {
+        console.warn('[MEMORY] failed to render the memory section:', cause);
+      }
+    }
+
     let prepared: PreparedContext;
     try {
       prepared = await prepareChatContext(db, {
@@ -122,7 +149,10 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
           imageInput: model.imageInput,
           toolCalls: model.toolCalls,
           contextCompaction: settings.capabilities.contextCompaction,
+          memory: memoryEnabled,
+          personalization: settings.capabilities.personalization,
         },
+        memorySection,
         compaction: {
           modelName: compactionModel?.modelId ?? model.modelId,
           contextWindowTokens: compactionModel?.contextWindowTokens ?? model.contextWindowTokens,
@@ -183,6 +213,24 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
       budgetTokens: readPagesBudget(prepared),
     };
     const toolCalls = model.toolCalls;
+    const memoryTools = createMemoryTools({ db, callId: payload.requestId, chatSessionId: payload.sessionId });
+    const tools = toolCalls
+      ? {
+        read_pages: createReadPagesTool(toolState, language),
+        ...(settings.capabilities.memory
+          ? {
+            memory_save: memoryTools.memory_save,
+            memory_update: memoryTools.memory_update,
+            memory_forget: memoryTools.memory_forget,
+            profile_remember: memoryTools.profile_remember,
+            profile_forget: memoryTools.profile_forget,
+          }
+          : {}),
+        ...(settings.capabilities.personalization
+          ? { memory_recall: memoryTools.memory_recall, profile_recall: memoryTools.profile_recall }
+          : {}),
+      }
+      : undefined;
     try {
       const result = streamText({
         model: activeModel,
@@ -191,12 +239,11 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
         maxOutputTokens: configured.outputTokens,
         maxRetries: 0,
         abortSignal: signal,
-        ...(toolCalls
+        ...(tools
           ? {
-            tools: { read_pages: createReadPagesTool(toolState, language) },
-            activeTools: ['read_pages'],
+            tools,
             stopWhen: isStepCount(2),
-            // 第二次模型请求不再提供工具：第一步可以读页，第二步必须直接作答。
+            // 第二次模型请求不再提供工具：第一步可以调用工具，第二步必须直接作答。
             prepareStep: ({ stepNumber }: { stepNumber: number }) => stepNumber === 0 ? {} : { activeTools: [] },
           }
           : {}),

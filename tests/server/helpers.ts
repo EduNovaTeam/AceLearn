@@ -75,10 +75,10 @@ export function textChunk(text: string): string {
   return chunk({ content: text });
 }
 
-export function toolCallChunk(name: string, args: unknown): string {
+export function toolCallChunk(name: string, args: unknown, index = 0, id = 'call_1'): string {
   return chunk({
     role: 'assistant',
-    tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name, arguments: JSON.stringify(args) } }],
+    tool_calls: [{ index, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
   });
 }
 

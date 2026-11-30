@@ -29,8 +29,11 @@ describe('app settings v2', () => {
       theme: 'rose-pine-dawn',
       language: 'auto',
       models: [row()],
-      features: { explain: 'default', question: 'default', compaction: 'default' },
-      capabilities: { contextCompaction: true },
+      features: {
+        explain: 'default', question: 'default', compaction: 'default',
+        memoryExtract: 'default', memoryConsolidate: 'default',
+      },
+      capabilities: { contextCompaction: true, memory: true, personalization: true },
     });
   });
 
@@ -40,16 +43,19 @@ describe('app settings v2', () => {
         row({ name: '主模型', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'secret-key', model: 'main-model' }),
         row({ id: 'fast', name: '快速', baseUrl: 'http://127.0.0.1:8/v1', apiKey: 'fast-key', model: 'fast-model', toolCalls: false }),
       ],
-      features: { question: 'fast' },
-      capabilities: { contextCompaction: false },
+      features: { question: 'fast', memoryExtract: 'fast', memoryConsolidate: 'fast' },
+      capabilities: { contextCompaction: false, memory: false, personalization: false },
     });
     expect(patched.status).toBe(200);
     const body = await patched.json() as SettingsResponse;
     expect(body.settings.models).toHaveLength(2);
     expect(body.settings.models[0]).toMatchObject({ id: 'default', name: '主模型', apiKey: 'secret-key', model: 'main-model' });
     expect(body.settings.models[1]).toMatchObject({ id: 'fast', toolCalls: false, imageInput: true });
-    expect(body.settings.features).toEqual({ explain: 'default', question: 'fast', compaction: 'default' });
-    expect(body.settings.capabilities).toEqual({ contextCompaction: false });
+    expect(body.settings.features).toEqual({
+      explain: 'default', question: 'fast', compaction: 'default',
+      memoryExtract: 'fast', memoryConsolidate: 'fast',
+    });
+    expect(body.settings.capabilities).toEqual({ contextCompaction: false, memory: false, personalization: false });
 
     const reloaded = await (await server.app.request('/api/settings')).json() as SettingsResponse;
     expect(reloaded.settings).toEqual(body.settings);
@@ -61,12 +67,18 @@ describe('app settings v2', () => {
       features: { question: 'fast', explain: 'fast' },
     })).status).toBe(200);
     expect((await (await server.app.request('/api/settings')).json() as SettingsResponse).settings.features)
-      .toEqual({ explain: 'fast', question: 'fast', compaction: 'default' });
+      .toEqual({
+        explain: 'fast', question: 'fast', compaction: 'default',
+        memoryExtract: 'default', memoryConsolidate: 'default',
+      });
 
     const replaced = await put({ models: [row()] });
     expect(replaced.status).toBe(200);
     expect((await replaced.json() as SettingsResponse).settings.features)
-      .toEqual({ explain: 'default', question: 'default', compaction: 'default' });
+      .toEqual({
+        explain: 'default', question: 'default', compaction: 'default',
+        memoryExtract: 'default', memoryConsolidate: 'default',
+      });
   });
 
   it('validates the model list and row fields', async () => {
@@ -81,6 +93,9 @@ describe('app settings v2', () => {
       { models: [{ ...row(), imageInput: 'yes' }] },
       { models: [{ ...row(), toolCalls: 1 }] },
       { models: [row()], features: { question: 'missing' } },
+      { features: { memoryExtract: '' } },
+      { capabilities: { memory: 'yes' } },
+      { capabilities: { personalization: 1 } },
       { capabilities: { imageInput: false } },
       { unknown: true },
     ];

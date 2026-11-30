@@ -39,8 +39,23 @@ Answer the question using the current page and the relevant conversation directl
 };
 
 /** `tools`: whether read_pages is offered for this question (false = nearby pages are inlined instead). */
-export function teachingRules(kind: RequestKind, language: PromptLanguage = 'zh', tools = true): string {
+const MEMORY_RULES_ZH = `需要记住「用户正在做什么」（课程/任务/进度/待办）时用 memory_save；改写或删除片段前先用 memory_recall 拿 id。
+需要长期「用户是谁」（身份、水平、稳定偏好、目标）时用 profile_remember；检索长期画像用 profile_recall，删除前先拿 fact_id。
+不要把一次性寒暄、模型推断或隐私敏感信息写入记忆；工具返回「未保存」时不要重试。`;
+const MEMORY_RULES_EN = `Use memory_save for "what the user is doing" (course, task, progress, todo); call memory_recall first to get ids before updating or forgetting a chunk.
+Use profile_remember for durable "who the user is" (background, level, stable preferences, goals); use profile_recall to retrieve long-term profile facts and get fact_id before forgetting one.
+Do not store small talk, model inferences or sensitive private data; do not retry when a tool reports that nothing was saved.`;
+
+export function teachingRules(
+  kind: RequestKind,
+  language: PromptLanguage = 'zh',
+  tools = true,
+  memory?: { write?: boolean; recall?: boolean },
+): string {
   const rules = language === 'en' ? KIND_RULES_EN : KIND_RULES_ZH;
   const kindRules = kind === 'explain' ? rules.explain : tools ? rules.questionWithTools : rules.questionInline;
-  return `${language === 'en' ? SHARED_RULES_EN : SHARED_RULES_ZH}\n${kindRules}`;
+  const memoryLine = memory && (memory.write || memory.recall)
+    ? `\n${language === 'en' ? MEMORY_RULES_EN : MEMORY_RULES_ZH}`
+    : '';
+  return `${language === 'en' ? SHARED_RULES_EN : SHARED_RULES_ZH}\n${kindRules}${memoryLine}`;
 }

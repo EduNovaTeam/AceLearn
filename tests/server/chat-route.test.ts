@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_MODEL, type ModelConfig } from '@/lib/settings';
 import { parseMessageContent } from '@/server/chat/store';
 import { createSession, newSessionInput } from '@/server/learning/store';
+import { saveMemoryChunk, upsertProfileFact } from '@/server/memory/repository';
 import { createTestServer, DONE, chunk, pdfBytes, startModelStub, textChunk, toolCallChunk, writeSse, type ModelStub, type TestServer } from './helpers';
 
 const image = 'data:image/png;base64,iVBORw0KGgo=';
@@ -42,6 +43,7 @@ function modelRow(overrides: Partial<ModelConfig> = {}): ModelConfig {
 async function configure(url: string, rowOverrides: Partial<ModelConfig> = {}) {
   server.settings.patch({
     models: [modelRow({ baseUrl: url, apiKey: 'test-key', model: 'test-model', ...rowOverrides })],
+    capabilities: { memory: false, personalization: false },
   });
 }
 
@@ -210,6 +212,83 @@ describe('POST /api/chat', () => {
     expect(await (await chat(payload({ kind: 'explain', input: '再讲一次' }))).text()).toContain('好的');
     expect(requestBody(1).reasoning_effort).toBeUndefined();
     expect(requestBody(1).thinking).toEqual({ type: 'disabled' });
+  });
+
+  it('exposes memory/profile tools only when the matching capability is on', async () => {
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('好'), chunk({}, 'stop'), DONE]));
+    const setCapabilities = (memory: boolean, personalization: boolean) => server.settings.patch({
+      models: [modelRow({ baseUrl: stub?.url, apiKey: 'test-key', model: 'test-model' })],
+      capabilities: { memory, personalization },
+    });
+
+    setCapabilities(true, false);
+    expect(await (await chat(payload())).text()).toContain('好');
+    const writeOnly = (requestBody(stub.requests.length - 1).tools ?? []).map(tool => tool.function.name).sort();
+    expect(writeOnly).toEqual(['memory_forget', 'memory_save', 'memory_update', 'profile_forget', 'profile_remember', 'read_pages']);
+
+    setCapabilities(false, true);
+    expect(await (await chat(payload())).text()).toContain('好');
+    const recallOnly = (requestBody(stub.requests.length - 1).tools ?? []).map(tool => tool.function.name).sort();
+    expect(recallOnly).toEqual(['memory_recall', 'profile_recall', 'read_pages']);
+
+    setCapabilities(false, false);
+    expect(await (await chat(payload())).text()).toContain('好');
+    expect((requestBody(stub.requests.length - 1).tools ?? []).map(tool => tool.function.name)).toEqual(['read_pages']);
+  });
+
+  it('injects the memory section into the user message and records a learning event', async () => {
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('好'), chunk({}, 'stop'), DONE]));
+    server.settings.patch({
+      models: [modelRow({ baseUrl: stub.url, apiKey: 'test-key', model: 'test-model' })],
+      capabilities: { memory: true, personalization: true },
+    });
+    upsertProfileFact(server.db, { userId: 'nw-user-1', factType: 'language_preference', content: '使用中文讲解', confidence: 0.9 });
+    saveMemoryChunk(server.db, 'nw-user-1', { summary: '第五章重点是抽样定理', tags: ['通信原理'] });
+
+    const response = await chat(payload({ input: '抽样定理怎么讲解？' }));
+    expect(await response.text()).toContain('好');
+    const body = requestBody(0);
+    const system = (body.messages ?? []).find(message => message.role === 'system');
+    expect(JSON.stringify(system?.content)).not.toContain('用户画像');
+    const lastMessage = (body.messages ?? []).at(-1);
+    const userText = typeof lastMessage?.content === 'string'
+      ? lastMessage.content
+      : (lastMessage?.content as Array<{ type: string; text?: string }> ?? []).map(part => part.text ?? '').join('\n');
+    expect(userText).toContain('## 用户画像');
+    expect(userText).toContain('使用中文讲解');
+    expect(userText).toContain('第五章重点是抽样定理');
+    expect(server.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM memory_learning_events')?.count).toBe(1);
+    // Explanations are not learning events.
+    expect(await (await chat(payload({ kind: 'explain', input: '讲解本页' }))).text()).toContain('好');
+    expect(server.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM memory_learning_events')?.count).toBe(1);
+  });
+
+  it('executes memory and profile write tools offered in step one', async () => {
+    stub = await startModelStub((_body, index, res) => {
+      if (index === 0) {
+        writeSse(res, [
+          toolCallChunk('memory_save', { summary: '用户正在复习抽样定理' }),
+          toolCallChunk('profile_remember', { fact_type: 'prior_knowledge', content: '用户是通信工程专业学生', confidence: 0.9 }, 1, 'call_2'),
+          chunk({}, 'tool_calls'), DONE,
+        ]);
+        return;
+      }
+      writeSse(res, [textChunk('记下了'), chunk({}, 'stop'), DONE]);
+    });
+    server.settings.patch({
+      models: [modelRow({ baseUrl: stub.url, apiKey: 'test-key', model: 'test-model' })],
+      capabilities: { memory: true, personalization: false },
+    });
+    const response = await chat(payload());
+    expect(await response.text()).toContain('记下了');
+    expect(stub.requests).toHaveLength(2);
+    expect(server.db.get<{ summary: string }>('SELECT summary FROM memory_chunks')).toMatchObject({
+      summary: '用户正在复习抽样定理',
+    });
+    expect(server.db.get<{ content: string }>('SELECT content FROM profile_facts')).toMatchObject({
+      content: '用户是通信工程专业学生',
+    });
+    expect(requestBody(1).tools).toBeUndefined();
   });
 
   it('aborts the upstream request when the client disconnects and marks the answer stopped', async () => {

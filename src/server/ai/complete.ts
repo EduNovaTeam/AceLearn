@@ -1,5 +1,5 @@
 /** 一次性文本调用（上下文压缩）：同一 OpenAI 兼容连接，收齐正文与 provider 用量后返回。 */
-import { streamText, type ModelMessage } from 'ai';
+import { Output, streamText, type ModelMessage } from 'ai';
 import { ChatContextCompactionError, type CompactionPrompt, type CompactionRunner } from '@/server/chat/compaction';
 import type { ResolvedModel } from '@/server/settings';
 import { createLanguageModel, modelRequestOptions } from './model';
@@ -18,6 +18,8 @@ export interface CompletionOptions {
   maxOutputTokens: number;
   temperature?: number;
   abortSignal?: AbortSignal;
+  /** 要求 JSON 对象输出（OpenAI 兼容 response_format=json_object）。 */
+  json?: boolean;
 }
 
 export async function completeText(model: ResolvedModel, options: CompletionOptions): Promise<CompletionResult> {
@@ -28,6 +30,7 @@ export async function completeText(model: ResolvedModel, options: CompletionOpti
     messages: options.messages,
     maxOutputTokens: options.maxOutputTokens,
     ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
+    ...(options.json ? { output: Output.json() } : {}),
     ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
     ...modelRequestOptions(model),
   });

@@ -36,7 +36,9 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(2);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(3);
+        expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'profile_facts'")?.name)
+          .toBe('profile_facts');
         expect(db.get<{ id: string; reasoning: string | null }>('SELECT id, reasoning FROM messages')).toEqual({
           id: 'old-message', reasoning: null,
         });

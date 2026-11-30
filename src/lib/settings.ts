@@ -14,13 +14,15 @@ export const DEFAULT_THEME = 'rose-pine-dawn';
 export const DEFAULT_MODEL_ID = 'default';
 export const MAX_MODELS = 20;
 
-export const MODEL_FEATURES = ['explain', 'question', 'compaction'] as const;
+export const MODEL_FEATURES = ['explain', 'question', 'compaction', 'memoryExtract', 'memoryConsolidate'] as const;
 export type ModelFeature = (typeof MODEL_FEATURES)[number];
 
 export interface ModelFeatureSettings {
   explain: string;
   question: string;
   compaction: string;
+  memoryExtract: string;
+  memoryConsolidate: string;
 }
 
 export interface ModelConfig {
@@ -39,12 +41,18 @@ export interface ModelConfig {
   toolCalls: boolean;
 }
 
+export interface AppCapabilities {
+  contextCompaction: boolean;
+  memory: boolean;
+  personalization: boolean;
+}
+
 export interface AppSettings {
   theme: string;
   language: AppLanguage;
   models: ModelConfig[];
   features: ModelFeatureSettings;
-  capabilities: { contextCompaction: boolean };
+  capabilities: AppCapabilities;
 }
 
 export const DEFAULT_MODEL: ModelConfig = {
@@ -63,8 +71,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: DEFAULT_THEME,
   language: 'auto',
   models: [{ ...DEFAULT_MODEL }],
-  features: { explain: DEFAULT_MODEL_ID, question: DEFAULT_MODEL_ID, compaction: DEFAULT_MODEL_ID },
-  capabilities: { contextCompaction: true },
+  features: {
+    explain: DEFAULT_MODEL_ID, question: DEFAULT_MODEL_ID, compaction: DEFAULT_MODEL_ID,
+    memoryExtract: DEFAULT_MODEL_ID, memoryConsolidate: DEFAULT_MODEL_ID,
+  },
+  capabilities: { contextCompaction: true, memory: true, personalization: true },
 };
 
 export class SettingsInputError extends Error {}
@@ -96,9 +107,13 @@ const patchSchema = z.object({
     explain: z.string().trim().min(1, '讲解模型不能为空。'),
     question: z.string().trim().min(1, '提问模型不能为空。'),
     compaction: z.string().trim().min(1, '上下文压缩模型不能为空。'),
+    memoryExtract: z.string().trim().min(1, '记忆提取模型不能为空。'),
+    memoryConsolidate: z.string().trim().min(1, '记忆整理模型不能为空。'),
   }).partial().strict().optional(),
   capabilities: z.object({
     contextCompaction: z.boolean('上下文压缩必须是布尔值。'),
+    memory: z.boolean('学习记忆开关必须是布尔值。'),
+    personalization: z.boolean('个性化开关必须是布尔值。'),
   }).partial().strict().optional(),
 }).strict();
 
@@ -184,8 +199,15 @@ export function normalizeSettings(value: unknown): AppSettings {
     theme,
     language,
     models,
-    features: { explain: pick('explain'), question: pick('question'), compaction: pick('compaction') },
-    capabilities: { contextCompaction: capabilityValue['contextCompaction'] !== false },
+    features: {
+      explain: pick('explain'), question: pick('question'), compaction: pick('compaction'),
+      memoryExtract: pick('memoryExtract'), memoryConsolidate: pick('memoryConsolidate'),
+    },
+    capabilities: {
+      contextCompaction: capabilityValue['contextCompaction'] !== false,
+      memory: capabilityValue['memory'] !== false,
+      personalization: capabilityValue['personalization'] !== false,
+    },
   };
 }
 
