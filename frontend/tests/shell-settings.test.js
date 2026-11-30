@@ -5,13 +5,31 @@ import { NSelect, NSwitch } from 'naive-ui'
 
 const mocks = vi.hoisted(() => {
   const message = { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() }
-  return { message, save: vi.fn(), state: { settings: null, loadError: null, loading: null } }
+  return {
+    message,
+    save: vi.fn(),
+    state: { settings: null, loadError: null, loading: null },
+    profile: vi.fn(),
+    deleteChunk: vi.fn(),
+    updateSlot: vi.fn(),
+    restoreSlot: vi.fn(),
+    slotEvidence: vi.fn(),
+    deleteEvidence: vi.fn(),
+  }
 })
 
 vi.mock('naive-ui', async (importOriginal) => {
   const actual = await importOriginal()
   return { ...actual, useMessage: () => mocks.message }
 })
+vi.mock('@/api/Index.js', () => ({
+  apiGetProfile: mocks.profile,
+  apiDeleteMemoryChunk: mocks.deleteChunk,
+  apiUpdateProfileSlot: mocks.updateSlot,
+  apiRestoreProfileSlotValue: mocks.restoreSlot,
+  apiGetProfileSlotEvidence: mocks.slotEvidence,
+  apiDeleteProfileSlotEvidence: mocks.deleteEvidence,
+}))
 vi.mock('@/composables/useAppSettings.js', async () => {
   const { ref, readonly } = await import('vue')
   mocks.state.settings = ref(null)
@@ -60,8 +78,11 @@ function makeSettings(overrides = {}) {
     theme: 'rose-pine-dawn',
     language: 'zh-CN',
     models: [JSON.parse(JSON.stringify(DEFAULT_ROW)), JSON.parse(JSON.stringify(FAST_ROW))],
-    features: { explain: 'default', question: 'm2', compaction: 'default' },
-    capabilities: { contextCompaction: true },
+    features: {
+      explain: 'default', question: 'm2', compaction: 'default',
+      memoryExtract: 'default', memoryConsolidate: 'm2',
+    },
+    capabilities: { contextCompaction: true, memory: true, personalization: true },
     ...overrides,
   }
 }
@@ -82,12 +103,48 @@ function applyPatch(base, patch) {
   return next
 }
 
+
+const SLOTS = [
+  {
+    slot_key: 'goal.learning', family: 'goal', family_label: '目标与期限', label: '学习目标',
+    fact_id: 'f1', value: '准备期末', fact_type: 'learning_goal', status: 'active',
+    confidence: 0.8, effective_confidence: 0.75, evidence_count: 2, managed_by: 'agent',
+    updated_at: '2026-11-20T10:00:00Z', superseded: [],
+  },
+  {
+    slot_key: 'language.preference', family: 'language', family_label: '语言', label: '语言偏好',
+    fact_id: 'f2', value: '中文讲解', fact_type: 'language_preference', status: 'outdated',
+    confidence: 0.5, effective_confidence: 0.5, evidence_count: 0, managed_by: 'pipeline',
+    updated_at: '2026-11-19T10:00:00Z', superseded: [{ content: '英文讲解', at: '2026-11-01T00:00:00Z' }],
+  },
+]
+const CHUNKS = [
+  { id: 'c1', chunk_type: 'harness_memory', summary: '用户喜欢例子', updated_at: '2026-11-20T09:00:00Z' },
+]
+
+function profilePayload(slots = SLOTS, chunks = CHUNKS) {
+  return {
+    ok: true,
+    profile: {
+      profile_slots: slots.map(slot => ({ ...slot })),
+      profile_slot_families: [{ family: 'goal', label: '目标与期限' }, { family: 'language', label: '语言' }],
+      memory_chunks: chunks.map(chunk => ({ ...chunk })),
+    },
+  }
+}
+
 function mountSettings(settings = makeSettings()) {
   mocks.state.settings.value = settings
   return mount(UserSettingsModal, {
     props: { show: true },
     global: { stubs: { teleport: true } },
   })
+}
+
+
+async function openMemoryTab(wrapper) {
+  await wrapper.find('[data-testid="settings-tab-memory"]').trigger('click')
+  await flushPromises()
 }
 
 async function openModelTab(wrapper) {
@@ -111,6 +168,33 @@ beforeEach(() => {
     return { ok: true, settings: stored }
   })
   mocks.message.error.mockClear()
+  mocks.message.success.mockClear()
+  mocks.profile.mockReset()
+  mocks.deleteChunk.mockReset()
+  mocks.updateSlot.mockReset()
+  mocks.restoreSlot.mockReset()
+  mocks.slotEvidence.mockReset()
+  mocks.deleteEvidence.mockReset()
+  mocks.profile.mockResolvedValue(profilePayload())
+  mocks.deleteChunk.mockResolvedValue({ ok: true, chunk: { id: 'c1' } })
+  mocks.updateSlot.mockResolvedValue({ ok: true, slot: { id: 'f1', status: 'outdated', content: '准备期末' } })
+  mocks.restoreSlot.mockResolvedValue({ ok: true, slot: { id: 'f2', status: 'active', content: '中文讲解' } })
+  mocks.slotEvidence.mockResolvedValue({
+    ok: true,
+    evidence: {
+      evidence: [
+        {
+          ref: 'superseded:0', kind: 'superseded', kind_label: '被替换的历史值', title: '历史值',
+          content: '旧目标', occurred_at: '2026-11-01T00:00:00Z',
+        },
+        {
+          ref: 'memory_output:o1', kind: 'memory_output', kind_label: '会话记忆摘要', title: '会话 3',
+          content: '', occurred_at: '2026-11-02T00:00:00Z',
+        },
+      ],
+    },
+  })
+  mocks.deleteEvidence.mockResolvedValue({ ok: true, removed: { evidence_count: 1 } })
 })
 
 describe('UserSettingsModal', () => {
@@ -121,6 +205,7 @@ describe('UserSettingsModal', () => {
       '通用',
       '个性化',
       '模型',
+      '学习记忆',
     ])
     const select = wrapper.findComponent(NSelect)
     expect(select.props('options').map((option) => option.label)).toContain('跟随系统')
@@ -248,8 +333,10 @@ describe('UserSettingsModal', () => {
     await openModelTab(wrapper)
 
     expect(wrapper.text()).toContain('功能模型')
+    expect(wrapper.text()).toContain('记忆提取')
+    expect(wrapper.text()).toContain('记忆整理')
     const selects = wrapper.findAllComponents(NSelect)
-    expect(selects).toHaveLength(5)
+    expect(selects).toHaveLength(7)
     selects[2].vm.$emit('update:value', 'm2')
     await flushPromises()
     expect(mocks.save).toHaveBeenCalledWith({ features: { explain: 'm2' } })
@@ -259,6 +346,162 @@ describe('UserSettingsModal', () => {
     switches[4].vm.$emit('update:value', false)
     await flushPromises()
     expect(mocks.save).toHaveBeenCalledWith({ capabilities: { contextCompaction: false } })
+  })
+})
+
+
+describe('UserSettingsModal · 学习记忆 tab', () => {
+  it('loads /api/profile and lists switches, profile slots and memory chunks', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+
+    expect(mocks.profile).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="settings-memory-enabled"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="settings-personalization-enabled"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('记录学习记忆')
+    expect(wrapper.text()).toContain('回答时参考学习记忆')
+    expect(wrapper.text()).toContain('1 条有效 · 1 条已停用')
+
+    const facts = wrapper.findAll('[data-testid="memory-fact-row"]')
+    expect(facts).toHaveLength(2)
+    expect(facts[0].text()).toContain('学习目标')
+    expect(facts[0].text()).toContain('准备期末')
+    expect(facts[0].find('.slot-conf-text').text()).toBe('75%')
+    expect(facts[1].text()).toContain('已停用')
+    expect(facts[1].find('.slot-restore-btn').text()).toBe('恢复')
+
+    expect(wrapper.findAll('[data-testid="memory-chunk-row"]')).toHaveLength(1)
+    expect(wrapper.text()).toContain('用户喜欢例子')
+    expect(wrapper.text()).toContain('1 条可用于上下文的片段')
+  })
+
+  it('shows empty states when there is no learned data', async () => {
+    mocks.profile.mockResolvedValue(profilePayload([], []))
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    expect(wrapper.text()).toContain('暂无画像条目')
+    expect(wrapper.text()).toContain('暂无记忆片段')
+    expect(wrapper.text()).toContain('0 条可用于上下文的片段')
+  })
+
+  it('persists the two capability switches through /api/settings', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const switches = wrapper.findAllComponents(NSwitch)
+    expect(switches).toHaveLength(2)
+
+    switches[0].vm.$emit('update:value', false)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenCalledWith({ capabilities: { memory: false } })
+
+    mocks.save.mockClear()
+    switches[1].vm.$emit('update:value', false)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenCalledWith({ capabilities: { personalization: false } })
+  })
+
+  it('disables a slot with a second click and merges the server row locally', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const first = wrapper.findAll('[data-testid="memory-fact-row"]')[0]
+
+    await first.find('.setting-row-item-trash').trigger('click')
+    await nextTick()
+    const confirm = first.find('.setting-row-item-confirm')
+    expect(confirm.text()).toBe('确认停用')
+
+    mocks.updateSlot.mockResolvedValue({
+      ok: true, slot: { id: 'f1', status: 'outdated', content: '准备期末', cross_slot_superseded_ids: [] },
+    })
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(mocks.updateSlot).toHaveBeenCalledWith('f1', { status: 'outdated' })
+    expect(wrapper.text()).toContain('0 条有效 · 2 条已停用')
+    expect(mocks.profile).toHaveBeenCalledTimes(1)
+    expect(mocks.message.success).toHaveBeenCalledWith('已停用')
+  })
+
+  it('restores a disabled slot', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const paused = wrapper.findAll('[data-testid="memory-fact-row"]')[1]
+
+    mocks.updateSlot.mockResolvedValue({ ok: true, slot: { id: 'f2', status: 'active', content: '中文讲解' } })
+    await paused.find('.slot-restore-btn').trigger('click')
+    await flushPromises()
+    expect(mocks.updateSlot).toHaveBeenCalledWith('f2', { status: 'active' })
+    expect(wrapper.text()).toContain('2 条有效')
+  })
+
+  it('expands evidence, rolls back a historical value and unlinks an evidence ref', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const first = wrapper.findAll('[data-testid="memory-fact-row"]')[0]
+
+    await first.find('.slot-toggle').trigger('click')
+    await flushPromises()
+    expect(mocks.slotEvidence).toHaveBeenCalledWith('f1')
+    const items = wrapper.findAll('.slot-evidence-item')
+    expect(items).toHaveLength(2)
+    expect(items[0].text()).toContain('被替换的历史值')
+    expect(items[0].find('.slot-rollback').text()).toBe('回滚')
+
+    await items[0].find('.slot-rollback').trigger('click')
+    await flushPromises()
+    expect(mocks.restoreSlot).toHaveBeenCalledWith('f1', 0)
+
+    mocks.slotEvidence.mockClear()
+    const again = wrapper.findAll('[data-testid="memory-fact-row"]')[0]
+    const deleteButton = again.findAll('.slot-evidence-item')[1].find('.setting-row-item-trash')
+    await deleteButton.trigger('click')
+    await nextTick()
+    const confirm = again.findAll('.slot-evidence-item')[1].find('.setting-row-item-confirm')
+    expect(confirm.text()).toBe('确认删除')
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(mocks.deleteEvidence).toHaveBeenCalledWith('f1', 'memory_output:o1')
+    expect(mocks.slotEvidence).toHaveBeenCalledWith('f1')
+  })
+
+  it('edits a slot value and keeps it disabled/active as returned', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const first = () => wrapper.findAll('[data-testid="memory-fact-row"]')[0]
+    await first().find('.slot-toggle').trigger('click')
+    await flushPromises()
+
+    mocks.updateSlot.mockResolvedValue({
+      ok: true, slot: { id: 'f1', status: 'active', content: '准备期中', confidence: 0.81 },
+    })
+    const edit = first().findAll('.slot-action').find(button => button.text() === '编辑内容')
+    await edit.trigger('click')
+    await nextTick()
+    await first().find('.slot-edit-input').setValue('准备期中')
+    const save = first().findAll('.slot-action').find(button => button.text() === '保存')
+    await save.trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateSlot).toHaveBeenCalledWith('f1', { value: '准备期中' })
+    expect(wrapper.text()).toContain('准备期中')
+    expect(mocks.message.success).toHaveBeenCalledWith('已保存，旧内容保留在历史值里')
+  })
+
+  it('deletes a memory chunk only after the second click', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const chunk = wrapper.find('[data-testid="memory-chunk-row"]')
+
+    await chunk.find('.setting-row-item-trash').trigger('click')
+    await nextTick()
+    const confirm = chunk.find('.setting-row-item-confirm')
+    expect(confirm.text()).toBe('确认删除')
+    await confirm.trigger('click')
+    await flushPromises()
+
+    expect(mocks.deleteChunk).toHaveBeenCalledWith('c1')
+    expect(wrapper.find('[data-testid="memory-chunk-row"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('0 条可用于上下文的片段')
+    expect(mocks.message.success).toHaveBeenCalledWith('已删除')
   })
 })
 

@@ -31,8 +31,11 @@ vi.mock('@/composables/useAppSettings.js', async () => {
       id: 'default', name: '', baseUrl: '', apiKey: '', model: '', contextWindowTokens: 131072,
       reasoningEffort: 'none', imageInput: true, toolCalls: true,
     }],
-    features: { explain: 'default', question: 'default', compaction: 'default' },
-    capabilities: { contextCompaction: true },
+    features: {
+      explain: 'default', question: 'default', compaction: 'default',
+      memoryExtract: 'default', memoryConsolidate: 'default',
+    },
+    capabilities: { contextCompaction: true, memory: true, personalization: true },
   })
   mocks.appSettings.loadError = ref('')
   mocks.appSettings.loading = ref(false)

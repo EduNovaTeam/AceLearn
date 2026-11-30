@@ -16,6 +16,7 @@
           class="settings-tag"
           :class="{ active: activeTab === tab.key }"
           type="button"
+          :data-testid="`settings-tab-${tab.key}`"
           @click="activeTab = tab.key"
         >
           <n-icon :size="16" :component="tab.icon" />
@@ -237,6 +238,220 @@
             />
           </div>
         </div>
+
+        <div v-else-if="activeTab === 'memory'" class="settings-panel memory-panel">
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t('settings.memory.enabled') }}</div>
+              <div class="setting-sub">{{ t('settings.memory.enabledHelp') }}</div>
+            </div>
+            <NSwitch
+              :value="memoryEnabled"
+              :loading="saving"
+              data-testid="settings-memory-enabled"
+              @update:value="(value) => saveCapability('memory', value)"
+            />
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t('settings.memory.personalization') }}</div>
+              <div class="setting-sub">{{ t('settings.memory.personalizationHelp') }}</div>
+            </div>
+            <NSwitch
+              :value="personalizationEnabled"
+              :loading="saving"
+              data-testid="settings-personalization-enabled"
+              @update:value="(value) => saveCapability('personalization', value)"
+            />
+          </div>
+
+          <div class="settings-subheader">
+            <div class="setting-title">{{ t('settings.memory.profileTitle') }}</div>
+            <div class="setting-sub">
+              {{ t('settings.profile.counts', {
+                active: activeSlotCount,
+                paused: pausedSlotCount ? t('settings.profile.pausedCount', { count: pausedSlotCount }) : '',
+              }) }}
+            </div>
+          </div>
+          <div v-if="profileLoading" class="state-row compact" role="status">{{ t('common.loading') }}</div>
+          <div v-else-if="profileError" class="state-row error compact">{{ profileError }}</div>
+          <template v-else>
+            <div v-if="!profileSlots.length" class="setting-row-empty">
+              <div>{{ t('settings.profile.noSlots') }}</div>
+              <div class="setting-sub">{{ t('settings.profile.noSlotsHelp') }}</div>
+            </div>
+            <ul v-else class="memory-list profile-slot-list">
+              <li
+                v-for="slot in profileSlots"
+                :key="slot.fact_id || slot.slot_key"
+                class="setting-row-item profile-slot-item"
+                :class="{ 'slot-open': openSlotFactId === slot.fact_id }"
+                data-testid="memory-fact-row"
+                @click="toggleSlotEvidence(slot)"
+              >
+                <div class="profile-slot-main">
+                  <button
+                    v-if="slot.fact_id"
+                    class="slot-toggle"
+                    type="button"
+                    :aria-expanded="openSlotFactId === slot.fact_id"
+                    :aria-label="t('settings.profile.toggleEvidence')"
+                    @click.stop="toggleSlotEvidence(slot)"
+                  >
+                    <n-icon :size="14" :component="ChevronDownOutline" class="slot-caret" />
+                  </button>
+                  <div class="setting-row-item-text">
+                    <div class="profile-slot-label">{{ profileSlotLabel(slot) }}</div>
+                    <div class="profile-slot-value">{{ slot.value || t('settings.profile.emptyContent') }}</div>
+                    <div class="setting-row-item-sub">
+                      <span v-if="!isActiveSlot(slot)" class="fact-paused-tag">{{ t('settings.profile.paused') }}</span>
+                      <span class="slot-source">{{ slotSourceLabel(slot.managed_by) }}</span>
+                      <span v-if="slot.evidence_count">{{ t('settings.profile.evidenceCount', { count: slot.evidence_count }) }}</span>
+                      <span v-if="slot.updated_at" class="setting-row-item-time">{{ formatRelative(slot.updated_at) }}</span>
+                    </div>
+                  </div>
+                  <button
+                    v-if="slot.fact_id && isActiveSlot(slot) && confirmingId !== 'slot:' + slot.fact_id"
+                    class="setting-row-item-trash"
+                    type="button"
+                    :disabled="slotBusyId === slot.fact_id"
+                    :aria-label="t('settings.profile.disableAria')"
+                    @click.stop="requestDelete('slot', slot.fact_id)"
+                  >
+                    <n-icon :size="16" :component="BanOutline" />
+                  </button>
+                  <button
+                    v-else-if="slot.fact_id && isActiveSlot(slot)"
+                    class="setting-row-item-confirm"
+                    type="button"
+                    :disabled="slotBusyId === slot.fact_id"
+                    @click.stop="confirmSlotStatus(slot.fact_id, 'outdated')"
+                  >
+                    {{ slotBusyId === slot.fact_id ? t('settings.profile.disabling') : t('settings.profile.confirmDisable') }}
+                  </button>
+                  <button
+                    v-else-if="slot.fact_id"
+                    class="setting-row-item-confirm slot-restore-btn"
+                    type="button"
+                    :disabled="slotBusyId === slot.fact_id"
+                    @click.stop="confirmSlotStatus(slot.fact_id, 'active')"
+                  >
+                    {{ t('settings.profile.restore') }}
+                  </button>
+                </div>
+                <div class="slot-conf">
+                  <div class="slot-conf-bar">
+                    <div class="slot-conf-fill" :style="{ width: confidencePct(slot) + '%' }" />
+                  </div>
+                  <span class="slot-conf-text">{{ confidencePct(slot) }}%</span>
+                </div>
+                <div v-if="slot.fact_id && openSlotFactId === slot.fact_id" class="slot-evidence" @click.stop>
+                  <div class="slot-manage">
+                    <template v-if="slotEditingId === slot.fact_id">
+                      <textarea v-model="slotEditDraft" class="slot-edit-input" rows="2" />
+                      <div class="slot-manage-actions">
+                        <button class="slot-action slot-action-primary" type="button" :disabled="slotBusyId === slot.fact_id" @click="saveSlotValue(slot.fact_id)">
+                          {{ t('common.save') }}
+                        </button>
+                        <button class="slot-action" type="button" @click="cancelSlotEdit">{{ t('common.cancel') }}</button>
+                      </div>
+                    </template>
+                    <div v-else class="slot-manage-actions">
+                      <button class="slot-action" type="button" @click="beginSlotEdit(slot)">{{ t('settings.profile.edit') }}</button>
+                      <div class="slot-conf-actions">
+                        <button class="slot-action" type="button" :disabled="slotBusyId === slot.fact_id" @click="nudgeSlotConfidence(slot.fact_id, -0.1)">
+                          {{ t('settings.profile.lessTrusted') }}
+                        </button>
+                        <button class="slot-action" type="button" :disabled="slotBusyId === slot.fact_id" @click="nudgeSlotConfidence(slot.fact_id, 0.1)">
+                          {{ t('settings.profile.moreTrusted') }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div v-if="slotEvidenceEntry(slot).loading" class="slot-evidence-state">{{ t('common.loading') }}</div>
+                  <div v-else-if="slotEvidenceEntry(slot).error" class="slot-evidence-state error">{{ slotEvidenceEntry(slot).error }}</div>
+                  <div v-else-if="slotEvidenceEntry(slot).items.length === 0" class="slot-evidence-state">{{ t('settings.profile.noEvidence') }}</div>
+                  <ul v-else class="slot-evidence-list">
+                    <li v-for="item in slotEvidenceEntry(slot).items" :key="item.ref" class="slot-evidence-item">
+                      <span class="ev-kind">{{ displayText(item.kind_label || item.kind) }}</span>
+                      <div class="ev-body">
+                        <div v-if="evRoleTitle(item)" class="ev-role">{{ evRoleTitle(item) }}</div>
+                        <div class="ev-content">{{ evMainText(item) }}</div>
+                        <div v-if="item.kind === 'audit' && item.content" class="ev-extra">{{ item.content }}</div>
+                        <div v-if="item.occurred_at" class="ev-time">{{ formatRelative(item.occurred_at) }}</div>
+                      </div>
+                      <button
+                        v-if="item.kind === 'superseded'"
+                        class="slot-action slot-rollback"
+                        type="button"
+                        :disabled="slotBusyId === slot.fact_id"
+                        @click.stop="restoreSlotHistory(slot.fact_id, Number(String(item.ref).split(':')[1]))"
+                      >
+                        {{ t('settings.profile.rollback') }}
+                      </button>
+                      <button
+                        v-if="item.kind !== 'audit' && evidenceConfirmingId !== evidenceToken(slot.fact_id, item.ref)"
+                        class="setting-row-item-trash ev-trash"
+                        type="button"
+                        :disabled="evidenceDeletingId === evidenceToken(slot.fact_id, item.ref)"
+                        :aria-label="t('settings.profile.deleteEvidence')"
+                        @click.stop="requestDeleteEvidence(slot.fact_id, item.ref)"
+                      >
+                        <n-icon :size="14" :component="TrashOutline" />
+                      </button>
+                      <button
+                        v-else-if="item.kind !== 'audit'"
+                        class="setting-row-item-confirm ev-confirm"
+                        type="button"
+                        :disabled="evidenceDeletingId === evidenceToken(slot.fact_id, item.ref)"
+                        @click.stop="confirmDeleteEvidence(slot.fact_id, item.ref)"
+                      >
+                        {{ evidenceDeletingId === evidenceToken(slot.fact_id, item.ref) ? t('account.deleting') : t('account.confirmDelete') }}
+                      </button>
+                    </li>
+                  </ul>
+                </div>
+              </li>
+            </ul>
+
+            <div class="settings-subheader">
+              <div class="setting-title">{{ t('settings.memory.chunks') }}</div>
+              <div class="setting-sub">{{ t('settings.memory.count', { count: memoryChunkCount }) }}</div>
+            </div>
+            <div v-if="!memoryChunks.length" class="setting-row-empty">{{ t('settings.memory.noChunks') }}</div>
+            <ul v-else class="memory-list">
+              <li v-for="item in memoryChunks" :key="item.id" class="setting-row-item" data-testid="memory-chunk-row">
+                <div class="setting-row-item-text">
+                  <div class="setting-row-item-title">{{ item.summary || t('settings.memory.emptySummary') }}</div>
+                  <div class="setting-row-item-sub">
+                    <span>{{ chunkTypeLabel(item.chunk_type) }}</span>
+                    <span v-if="item.updated_at" class="setting-row-item-time">{{ formatRelative(item.updated_at) }}</span>
+                  </div>
+                </div>
+                <button
+                  v-if="confirmingId !== 'chunk:' + item.id"
+                  class="setting-row-item-trash"
+                  type="button"
+                  :disabled="deletingId === 'chunk:' + item.id"
+                  :aria-label="t('settings.memory.deleteAria')"
+                  @click="requestDelete('chunk', item.id)"
+                >
+                  <n-icon :size="16" :component="TrashOutline" />
+                </button>
+                <button
+                  v-else
+                  class="setting-row-item-confirm"
+                  type="button"
+                  :disabled="deletingId === 'chunk:' + item.id"
+                  @click="confirmDelete('chunk', item.id)"
+                >
+                  {{ deletingId === 'chunk:' + item.id ? t('account.deleting') : t('account.confirmDelete') }}
+                </button>
+              </li>
+            </ul>
+          </template>
+        </div>
       </section>
     </div>
   </AppModal>
@@ -247,11 +462,15 @@ import { t } from '@/i18n/Index.js'
 import { computed, reactive, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
 import {
-  AddOutline, CubeOutline, EyeOffOutline, EyeOutline, OptionsOutline, SparklesOutline,
+  AddOutline, BanOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
+  OptionsOutline, PersonCircleOutline, SparklesOutline, TrashOutline,
 } from '@vicons/ionicons5'
 import AppModal from '@/components/AppModal.vue'
 import ThemePicker from '@/components/MainPage-components/ThemePicker.vue'
 import { saveAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
+import { accountText } from '@/i18n/catalogs/AccountSettings.js'
+import { auditActionLabel, formatRelative, useUserSettings } from '@/composables/useUserSettings.js'
+import { profileSlotLabel } from '@/utils/ProfileLabels.js'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -263,10 +482,82 @@ const { settings, loadError } = useAppSettings()
 const activeTab = ref('general')
 const saving = ref(false)
 
+// ── Learning memory (profile slots + memory chunks) ───────────────────────
+const openSlotFactId = ref(null)
+const {
+  profileLoading, profileError, memoryChunks, memoryChunkCount, profileSlots,
+  activeSlotCount, pausedSlotCount, isActiveSlot, slotBusyId, slotEditingId, slotEditDraft,
+  beginSlotEdit, cancelSlotEdit, confirmSlotStatus, saveSlotValue, nudgeSlotConfidence,
+  restoreSlotHistory, slotEvidence, evidenceConfirmingId, evidenceDeletingId, loadSlotEvidence,
+  requestDeleteEvidence, confirmDeleteEvidence, evidenceToken, confirmingId, deletingId,
+  requestDelete, confirmDelete, chunkTypeLabel, loadProfile,
+} = useUserSettings({ message, onProfileReloaded: () => { openSlotFactId.value = null } })
+
+const memoryEnabled = computed(() => settings.value?.capabilities?.memory !== false)
+const personalizationEnabled = computed(() => settings.value?.capabilities?.personalization !== false)
+
+watch(activeTab, (tab) => {
+  if (props.show && tab === 'memory') void loadProfile()
+})
+
+async function saveCapability(key, value) {
+  const stored = key === 'memory' ? memoryEnabled.value : personalizationEnabled.value
+  if (Boolean(value) === stored) return
+  await patch({ capabilities: { [key]: Boolean(value) } })
+}
+
+const SLOT_SOURCE_LABELS = computed(() => ({
+  agent: t('settings.profile.sourceAgent'),
+  pipeline: t('settings.profile.sourcePipeline'),
+}))
+
+function slotSourceLabel(kind) {
+  return SLOT_SOURCE_LABELS.value[kind] || kind || t('settings.profile.sourceUnknown')
+}
+
+function confidencePct(slot) {
+  const raw = typeof slot?.effective_confidence === 'number'
+    ? slot.effective_confidence
+    : typeof slot?.confidence === 'number' ? slot.confidence : 0
+  return Math.round(Math.min(1, Math.max(0, raw)) * 100)
+}
+
+function slotEvidenceEntry(slot) {
+  const key = String(slot?.fact_id ?? '')
+  return slotEvidence.value.get(key) || { loading: false, items: [], error: '' }
+}
+
+function toggleSlotEvidence(slot) {
+  const factId = slot?.fact_id
+  if (!factId) return
+  if (openSlotFactId.value === factId) {
+    openSlotFactId.value = null
+    return
+  }
+  openSlotFactId.value = factId
+  loadSlotEvidence(factId)
+}
+
+function displayText(value) {
+  return accountText(value, t)
+}
+
+function evMainText(item) {
+  if (item?.kind === 'audit') return auditActionLabel(item.title) || item.title || '—'
+  return item?.content || displayText(item?.title) || '—'
+}
+
+const EVIDENCE_ROLE_TITLES = new Set(['用户消息', '助手消息'])
+function evRoleTitle(item) {
+  return item?.kind === 'event' && item.content && EVIDENCE_ROLE_TITLES.has(item.title)
+    ? displayText(item.title) : ''
+}
+
 const tabs = computed(() => [
   { label: t('settings.tabs.general'), key: 'general', icon: OptionsOutline },
   { label: t('settings.tabs.personalization'), key: 'personalization', icon: SparklesOutline },
   { label: t('settings.tabs.model'), key: 'model', icon: CubeOutline },
+  { label: t('settings.tabs.memory'), key: 'memory', icon: PersonCircleOutline },
 ])
 
 const languageOptions = computed(() => [
@@ -286,6 +577,8 @@ const featureFields = computed(() => [
   { key: 'explain', label: t('settings.model.featureExplain') },
   { key: 'question', label: t('settings.model.featureQuestion') },
   { key: 'compaction', label: t('settings.model.featureCompaction') },
+  { key: 'memoryExtract', label: t('settings.model.featureMemoryExtract') },
+  { key: 'memoryConsolidate', label: t('settings.model.featureMemoryConsolidate') },
 ])
 
 // ── Model rows (local drafts; the whole list is PUT on blur/change) ───────
@@ -683,4 +976,289 @@ async function saveCompaction(value) {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ── 学习记忆：画像条目 / 记忆片段 ─────────────────────────────────────── */
+.memory-panel { gap: 0; }
+.state-row.compact { min-height: 160px; }
+.setting-row-empty {
+  padding: 18px 22px;
+  font-size: 12.5px;
+  color: var(--nw-text-tertiary, #8a94a6);
+  text-align: center;
+}
+.setting-row-empty .setting-sub { margin-top: 4px; }
+.memory-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 14px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.setting-row-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--nw-bg-base, #ffffff);
+  border: 1px solid var(--nw-border-soft, #eef0f3);
+}
+.setting-row-item-text {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.setting-row-item-title {
+  font-size: 13px;
+  color: var(--nw-text-primary, #1f2329);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.setting-row-item-sub {
+  margin-top: 3px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--nw-text-tertiary, #8a94a6);
+}
+.setting-row-item-time::before {
+  content: '·';
+  margin-right: 8px;
+  opacity: 0.6;
+}
+.profile-slot-item {
+  display: block;
+  cursor: pointer;
+}
+.profile-slot-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.profile-slot-main > .setting-row-item-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.slot-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.slot-caret {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-top: 3px;
+  color: var(--nw-text-tertiary, #8a94a6);
+  transform: rotate(-90deg);
+  transition: transform 0.18s ease;
+}
+.profile-slot-item.slot-open .slot-caret { transform: rotate(0deg); }
+.profile-slot-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--nw-text-primary, #1f2329);
+  line-height: 1.45;
+}
+.profile-slot-value {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--nw-text-secondary, #5a6470);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.slot-source {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--nw-bg-alt, rgba(246, 247, 249, 0.72));
+  border: 1px solid var(--nw-border-soft, #eef0f3);
+}
+.fact-paused-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--nw-border-soft, #eef0f3);
+  color: var(--nw-text-tertiary, #8a94a6);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.slot-conf {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.slot-conf-bar {
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--nw-bg-alt, rgba(246, 247, 249, 0.72));
+  overflow: hidden;
+}
+.slot-conf-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--nw-primary, #2f6bff);
+  transition: width 320ms ease;
+}
+.slot-conf-text {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--nw-text-tertiary, #8a94a6);
+}
+.setting-row-item-trash {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nw-text-tertiary, #8a94a6);
+  cursor: pointer;
+}
+.setting-row-item-trash:hover:not(:disabled) {
+  background: var(--nw-callout-danger-bg, rgba(220, 38, 38, 0.1));
+  color: var(--nw-callout-danger-border, #dc2626);
+}
+.setting-row-item-trash:disabled { opacity: 0.5; cursor: not-allowed; }
+.setting-row-item-confirm {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--nw-callout-danger-border, #dc2626);
+  background: var(--nw-callout-danger-border, #dc2626);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.setting-row-item-confirm:disabled { opacity: 0.7; cursor: not-allowed; }
+.slot-restore-btn { min-width: 56px; }
+.slot-rollback { margin-right: 4px; }
+.slot-evidence {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--nw-bg-alt, rgba(246, 247, 249, 0.72));
+  cursor: default;
+}
+.slot-manage { margin-bottom: 8px; }
+.slot-manage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.slot-conf-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.slot-action {
+  padding: 3px 10px;
+  border: 1px solid var(--nw-border-soft, #eef0f3);
+  border-radius: 6px;
+  background: var(--nw-bg-base, #ffffff);
+  color: var(--nw-text-secondary, #5a6470);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.slot-action:hover:not(:disabled) {
+  background: var(--nw-glass-hover-bg-strong, rgba(15, 23, 42, 0.06));
+  color: var(--nw-text-primary, #1f2329);
+}
+.slot-action:disabled { opacity: 0.5; cursor: not-allowed; }
+.slot-action-primary {
+  border-color: transparent;
+  background: var(--nw-primary, #2f6bff);
+  color: var(--nw-primary-fg, #fff);
+}
+.slot-edit-input {
+  width: 100%;
+  min-height: 52px;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--nw-border-soft, #eef0f3);
+  border-radius: 6px;
+  background: var(--nw-bg-base, #ffffff);
+  color: var(--nw-text-primary, #1f2329);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.slot-evidence-state {
+  padding: 10px 4px;
+  font-size: 12px;
+  color: var(--nw-text-tertiary, #8a94a6);
+}
+.slot-evidence-state.error { color: var(--nw-callout-danger-border, #dc2626); }
+.slot-evidence-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.slot-evidence-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--nw-bg-base, #ffffff);
+  border: 1px solid var(--nw-border-soft, #eef0f3);
+}
+.ev-kind {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--nw-bg-alt, rgba(246, 247, 249, 0.72));
+  border: 1px solid var(--nw-border-soft, #eef0f3);
+  font-size: 11px;
+  color: var(--nw-text-secondary, #5a6470);
+  white-space: nowrap;
+}
+.ev-body { flex: 1 1 auto; min-width: 0; }
+.ev-role {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nw-text-secondary, #5a6470);
+  margin-bottom: 1px;
+}
+.ev-content {
+  font-size: 12px;
+  color: var(--nw-text-primary, #1f2329);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.ev-extra {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--nw-text-tertiary, #8a94a6);
+  line-height: 1.45;
+  word-break: break-word;
+}
+.ev-time {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--nw-text-tertiary, #8a94a6);
+}
+.ev-trash { width: 24px; height: 24px; }
+.ev-confirm { height: 24px; font-size: 11.5px; }
 </style>
