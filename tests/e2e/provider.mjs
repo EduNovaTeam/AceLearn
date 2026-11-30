@@ -12,9 +12,30 @@ createServer(async (req, res) => {
   let body = ''; for await (const chunk of req) body += chunk;
   const payload = JSON.parse(body); state.requests.push(payload);
   // Latest user turn: [text, image] parts, or plain text when images are disabled. Only its text decides the reply.
-  const last = payload.messages.at(-1).content;
+  // In the second step of the question tool loop the last message is the tool result; the user turn precedes it.
+  const lastUser = [...payload.messages].reverse().find(message => message.role === 'user');
+  const last = lastUser?.content ?? '';
   const userTurn = typeof last === 'string' ? last : last.filter(part => part.type === 'text').map(part => part.text).join('\n');
   const input = userTurn.trimEnd().endsWith('讲解本页') && state.explanationMode ? state.explanationMode : userTurn;
+  const offered = new Set((payload.tools ?? []).map(tool => tool.function?.name));
+  const toolStep = payload.messages.at(-1)?.role !== 'tool';
+  // 「记住偏好」/「记住进度」: on the first step, call profile_remember / memory_save when that tool is offered.
+  const memoryCall = !toolStep ? null
+    : input.includes('记住偏好') && offered.has('profile_remember')
+      ? { name: 'profile_remember', arguments: { fact_type: 'example_preference', content: '用户希望讲解时多举生活中的例子', confidence: 0.9 } }
+      : input.includes('记住进度') && offered.has('memory_save')
+        ? { name: 'memory_save', arguments: { summary: '用户正在复习第 2 页的推导过程', tags: ['当前进度'] } }
+        : null;
+  if (memoryCall) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+    const call = { index: 0, id: `call_${state.requests.length}`, type: 'function', function: { name: memoryCall.name, arguments: JSON.stringify(memoryCall.arguments) } };
+    res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [call] }, finish_reason: null }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    state.completed++;
+    res.end();
+    return;
+  }
   if (input.includes('失败')) { res.statusCode = 500; res.end(JSON.stringify({ error: { message: 'test failure' } })); return; }
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   res.flushHeaders();

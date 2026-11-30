@@ -96,6 +96,12 @@ test('explains and answers with a real model, with and without tools, in both la
   await expect(restored.getByTestId('message-reasoning-content')).toContainText(thought.trim().slice(0, 10));
   await updateDefaultModel(page, { reasoningEffort: 'none' });
 
+  // 4b. Learning memory: an explicit "remember" goes through a memory/profile write tool and is listed in /api/profile.
+  const remembered = await ask(page, '请记住：我是通信工程专业大一学生，以后讲解时请多举生活中的例子。');
+  await evidence('4b-answer-memory.txt', `${remembered.text}\n\n--- stream ---\n${remembered.body}`);
+  expect(remembered.body).toMatch(/"toolName":"(profile_remember|memory_save)"/);
+  await expect.poll(async () => JSON.stringify(await (await page.request.get('/api/profile')).json())).toMatch(/通信工程|生活中的例子/);
+
   // 5. English UI → English explanation; image input off → text-only request still works.
   await patchSettings(page, { language: 'en' });
   await updateDefaultModel(page, { imageInput: false });
