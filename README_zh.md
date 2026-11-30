@@ -1,0 +1,258 @@
+<h1 align="center"><img src="build/icon.svg" width="112" alt="DeckRush"/><br>DeckRush</h1>
+
+<p align="center">
+	<a href="README.md">English</a>
+	&nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;
+	<a href="README_zh.md">简体中文</a>
+</p>
+
+<p align="center" style="color:gray;">
+	本机运行的单用户课件速读工具：PDF、PPTX、DOCX 逐页讲解，按页提问。
+</p>
+
+<p align="center">
+	<img src="https://img.shields.io/badge/Language-TypeScript-3178c6?logo=typescript&logoColor=white" alt="TypeScript">
+	<img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-informational?logo=electron&logoColor=white" alt="Platform">
+	<img src="https://img.shields.io/badge/License-AGPL--3.0-blue?logo=opensourceinitiative&logoColor=white" alt="License">
+	<img src="https://img.shields.io/github/stars/professor-lee/DeckRush?style=flat&label=Stars&color=FFC700&logo=github&logoColor=white" alt="Stars">
+	<img src="https://img.shields.io/github/forks/professor-lee/DeckRush?style=flat&label=Forks&color=60adff&logo=git-fork&logoColor=white" alt="Forks">
+	<img src="https://img.shields.io/github/v/release/professor-lee/DeckRush?color=32cd32&label=Release&logo=github-actions&logoColor=white" alt="Release">
+	<img src="https://img.shields.io/github/last-commit/professor-lee/DeckRush?color=rebeccapurple&logo=git&logoColor=white" alt="Last Commit">
+	<img src="https://img.shields.io/github/commit-activity/m/professor-lee/DeckRush?style=flat&color=FF69B4&logo=github" alt="Commit Activity">
+	<img src="https://img.shields.io/github/languages/code-size/professor-lee/DeckRush?style=flat&color=blueviolet" alt="Code Size">
+</p>
+
+## 项目概述
+
+DeckRush 是一个在本机运行的课件速读桌面应用。
+打开一份 PDF、PowerPoint（`.pptx`）或 Word（`.docx`）课件后，学习区分为三栏：
+
+- **讲解栏**：流式生成当前聚焦页的讲解，每页一份；
+- **文件预览**：整份课件纵向排列，可缩放、可跳页；
+- **对话栏**：提问绑定当前页，可引用页面或讲解中的文字。
+
+不需要注册账号，也没有云端存储：课件、会话与学习记忆都保存在本机的数据目录中，只会连接你自己配置的 OpenAI 兼容模型接口。
+
+> 每次发出的请求会把页面文字、页面截图、对话历史和相关的学习记忆发送给模型服务商。接入云端模型前请先读[数据与隐私](#数据与隐私)。
+
+## 应用截图
+
+<p align="center" width="100%">
+	<img src="docs/screenshots/workspace.png" width="45%" alt="学习区：讲解、预览与对话">
+	&nbsp;
+	<img src="docs/screenshots/thinking.png" width="45%" alt="展开思考过程的回答">
+	<br><sub>学习区——本页讲解、文件预览与针对本页的提问；回答上方展开的思考过程</sub>
+</p>
+
+<p align="center" width="100%">
+	<img src="docs/screenshots/memory.png" width="45%" alt="设置：学习记忆">
+	&nbsp;
+	<img src="docs/screenshots/dark-theme.png" width="45%" alt="Rosé Pine Moon 主题下的学习区">
+	<br><sub>「设置 → 学习记忆」中模型记下的画像条目；Rosé Pine Moon 主题</sub>
+</p>
+
+## 主要功能
+
+### 阅读
+
+- 支持 PDF、PPTX、DOCX，单个文件最大 100 MB，每个会话一份课件；PPT 与 Word 在本机渲染
+- 整份课件纵向排列；离预览区中心最近的页就是当前聚焦页，点击某页可固定聚焦
+- Ctrl/⌘ + 滚轮或捏合以指针为中心缩放（20%～400%）；点击左下角页码可输入页码跳页
+- 两侧栏可拖动改宽、可收起，宽度与收起状态会被记住
+
+### 讲解
+
+- 点「讲解本页」流式生成当前聚焦页的讲解（Markdown + LaTeX 公式）
+- 请求带上本页截图与文字；可停止、可重新讲解，每页的讲解都会保留
+- 讲解语言跟随界面语言，不显示模型的思考过程
+
+### 提问
+
+- 每个问题都绑定提问时所在的页
+- 在预览或讲解中选中文字点「引用」，最多 4 段引用随问题一起发送
+- 模型需要更多上下文时，可以通过工具调用读取前后最多 5 页的文字；每个问题最多请求两次模型
+- 开启思考的模型回答时，思考过程随回答保存，在回答上方折叠为「思考过程」
+- 长对话会自动压缩：历史超过预算时总结更早的轮次，最近几轮保留原文
+
+### 会话
+
+- 每份课件一个会话；侧栏可新建、搜索（按会话名、文件名和对话内容）、改名、两步确认删除
+- 重新打开会话会回到离开时的页
+
+### 学习记忆
+
+- 从提问中逐步记下你是谁——背景、目标、偏好（画像）——以及你正在做的事（记忆片段）
+- 讲解和回答会参考相关记忆；回答问题时模型也可以直接记下或查找记忆
+- 「设置 → 学习记忆」列出画像条目与记忆片段：修改、停用、恢复或回滚条目，查看或解除证据，删除片段
+- 记录记忆与使用记忆是两个独立开关（见[能力开关](#能力开关)）
+
+### 界面
+
+- 界面语言：中文 / English，或跟随系统
+- 18 套主题，默认 Rosé Pine Dawn
+- 外部链接在系统浏览器中打开
+
+## 安装
+
+### 发行包
+
+DeckRush 不需要安装。发行包附在 [GitHub Releases](https://github.com/professor-lee/DeckRush/releases) 中；首个版本发布前，请按[从源码构建](#从源码构建)自行打包。
+
+| 系统 | 文件 | 运行方式 |
+| --- | --- | --- |
+| Windows 10 / 11（x64） | `DeckRush-<版本>-win-x64-portable.exe` | 双击运行 |
+| macOS（Apple 芯片 / Intel） | `DeckRush-<版本>-mac-arm64.zip` / `-mac-x64.zip` | 解压后打开 `DeckRush.app` |
+| Linux（x64） | `DeckRush-<版本>-linux-x86_64.AppImage` | `chmod +x` 后运行 |
+
+发行包**没有代码签名**，第一次打开时系统会拦截：
+
+- **Windows**：出现「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。
+- **macOS**：提示无法打开时，到「系统设置 → 隐私与安全性」，在页面下方点「仍要打开」。
+
+### 从源码构建
+
+```bash
+git clone https://github.com/professor-lee/DeckRush.git
+cd DeckRush
+npm ci
+npm run install:web   # 安装 frontend/ 的依赖（同时复制 PDF.js 资源）
+npm run dist          # 生成当前系统的发行包到 release/
+```
+
+### 环境要求
+
+- 构建：Node.js 24.15 或更高版本（`node:sqlite`）和 npm
+- 运行发行包：无需其它依赖，Electron 已随包附带
+- 一个 OpenAI 兼容的模型接口；用于讲解的模型最好支持图像输入。使用本机的模型服务（例如在 Ollama 中运行一个视觉模型）时，整个过程都不离开你的电脑
+
+## 首次运行与数据目录
+
+首次使用前，在左下角「设置 → 模型」中填写默认模型，再讲解或提问。
+
+数据目录按以下顺序取第一个可用的：
+
+1. 命令行参数 `--data-dir <路径>`
+2. 环境变量 `DECKRUSH_DATA_DIR`
+3. **便携模式**：程序旁边名为 `data` 的文件夹——Windows 是 `.exe` 所在文件夹，Linux 是 `.AppImage` 所在文件夹，macOS 是 `DeckRush.app` 所在文件夹
+4. 系统默认位置：
+
+| 系统 | 默认位置 |
+| --- | --- |
+| Windows | `%APPDATA%\DeckRush` |
+| macOS | `~/Library/Application Support/DeckRush` |
+| Linux | `~/.config/DeckRush` |
+
+在 macOS 上使用便携模式时，请先用访达把 `DeckRush.app` 从「下载」移到别的位置再打开，否则系统会在一个临时位置运行它，旁边的 `data` 文件夹不会生效。
+
+数据目录中包含：
+
+- `deckrush.db`：SQLite 数据库，保存会话、讲解与对话（含模型的思考过程）、学习记忆和设置（含 API Key）
+- `documents/`：课件原件
+- `browser/`：窗口的浏览器配置
+- `port`：上次使用的本地端口，再次启动时沿用，以保留窗口缓存的主题与语言
+
+## 配置
+
+### 模型
+
+「设置 → 模型」中有一个**默认模型**，还可以点「添加模型」配置任意多个模型，每个模型包含：
+
+| 字段 | 说明 |
+| --- | --- |
+| 接口地址 | OpenAI 兼容接口的前缀，通常以 `/v1` 结尾（不要填完整的 `/chat/completions`） |
+| API Key | 默认显示为圆点，点眼睛图标可以查看 |
+| 模型 | 发送给接口的模型 id |
+| 上下文窗口 | 历史与压缩使用的 token 预算 |
+| 思考强度 | 可选；`none` 表示不请求思考，其余档位按模型支持程度发送 |
+| 支持图片输入 | 默认开启；纯文本模型请关闭 |
+| 支持工具调用 | 默认开启；不支持工具调用的模型请关闭 |
+
+在「功能模型」中，每个功能用下拉框选择模型，不选则使用默认模型：
+
+| 功能 | 用途 |
+| --- | --- |
+| 讲解 | 「讲解本页」 |
+| 提问 | 对话栏中的回答 |
+| 上下文压缩 | 总结更早的轮次 |
+| 记忆提取 | 把积累的对话整理为记忆候选 |
+| 记忆整理 | 把候选合并进用户画像 |
+
+### 能力开关
+
+| 开关 | 关闭后 |
+| --- | --- |
+| 支持图片输入（按模型） | 只发送页面文字，不发送截图；扫描版课件将无法讲解 |
+| 支持工具调用（按模型） | 提问时直接附带前后页的文字，只请求一次模型；模型也不能直接记下或查找学习记忆 |
+| 上下文压缩（设置 → 模型） | 不再压缩历史，只保留预算内最近的完整问答 |
+| 记录学习记忆（设置 → 学习记忆） | 不再从对话中提取记忆，模型也不能新增、修改或删除记忆；已有记忆保留 |
+| 回答时参考学习记忆（设置 → 学习记忆） | 讲解和回答不再带上已有记忆，模型也不能查找记忆 |
+
+## 数据与隐私
+
+- 课件原件、会话、讲解与对话（含模型的思考过程）、学习记忆、设置（含 API Key）都只保存在本机的数据目录中；API Key 以明文存放在本机数据库里，只在设置界面中按需显示。
+- 只有在你点击「讲解本页」或发送问题时，才会把所需的页面文字、截图、对话历史和相关的学习记忆发送给你配置的模型接口；开启记录学习记忆时，应用还会在后台把积累的对话交给「记忆提取」「记忆整理」所选的模型来整理记忆。
+- 应用内的服务只监听本机回环地址（127.0.0.1），并拒绝来自其他网页的请求。
+
+## 说明
+
+- 命令行参数只有 `--data-dir <路径>`。
+- 环境变量：`DECKRUSH_DATA_DIR`（数据目录）；`DECKRUSH_MODEL_BASE_URL`、`DECKRUSH_MODEL_ID`、`DECKRUSH_MODEL_API_KEY` 只在默认模型的接口地址仍为空时用来补齐；`MODEL_TIMEOUT_MS`（默认 `120000`）、`MODEL_OUTPUT_TOKENS`（默认 `4096`）与 `MODEL_EXPLAIN_OUTPUT_TOKENS` 限制模型请求。
+- 同一个数据目录只运行一个实例；再次启动会把已打开的窗口切到前台。
+- 发行包覆盖 Windows x64、macOS arm64 / x64 与 Linux x64。
+
+## 技术栈
+
+- 桌面外壳：Electron，用 electron-builder 打包（Windows 便携版、macOS zip、Linux AppImage）
+- 本地服务：Hono + `node:sqlite`；课件原件存为文件
+- 模型调用：Vercel AI SDK（`@ai-sdk/openai-compatible`）+ Zod
+- 界面：Vue 3 + Vite + Naive UI + vue-i18n，Ionicons 5 图标
+- 文档：PDF.js；PPTX / DOCX 用 vue-office 渲染，页面截图用 modern-screenshot
+- Markdown：markdown-it + KaTeX + highlight.js，经 DOMPurify 净化
+- 测试：Vitest、@vue/test-utils、Playwright
+
+## 开发
+
+```bash
+npm ci
+npm run install:web   # 安装 frontend/ 的依赖（同时复制 PDF.js 资源）
+npm run dev           # 本地服务：http://127.0.0.1:3000，数据在 ./.data
+npm run dev:web       # 另开终端：界面开发服务器 http://127.0.0.1:5180（/api 代理到 3000）
+```
+
+```bash
+npm run build         # 构建界面（frontend/dist）与主进程（dist-electron/）
+npm start             # 用 Electron 打开
+npm run dist          # 生成当前系统的发行包到 release/
+```
+
+`frontend/` 是界面，`src/server/` 是本地服务，`src/main/` 是 Electron 主进程；主进程启动本地服务并在窗口中打开它，`npm run dev` 用的是同一个服务。`npm run dev` 还会读取 `DECKRUSH_PORT`、`DECKRUSH_STATIC_DIR` 与 `DECKRUSH_ALLOWED_ORIGINS`。
+
+```bash
+npm run typecheck
+npm run lint
+npm test                        # 服务端与主进程（Vitest）
+npm run test:web                # 界面组件与逻辑（Vitest）
+npx playwright install chromium
+npm run test:e2e                # 浏览器验收，使用确定性的模型替身，不需要真实密钥
+```
+
+真实模型验收覆盖讲解、带工具与不带工具的提问、思考过程、学习记忆、英文界面与关闭图片输入。密钥只通过环境变量传入：
+
+```bash
+E2E_REAL_MODEL=1 E2E_MODEL_BASE_URL=https://<接口>/v1 E2E_MODEL_ID=<模型> E2E_MODEL_API_KEY=<密钥> npm run test:e2e
+```
+
+模型的实际输出保存在 `test-results/browser/` 下；测试数据目录 `test-results/e2e-data/` 中的数据库会含有该密钥，用完请删除。
+
+## 许可证
+
+Copyright (C) 2026 白鞋油 (professor-lee)
+
+DeckRush 以 [AGPL-3.0-only](LICENSE) 发布。
+
+第三方组件及其许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+---
+## Star History
+
+[![Star History Chart](https://api.star-history.com/image?repos=professor-lee/DeckRush&type=date&legend=top-left)](https://www.star-history.com/?repos=professor-lee%2FDeckRush&type=date&legend=top-left)
