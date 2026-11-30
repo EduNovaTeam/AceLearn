@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_MODEL, type AppSettings, type ModelConfig } from '@/lib/settings';
+import { DEFAULT_MODEL, MODEL_FEATURES, type AppSettings, type ModelConfig } from '@/lib/settings';
 import { createTestServer, type TestServer } from './helpers';
 
 let server: TestServer;
@@ -107,6 +107,51 @@ describe('app settings v2', () => {
     }
     const current = await (await server.app.request('/api/settings')).json() as SettingsResponse;
     expect(current.settings.models).toEqual([row()]);
+  });
+
+  it('defaults every feature to the default model row', () => {
+    const settings = server.settings.get();
+    expect(Object.keys(settings.features).sort()).toEqual([...MODEL_FEATURES].sort());
+    expect(Object.values(settings.features)).toEqual(MODEL_FEATURES.map(() => 'default'));
+    for (const feature of MODEL_FEATURES) expect(server.settings.resolve(feature)).toBeNull();
+  });
+
+  it('falls back to the default row while the selected row is incomplete', () => {
+    server.settings.patch({
+      models: [
+        row({ baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'main-key', model: 'main-model' }),
+        row({ id: 'fast', name: '快速' }),
+      ],
+      features: { question: 'fast' },
+    });
+    expect(server.settings.resolve('question')).toMatchObject({ feature: 'question', configId: 'default', modelId: 'main-model' });
+    expect(server.settings.resolve('translate')).toMatchObject({ configId: 'default', modelId: 'main-model' });
+  });
+
+  it('uses the selected row when it is complete and the default row once it is removed', () => {
+    server.settings.patch({
+      models: [
+        row({ baseUrl: 'http://127.0.0.1:1/v1', model: 'main-model' }),
+        row({ id: 'fast', baseUrl: 'http://127.0.0.1:2/v1', model: 'fast-model' }),
+      ],
+      features: { question: 'fast' },
+    });
+    expect(server.settings.resolve('question')).toMatchObject({ configId: 'fast', modelId: 'fast-model' });
+
+    server.settings.patch({ models: [row({ baseUrl: 'http://127.0.0.1:1/v1', model: 'main-model' })] });
+    expect(server.settings.get().features.question).toBe('default');
+    expect(server.settings.resolve('question')).toMatchObject({ configId: 'default', modelId: 'main-model' });
+  });
+
+  it('returns null only while the default row itself has no endpoint', () => {
+    server.settings.patch({
+      models: [row(), row({ id: 'fast', name: '快速' })],
+      features: { translate: 'fast' },
+    });
+    expect(server.settings.resolve('translate')).toBeNull();
+
+    server.settings.patch({ models: [row({ baseUrl: 'http://127.0.0.1:1/v1', model: 'main-model' })] });
+    expect(server.settings.resolve('translate')).toMatchObject({ configId: 'default', modelId: 'main-model' });
   });
 
   it('seeds the default row from the environment only while its base URL is empty', () => {

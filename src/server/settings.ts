@@ -82,12 +82,17 @@ export class SettingsStore {
     this.save({ ...current, models });
   }
 
-  /** 功能引用的行；未知 id 回退默认行。该行缺少接口地址或模型 id 时返回 null（未配置）。 */
+  /**
+   * 某功能使用的模型行：选中的行可用（有接口地址与模型 id）时用它，否则回退默认行；
+   * 只有默认行也没有接口地址或模型 id 时才返回 null（尚未配置）。
+   */
   resolve(feature: ModelFeature): ResolvedModel | null {
     const settings = this.get();
-    const configId = settings.features[feature];
-    const row = settings.models.find(model => model.id === configId) ?? settings.models[0];
-    if (!row || !row.baseUrl.trim() || !row.model.trim()) return null;
+    const usable = (row: ModelConfig | undefined): row is ModelConfig => Boolean(row && row.baseUrl.trim() && row.model.trim());
+    const selected = settings.models.find(model => model.id === settings.features[feature]);
+    const fallback = settings.models.find(model => model.id === DEFAULT_MODEL_ID) ?? settings.models[0];
+    const row = usable(selected) ? selected : usable(fallback) ? fallback : null;
+    if (!row) return null;
     return {
       feature,
       configId: row.id || DEFAULT_MODEL_ID,

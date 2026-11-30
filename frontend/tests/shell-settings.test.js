@@ -80,7 +80,7 @@ function makeSettings(overrides = {}) {
     models: [JSON.parse(JSON.stringify(DEFAULT_ROW)), JSON.parse(JSON.stringify(FAST_ROW))],
     features: {
       explain: 'default', question: 'm2', compaction: 'default',
-      memoryExtract: 'default', memoryConsolidate: 'm2',
+      memoryExtract: 'default', memoryConsolidate: 'm2', translate: 'default',
     },
     capabilities: { contextCompaction: true, memory: true, personalization: true },
     ...overrides,
@@ -335,8 +335,14 @@ describe('UserSettingsModal', () => {
     expect(wrapper.text()).toContain('功能模型')
     expect(wrapper.text()).toContain('记忆提取')
     expect(wrapper.text()).toContain('记忆整理')
+    expect(wrapper.text()).toContain('翻译')
+    expect(wrapper.text()).toContain('每个功能默认使用默认模型')
     const selects = wrapper.findAllComponents(NSelect)
-    expect(selects).toHaveLength(7)
+    expect(selects).toHaveLength(8)
+    // Every select shows the saved row; features never picked show the default model.
+    expect(wrapper.find('[data-testid="settings-feature-translate"]').text()).toContain('默认模型')
+    expect(wrapper.find('[data-testid="settings-feature-memoryExtract"]').text()).toContain('默认模型')
+    expect(wrapper.find('[data-testid="settings-feature-memoryConsolidate"]').text()).toContain('快速模型')
     selects[2].vm.$emit('update:value', 'm2')
     await flushPromises()
     expect(mocks.save).toHaveBeenCalledWith({ features: { explain: 'm2' } })

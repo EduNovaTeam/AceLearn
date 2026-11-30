@@ -24,6 +24,7 @@ import { appendChatMessage, finishChatMessage, seedChatSessionFromClient, type C
 import { createReadPagesTool, type ReadPagesState } from './tools';
 
 const MODEL_FAILURE = '模型请求失败或超时，请检查模型配置和网络后再次提问。';
+const MODEL_NOT_CONFIGURED = '尚未配置模型，请在「设置 → 模型」中填写接口地址、API Key 和模型。';
 const SESSION_MISSING = '会话不存在或已被删除。';
 const STREAM_HEADERS = { 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' };
 
@@ -88,8 +89,9 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
 
     const settings = context.settings.get();
     const model = context.settings.resolve(payload.kind);
-    if (!model) return fail('尚未配置模型，请在「设置 → 模型」中填写接口地址、API Key 和模型。', 409);
-    const compactionModel = context.settings.resolve('compaction');
+    if (!model) return fail(MODEL_NOT_CONFIGURED, 409);
+    // resolve 已把未配置的功能模型回退到默认模型；默认模型也未填写时（提问另选了可用的模型），压缩沿用本轮模型。
+    const compactionModel = context.settings.resolve('compaction') ?? model;
     if (!db.get('SELECT 1 FROM sessions WHERE id = ?', [payload.sessionId])) return fail(SESSION_MISSING, 404);
 
     const outgoing = c.env?.outgoing;
@@ -154,9 +156,9 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
         },
         memorySection,
         compaction: {
-          modelName: compactionModel?.modelId ?? model.modelId,
-          contextWindowTokens: compactionModel?.contextWindowTokens ?? model.contextWindowTokens,
-          runner: createCompactionRunner(() => context.settings.resolve('compaction')),
+          modelName: compactionModel.modelId,
+          contextWindowTokens: compactionModel.contextWindowTokens,
+          runner: createCompactionRunner(() => context.settings.resolve('compaction') ?? model),
         },
       });
     } catch (cause) {

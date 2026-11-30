@@ -573,18 +573,22 @@ const reasoningOptions = computed(() => [
   { value: 'high', label: t('settings.model.reasoning.high') },
 ])
 
-const featureFields = computed(() => [
-  { key: 'explain', label: t('settings.model.featureExplain') },
-  { key: 'question', label: t('settings.model.featureQuestion') },
-  { key: 'compaction', label: t('settings.model.featureCompaction') },
-  { key: 'memoryExtract', label: t('settings.model.featureMemoryExtract') },
-  { key: 'memoryConsolidate', label: t('settings.model.featureMemoryConsolidate') },
-])
+/** Every model feature; each one uses the default model until another row is picked. */
+const FEATURE_KEYS = ['explain', 'question', 'compaction', 'memoryExtract', 'memoryConsolidate', 'translate']
+const FEATURE_LABEL_KEYS = {
+  explain: 'settings.model.featureExplain',
+  question: 'settings.model.featureQuestion',
+  compaction: 'settings.model.featureCompaction',
+  memoryExtract: 'settings.model.featureMemoryExtract',
+  memoryConsolidate: 'settings.model.featureMemoryConsolidate',
+  translate: 'settings.model.featureTranslate',
+}
+const featureFields = computed(() => FEATURE_KEYS.map(key => ({ key, label: t(FEATURE_LABEL_KEYS[key]) })))
 
 // ── Model rows (local drafts; the whole list is PUT on blur/change) ───────
 const DEFAULT_CONTEXT_WINDOW = 131072
 const rows = ref([])
-const features = reactive({ explain: 'default', question: 'default', compaction: 'default' })
+const features = reactive(Object.fromEntries(FEATURE_KEYS.map(key => [key, 'default'])))
 const revealedKeys = ref(new Set())
 const confirmDeleteId = ref('')
 let rowsSynced = false
@@ -622,7 +626,7 @@ function syncRows(value) {
   if (!value) return
   const models = Array.isArray(value.models) && value.models.length ? value.models : [newRow({ id: 'default' })]
   rows.value = models.map((row, index) => normalizeRow(row, index))
-  for (const key of ['explain', 'question', 'compaction']) {
+  for (const key of FEATURE_KEYS) {
     features[key] = value.features?.[key] || 'default'
   }
   rowsSynced = true
@@ -696,7 +700,7 @@ async function saveModels() {
   if (!result.ok) return
   // Removing a row makes the server fall back any feature that referenced it.
   const stored = result.settings?.features
-  for (const key of ['explain', 'question', 'compaction']) {
+  for (const key of FEATURE_KEYS) {
     if (!rows.value.some(row => row.id === features[key])) features[key] = stored?.[key] || 'default'
   }
 }
