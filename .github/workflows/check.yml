@@ -1,0 +1,71 @@
+name: Check
+
+# Static checks and build: type check, lint, the UI and main-process bundles, and an unpacked Linux package that
+# exercises the electron-builder configuration. Also called by release.yml before building the release packages.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Type check, lint and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm run install:web
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build UI and main process
+        run: npm run build
+
+      - name: Package (unpacked Linux app)
+        run: npx electron-builder --linux dir --publish never
+
+      - name: Check the package contents
+        run: |
+          asar=release/linux-unpacked/resources/app.asar
+          test -f "$asar"
+          listing=$(npx --no-install asar list "$asar")
+          for entry in /package.json /dist-electron/main.js /frontend/dist/index.html /LICENSE /THIRD_PARTY_NOTICES.md; do
+            grep -qxF "$entry" <<<"$listing" || { echo "::error::$entry is missing from app.asar"; exit 1; }
+          done
+
+      - name: Working tree stays clean
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            echo "::error::The build changed tracked files or left untracked files outside .gitignore"
+            exit 1
+          fi

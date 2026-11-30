@@ -11,6 +11,7 @@ components, theme tokens and API wrappers, and ask the maintainer instead of gue
 - `frontend/` — Vue 3 + Vite (JavaScript) + Naive UI app. Pages and components reach the server only through `frontend/src/api/`.
 - `tests/` — Vitest for server and main (`tests/server`, `tests/main`), Playwright browser acceptance (`tests/e2e`, model stand-in `tests/e2e/provider.mjs`). Frontend tests live in `frontend/tests`.
 - `scripts/build-main.mjs` bundles main + server into `dist-electron/main.js`; runtime libraries are therefore devDependencies.
+- `.github/workflows/` — `check.yml` (type check, lint, build, unpacked Linux package), `test.yml` (server tests on Linux/Windows/macOS, interface tests, browser acceptance), `release.yml` (tag `vX.Y.Z` → both gates → Windows/macOS/Linux packages → GitHub Release with `SHA256SUMS`; manual run = dry run).
 
 ## Hard rules
 
@@ -27,3 +28,4 @@ components, theme tokens and API wrappers, and ask the maintainer instead of gue
 - Every change comes with updated or new tests; do not weaken or skip existing ones to make a change pass.
 - Before handing over: `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:web`, and `npm run test:e2e` when UI behavior changed.
 - Do not commit build or test output (`dist-electron/`, `frontend/dist/`, `release/`, `test-results/`, `.data/`).
+- Releases: `npm version <x.y.z> --no-git-tag-version`, commit to `main`, push the tag `v<x.y.z>`. The release workflow refuses tags that differ from `package.json` or are not on `main`.

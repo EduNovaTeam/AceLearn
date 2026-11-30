@@ -104,6 +104,8 @@ DeckRush needs no installation. Packages are attached to [GitHub Releases](https
 | macOS (Apple silicon / Intel) | `DeckRush-<version>-mac-arm64.zip` / `-mac-x64.zip` | Unzip and open `DeckRush.app` |
 | Linux (x64) | `DeckRush-<version>-linux-x86_64.AppImage` | `chmod +x`, then run |
 
+Each release also carries `SHA256SUMS` for checking the downloads (for example `sha256sum --check --ignore-missing SHA256SUMS`).
+
 The packages are **not code-signed**, so the first launch is blocked:
 
 - **Windows**: on "Windows protected your PC", click "More info" → "Run anyway".
@@ -243,6 +245,10 @@ E2E_REAL_MODEL=1 E2E_MODEL_BASE_URL=https://<endpoint>/v1 E2E_MODEL_ID=<model> E
 ```
 
 The model's output is saved under `test-results/browser/`; the database in `test-results/e2e-data/` then contains the key, so delete it afterwards.
+
+CI runs on every push to `main` and every pull request: `check.yml` runs the type check, lint, build and an unpacked Linux package; `test.yml` runs the server tests on Linux, Windows and macOS, then the interface tests and the browser acceptance tests on Linux.
+
+To release, set the new version with `npm version <x.y.z> --no-git-tag-version`, commit it to `main` and push the tag `v<x.y.z>`. `release.yml` checks that the tag matches `package.json` and is on `main`, runs both gates, builds the Windows, macOS and Linux packages and publishes them with `SHA256SUMS` to GitHub Releases. Running `release.yml` manually is a dry run that keeps the packages as workflow artifacts.
 
 ## License
 

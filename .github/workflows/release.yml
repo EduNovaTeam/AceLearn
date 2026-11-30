@@ -1,0 +1,169 @@
+name: Release
+
+# Pushing a tag vX.Y.Z (equal to package.json "version", on a commit reachable from main) runs the Check and Test
+# gates, builds the Windows portable .exe, the macOS arm64/x64 zips and the Linux AppImage, and publishes them with
+# SHA256SUMS to GitHub Releases. Running it manually (workflow_dispatch) is a dry run: the same gates and builds,
+# packages kept as workflow artifacts, nothing published.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  guard:
+    name: Version guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Read package.json version
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          lock=$(node -p "require('./package-lock.json').version")
+          if [ "$version" != "$lock" ]; then
+            echo "::error::package.json version $version differs from package-lock.json version $lock"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "package.json version: $version"
+
+      - name: Tag matches the version and is on main
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::Tag $TAG does not match package.json version $VERSION (expected v$VERSION)"
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $TAG points at $GITHUB_SHA, which is not on main"
+            exit 1
+          fi
+
+  check:
+    needs: guard
+    uses: ./.github/workflows/check.yml
+
+  test:
+    needs: guard
+    uses: ./.github/workflows/test.yml
+
+  build:
+    name: Package (${{ matrix.platform }})
+    needs: [guard, check, test]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            os: windows-latest
+            builder: --win
+            files: release/*.exe
+          - platform: macos
+            os: macos-latest
+            builder: --mac
+            files: release/*.zip
+          - platform: linux
+            os: ubuntu-latest
+            builder: --linux
+            files: release/*.AppImage
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm run install:web
+
+      - name: Build UI and main process
+        run: npm run build
+
+      - name: Package
+        env:
+          PLATFORM_FLAG: ${{ matrix.builder }}
+        run: npx electron-builder "$PLATFORM_FLAG" --publish never
+
+      - name: List packages
+        env:
+          FILES: ${{ matrix.files }}
+        run: |
+          # FILES is a glob on purpose.
+          # shellcheck disable=SC2086
+          ls -l $FILES
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deckrush-${{ matrix.platform }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    name: GitHub Release
+    if: github.event_name == 'push'
+    needs: [guard, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: deckrush-*
+          merge-multiple: true
+          path: dist
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          notes=$(cat <<'EOF'
+          Packages are not code-signed. Windows: "More info" → "Run anyway"; macOS: System Settings → Privacy & Security → "Open Anyway". See the README for details.
+
+          发行包没有代码签名。Windows：「更多信息」→「仍要运行」；macOS：「系统设置 → 隐私与安全性」→「仍要打开」。详见 README。
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "DeckRush $TAG" --notes "$notes" --generate-notes
+          fi

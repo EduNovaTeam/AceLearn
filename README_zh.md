@@ -104,6 +104,8 @@ DeckRush 不需要安装。发行包附在 [GitHub Releases](https://github.com/
 | macOS（Apple 芯片 / Intel） | `DeckRush-<版本>-mac-arm64.zip` / `-mac-x64.zip` | 解压后打开 `DeckRush.app` |
 | Linux（x64） | `DeckRush-<版本>-linux-x86_64.AppImage` | `chmod +x` 后运行 |
 
+每个版本都附带 `SHA256SUMS`，可用来校验下载的文件（例如 `sha256sum --check --ignore-missing SHA256SUMS`）。
+
 发行包**没有代码签名**，第一次打开时系统会拦截：
 
 - **Windows**：出现「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。
@@ -243,6 +245,10 @@ E2E_REAL_MODEL=1 E2E_MODEL_BASE_URL=https://<接口>/v1 E2E_MODEL_ID=<模型> E2
 ```
 
 模型的实际输出保存在 `test-results/browser/` 下；测试数据目录 `test-results/e2e-data/` 中的数据库会含有该密钥，用完请删除。
+
+每次推送到 `main` 和每个 PR 都会运行 CI：`check.yml` 执行类型检查、lint、构建并打一个未封装的 Linux 包；`test.yml` 在 Linux、Windows、macOS 上运行服务端测试，再在 Linux 上运行界面测试与浏览器验收。
+
+发版时先用 `npm version <x.y.z> --no-git-tag-version` 设置新版本号，提交到 `main`，再推送标签 `v<x.y.z>`。`release.yml` 会核对标签与 `package.json` 一致且位于 `main` 上，运行上面两套检查，构建 Windows、macOS、Linux 发行包，连同 `SHA256SUMS` 发布到 GitHub Releases。手动运行 `release.yml` 是演练：只构建，发行包保留为工作流产物，不发布。
 
 ## 许可证
 
