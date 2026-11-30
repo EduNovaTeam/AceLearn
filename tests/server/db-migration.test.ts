@@ -6,13 +6,44 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '@/server/db';
 
-/** 旧 v1 库（messages 没有 reasoning 列）升级到 v2：加列且保留已有数据。 */
+const SESSIONS_TABLE = `
+  CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    custom_title INTEGER NOT NULL DEFAULT 0,
+    document_id TEXT NOT NULL UNIQUE,
+    file_name TEXT NOT NULL,
+    file_type TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    total_pages INTEGER NOT NULL,
+    current_page INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL
+  );
+  INSERT INTO sessions (id, title, document_id, file_name, file_type, file_size, total_pages, created_at, updated_at, last_used_at)
+  VALUES ('session-1', '旧会话', 'document-1', '旧课件.pdf', 'pdf', 12, 3, 1, 2, 2);
+`;
+
+/** 旧结构（v4 之前）的学习设置：还没有 translation_json 列。 */
+const LEGACY_SETTINGS_TABLE = `
+  CREATE TABLE learning_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    sidebar_pinned INTEGER NOT NULL DEFAULT 1,
+    explanation_panel_json TEXT,
+    chat_panel_json TEXT,
+    updated_at INTEGER NOT NULL
+  );
+  INSERT INTO learning_settings (id, sidebar_pinned, chat_panel_json, updated_at)
+  VALUES (1, 0, '{"collapsed":true,"width":512}', 3);
+`;
+
+/** 旧 v1 库（messages 没有 reasoning 列）一路升级到 v4：补列、补表且保留已有数据。 */
 describe('database migration', () => {
-  it('adds reasoning to v1 databases without touching existing rows', () => {
+  it('upgrades a v1 database to the translation schema without touching existing rows', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'deckrush-migration-'));
-    const file = join(dataDir, 'deckrush.db');
     try {
-      const legacy = new DatabaseSync(file);
+      const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
       legacy.exec(`
         CREATE TABLE messages (
           id TEXT PRIMARY KEY,
@@ -28,6 +59,7 @@ describe('database migration', () => {
           request_id TEXT NOT NULL,
           updated_at INTEGER NOT NULL
         );
+        ${LEGACY_SETTINGS_TABLE}
         PRAGMA user_version = 1;
         INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, status, request_id, updated_at)
         VALUES ('old-message', 'old-session', 0, 'user', 1, 'question', '旧消息', 'completed', 'old-request', 1);
@@ -36,14 +68,53 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(3);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(4);
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'profile_facts'")?.name)
           .toBe('profile_facts');
+        expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'translations'")?.name)
+          .toBe('translations');
         expect(db.get<{ id: string; reasoning: string | null }>('SELECT id, reasoning FROM messages')).toEqual({
           id: 'old-message', reasoning: null,
         });
         db.run("UPDATE messages SET reasoning = '旧思考' WHERE id = 'old-message'");
         expect(db.get<{ reasoning: string }>("SELECT reasoning FROM messages WHERE id = 'old-message'")?.reasoning).toBe('旧思考');
+        expect(db.get<{ sidebar_pinned: number; translation_json: string | null }>(
+          'SELECT sidebar_pinned, translation_json FROM learning_settings WHERE id = 1',
+        )).toEqual({ sidebar_pinned: 0, translation_json: null });
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('adds the translation cache to a v3 database and deletes it with its session', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'deckrush-migration-'));
+    try {
+      const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
+      legacy.exec(`
+        ${SESSIONS_TABLE}
+        ${LEGACY_SETTINGS_TABLE}
+        PRAGMA user_version = 3;
+      `);
+      legacy.close();
+
+      const db = openDatabase(dataDir);
+      try {
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(4);
+        expect(db.get<{ title: string }>("SELECT title FROM sessions WHERE id = 'session-1'")?.title).toBe('旧会话');
+        expect(db.get<{ sidebar_pinned: number; chat_panel_json: string; translation_json: string | null }>(
+          'SELECT sidebar_pinned, chat_panel_json, translation_json FROM learning_settings WHERE id = 1',
+        )).toEqual({ sidebar_pinned: 0, chat_panel_json: '{"collapsed":true,"width":512}', translation_json: null });
+
+        db.run(
+          `INSERT INTO translations (session_id, page_number, target_language, source_hash, content, updated_at)
+           VALUES ('session-1', 1, 'en', 'hash', '["Page"]', 4)`,
+        );
+        expect(db.get<{ count: number }>('SELECT COUNT(*) AS count FROM translations')?.count).toBe(1);
+        db.run("DELETE FROM sessions WHERE id = 'session-1'");
+        expect(db.get<{ count: number }>('SELECT COUNT(*) AS count FROM translations')?.count).toBe(0);
       } finally {
         db.close();
       }

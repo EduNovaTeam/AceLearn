@@ -82,7 +82,9 @@ export class OfficeDocument {
     return document_
   }
 
-  get pages() { return [...this.container.querySelectorAll(PAGE_SELECTORS[this.kind])] }
+  get pages() { return this.pagesOf(this.container) }
+  /** 渲染结果（或它的副本，如译文视图）里的页面元素。 */
+  pagesOf(root) { return [...root.querySelectorAll(PAGE_SELECTORS[this.kind])] }
   get pageCount() { return this.pages.length }
   page(pageNumber) { return this.pages[pageNumber - 1] ?? null }
 

@@ -3,6 +3,7 @@ import { LearningController } from './controller.js'
 import { newSession } from '../storage/learning-store.js'
 import { CHAT_PANEL, EXPLANATION_PANEL, panelPreferences } from '../layout/panels.js'
 import { documentKind, isLegacyOffice, DOCUMENT_MIME } from '../documents/kinds.js'
+import { translationSettings } from '../translation/languages.js'
 
 /**
  * @typedef {{ prepare: Function, destroy(): Promise<void>|void, view: { kind: 'pdf'|'pptx'|'docx' } & Record<string, unknown> }} MaterialHandle
@@ -23,6 +24,7 @@ export class SessionCoordinator {
       sidebarPinned: true,
       explanationPanel: panelPreferences(null, EXPLANATION_PANEL),
       chatPanel: panelPreferences(null, CHAT_PANEL),
+      translation: translationSettings(null),
       busy: false,
       ready: false,
       error: '',
@@ -43,14 +45,19 @@ export class SessionCoordinator {
     }
     this.setExplanationPanel = (patch) => this.setPanel('explanationPanel', EXPLANATION_PANEL, patch)
     this.setChatPanel = (patch) => this.setPanel('chatPanel', CHAT_PANEL, patch)
+    this.setTranslation = (patch) => this.saveLayout('translation', translationSettings({ ...this.snapshot.translation, ...patch }))
   }
 
-  /** Both side panels share one write queue; a failed write keeps what is on screen. */
+  /** One side panel's preferences, clamped to its width range. */
   setPanel(key, spec, patch) {
+    return this.saveLayout(key, panelPreferences({ ...this.snapshot[key], ...patch }, spec))
+  }
+
+  /** Layout preferences (side panels, translation settings) share one write queue; a failed write keeps what is on screen. */
+  saveLayout(key, value) {
     if (this.closed || !this.snapshot.ready) return Promise.resolve()
-    const value = panelPreferences({ ...this.snapshot[key], ...patch }, spec)
     this.publish({ [key]: value })
-    const writing = this.layoutWrites.then(() => this.database.panel(key, value))
+    const writing = this.layoutWrites.then(() => (key === 'translation' ? this.database.translation(value) : this.database.panel(key, value)))
     this.layoutWrites = writing.catch(() => this.publish({ error: t('workbench.layoutSaveFailed') }))
     return this.layoutWrites
   }
@@ -154,6 +161,7 @@ export class SessionCoordinator {
         sidebarPinned: settings.sidebarPinned,
         explanationPanel: panelPreferences(settings.explanationPanel, EXPLANATION_PANEL),
         chatPanel: panelPreferences(settings.chatPanel, CHAT_PANEL),
+        translation: translationSettings(settings.translation),
       })
     })
     this.publish({ ready: true })

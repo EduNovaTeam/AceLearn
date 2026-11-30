@@ -1,0 +1,214 @@
+// 课件速读「一键翻译」的状态与调度（一个会话一份，随学习区卸载销毁）。
+// - 可用性：抽查页面的文字量，扫描件等提取不到足够文字的课件不能翻译。
+// - 只翻预览区附近的页：DocumentPreview 每次给出「当前需要」的页（按优先顺序），排队中但已不需要的页撤掉，
+//   最多 2 页同时进行；结果按页保存，关闭翻译再打开时已译的页直接显示，换源语言或目标语言作废全部译文。
+// - 引擎：设置里为「翻译」选的模型（经服务端按页缓存）；失败时改用浏览器内置翻译，仍失败才报错。
+// PDF 的译文按文本块覆盖在页面位图上（pages 里带 blocks）；PPT / Word 的译文排进课件 DOM 的副本（view）。
+import { apiTranslatePage } from '@/api/Index.js'
+import { builtinTranslate } from './builtin.js'
+import { enoughText, letterCount, needsTranslation } from './languages.js'
+import { OfficeTranslation } from './office.js'
+import { pdfBlocks } from './pdf-blocks.js'
+
+const CONCURRENCY = 2
+/** 判断可用性时最多抽查的页数（均匀分布在整份课件里）。 */
+const SAMPLE_PAGES = 12
+
+/**
+ * @typedef {{ status: 'loading'|'done'|'error', blocks?: import('./pdf-blocks.js').PdfBlock[],
+ *   texts?: Array<string|null>, engine?: 'gateway'|'browser', error?: string }} PageTranslation
+ *   texts[i] 为第 i 个文本块（PDF）/ 段落（Office）的译文，null 表示不需要翻译（保持原文）
+ * @typedef {{ available: boolean|null, enabled: boolean, busy: boolean, pages: Map<number, PageTranslation>,
+ *   view: OfficeTranslation|null }} TranslatorSnapshot
+ */
+export class PreviewTranslator {
+  /**
+   * @param {{ sessionId: string, document: { kind: 'pdf'|'pptx'|'docx', pdf?: object, office?: object },
+   *   translate?: typeof apiTranslatePage, fallback?: typeof builtinTranslate }} options
+   */
+  constructor({ sessionId, document, translate = apiTranslatePage, fallback = builtinTranslate }) {
+    this.sessionId = sessionId
+    this.document = document
+    this.translate = translate
+    this.fallback = fallback
+    /** @type {TranslatorSnapshot} */
+    this.snapshot = { available: null, enabled: false, busy: false, pages: new Map(), view: null }
+    this.config = null
+    this.version = 0
+    /** 排队（尚未开始）的页，按优先顺序。 */
+    this.queue = []
+    this.running = 0
+    this.controllers = new Set()
+    this.listeners = new Set()
+    this.closed = false
+    this.getSnapshot = () => this.snapshot
+    this.subscribe = (listener) => {
+      this.listeners.add(listener)
+      return () => { this.listeners.delete(listener) }
+    }
+  }
+
+  publish(update) {
+    if (this.closed) return
+    this.snapshot = { ...this.snapshot, ...update }
+    for (const listener of this.listeners) listener()
+  }
+
+  publishPages(pages) {
+    this.publish({ pages, busy: [...pages.values()].some(page => page.status === 'loading') })
+  }
+
+  /** 抽查文字量，决定能否翻译（available）。 */
+  async check() {
+    let available = false
+    try {
+      available = enoughText(await this.sampleLetters())
+    } catch {
+      available = false
+    }
+    this.publish({ available })
+  }
+
+  async sampleLetters() {
+    if (this.document.kind !== 'pdf') {
+      const { office } = this.document
+      return Array.from({ length: office.pageCount }, (_, index) => letterCount(office.pageText(index + 1)))
+    }
+    const { pdf } = this.document
+    const count = Math.min(SAMPLE_PAGES, pdf.numPages)
+    const pages = [...new Set(Array.from({ length: count }, (_, index) => 1 + Math.floor((index * pdf.numPages) / count)))]
+    const letters = []
+    for (const pageNumber of pages) {
+      const content = await (await pdf.getPage(pageNumber)).getTextContent()
+      letters.push(content.items.reduce((sum, item) => sum + letterCount(item.str), 0))
+    }
+    return letters
+  }
+
+  /** 源语言（'auto' 或语言代码）与目标语言；变化时作废已有译文，进行中的请求一并取消。 */
+  configure({ source, target }) {
+    if (this.config?.source === source && this.config?.target === target) return
+    this.config = { source, target }
+    this.cancel()
+    this.snapshot.view?.destroy()
+    this.publish({ pages: new Map(), view: this.snapshot.enabled ? this.officeView() : null, busy: false })
+  }
+
+  officeView() {
+    return this.document.kind === 'pdf' ? null : new OfficeTranslation(this.document.office)
+  }
+
+  /** 打开 / 关闭翻译。关闭时取消进行中与排队的页，已译的页保留，再打开直接显示。 */
+  setEnabled(enabled) {
+    if (enabled === this.snapshot.enabled || (enabled && !this.snapshot.available)) return
+    if (!enabled) {
+      this.cancel()
+      this.publish({ enabled: false, busy: false, pages: new Map([...this.snapshot.pages].filter(([, page]) => page.status === 'done')) })
+      return
+    }
+    this.publish({ enabled: true, view: this.snapshot.view ?? this.officeView() })
+  }
+
+  /**
+   * 当前需要翻译的页（按优先顺序）。还没开始的页排进队列；排队中但不在其中的页撤掉（滚动经过的页不再花费）；
+   * 已译、进行中或失败的页不重复请求（失败的页由 retry 重试）。
+   */
+  request(pageNumbers) {
+    if (!this.snapshot.enabled || !this.config) return
+    const wanted = new Set(pageNumbers)
+    const pages = new Map(this.snapshot.pages)
+    for (const pageNumber of this.queue) if (!wanted.has(pageNumber)) pages.delete(pageNumber)
+    const queued = new Set(this.queue)
+    this.queue = pageNumbers.filter(pageNumber => queued.has(pageNumber) || !pages.has(pageNumber))
+    for (const pageNumber of this.queue) pages.set(pageNumber, { status: 'loading' })
+    this.publishPages(pages)
+    this.pump()
+  }
+
+  retry(pageNumber) {
+    if (!this.snapshot.enabled || this.snapshot.pages.get(pageNumber)?.status !== 'error') return
+    const pages = new Map(this.snapshot.pages)
+    pages.set(pageNumber, { status: 'loading' })
+    this.queue.unshift(pageNumber)
+    this.publishPages(pages)
+    this.pump()
+  }
+
+  pump() {
+    while (this.running < CONCURRENCY && this.queue.length) {
+      const pageNumber = this.queue.shift()
+      const version = this.version
+      this.running++
+      void this.run(pageNumber, version).finally(() => {
+        this.running--
+        this.pump()
+      })
+    }
+  }
+
+  setPage(pageNumber, state) {
+    const pages = new Map(this.snapshot.pages)
+    pages.set(pageNumber, state)
+    this.publishPages(pages)
+  }
+
+  /** PDF：文本块（含位置）；Office：译文副本里各段的原文。 */
+  async blocks(pageNumber) {
+    if (this.document.kind !== 'pdf') return this.snapshot.view?.texts(pageNumber) ?? []
+    const page = await this.document.pdf.getPage(pageNumber)
+    return pdfBlocks((await page.getTextContent()).items, page.getViewport({ scale: 1 }))
+  }
+
+  async run(pageNumber, version) {
+    const controller = new AbortController()
+    this.controllers.add(controller)
+    const { source, target } = this.config
+    const pdf = this.document.kind === 'pdf'
+    try {
+      const blocks = await this.blocks(pageNumber)
+      if (version !== this.version) return
+      const sources = pdf ? blocks.map(block => block.text) : blocks
+      const wanted = sources.flatMap((text, index) => (needsTranslation(text, target) ? [index] : []))
+      const payload = wanted.map(index => sources[index])
+      let translated = [], engine = 'gateway'
+      if (payload.length) {
+        try {
+          translated = await this.translate(this.sessionId, { page: pageNumber, source, target, blocks: payload }, controller.signal)
+        } catch (error) {
+          if (version !== this.version) return
+          try {
+            translated = await this.fallback(payload, { source, target, signal: controller.signal })
+            engine = 'browser'
+          } catch {
+            throw error
+          }
+        }
+      }
+      if (version !== this.version) return
+      const texts = sources.map(() => null)
+      wanted.forEach((index, order) => { texts[index] = typeof translated[order] === 'string' ? translated[order] : null })
+      if (!pdf) this.snapshot.view?.apply(pageNumber, texts)
+      this.setPage(pageNumber, { status: 'done', texts, engine, ...(pdf ? { blocks } : {}) })
+    } catch (error) {
+      if (version !== this.version || controller.signal.aborted) return
+      this.setPage(pageNumber, { status: 'error', error: error instanceof Error ? error.message : '' })
+    } finally {
+      this.controllers.delete(controller)
+    }
+  }
+
+  /** 作废进行中与排队的页（它们的结果不再写回）。 */
+  cancel() {
+    this.version++
+    this.queue = []
+    for (const controller of this.controllers) controller.abort()
+    this.controllers.clear()
+  }
+
+  destroy() {
+    this.cancel()
+    this.snapshot.view?.destroy()
+    this.closed = true
+    this.listeners.clear()
+  }
+}

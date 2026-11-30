@@ -115,7 +115,9 @@ describe('learning storage routes', () => {
     expect((await settings({ chatPanel: { width: 'wide' } })).status).toBe(400);
     expect((await settings({})).status).toBe(400);
     const state = await (await server.app.request('/api/learning/state')).json() as { settings: unknown };
-    expect(state.settings).toEqual({ sidebarPinned: false, explanationPanel: null, chatPanel: { collapsed: true, width: 512 } });
+    expect(state.settings).toEqual({
+      sidebarPinned: false, explanationPanel: null, chatPanel: { collapsed: true, width: 512 }, translation: null,
+    });
   });
 
   it('searches session names, courseware names and message text literally', async () => {

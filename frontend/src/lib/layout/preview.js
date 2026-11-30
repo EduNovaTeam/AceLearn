@@ -6,6 +6,8 @@
 export const MIN_ZOOM = 0.2
 export const MAX_ZOOM = 4
 export const PAGE_GAP = 16
+/** 「一键翻译」展示原文时，原件列与译文列之间的间距。 */
+export const COLUMN_GAP = 16
 export const SIDE_PADDING = 24
 /** Clears the floating zoom bubble (top 12px + 34px) so it never covers the first page at rest. */
 export const TOP_PADDING = 60
@@ -26,9 +28,15 @@ export function pageWidthAt(base, zoom) {
   return Math.max(MIN_PAGE_WIDTH, Math.round(base * clampZoom(zoom)))
 }
 
+/** 两列对照（原件 | 译文）时每列的 100% 页宽：两列加间距铺满单列的 100% 宽度。 */
+export function pairedBase(base) {
+  return Math.max(MIN_PAGE_WIDTH, (base - COLUMN_GAP) / 2)
+}
+
 /**
  * @typedef {{ left: number, top: number, width: number, height: number }} Box
- * @typedef {{ pages: Box[], width: number, height: number }} Column page boxes relative to the column
+ * @typedef {{ pages: Box[], width: number, height: number, twins?: Box[] }} Column page boxes relative to the column;
+ *   `twins`：两列对照时右侧译文列中与 pages 一一对应的页
  */
 
 /** PDF pages from their aspect ratios (height / width), one below the other. @returns {Column} */
@@ -55,6 +63,17 @@ export function scaleColumn(natural, pageWidth) {
   }
 }
 
+/** 两列对照：原件列不变，右边隔 COLUMN_GAP 放一列同样大小的译文页。 @returns {Column} */
+export function pairColumn(column) {
+  const shift = column.width + COLUMN_GAP
+  return {
+    pages: column.pages,
+    twins: column.pages.map(page => ({ ...page, left: page.left + shift })),
+    width: column.width * 2 + COLUMN_GAP,
+    height: column.height,
+  }
+}
+
 /**
  * Places the column in the scroll content of a `view` ({ width, height }): centred horizontally
  * (SIDE_PADDING from the left once it is wider than the view). Above the first page and below the
@@ -67,13 +86,21 @@ export function placeColumn(column, view) {
   const first = column.pages[0], last = column.pages.at(-1)
   const top = Math.max(TOP_PADDING, first ? (view.height - first.height) / 2 - first.top : 0)
   const bottom = Math.max(BOTTOM_PADDING, last ? (view.height - last.height) / 2 - (column.height - last.top - last.height) : 0)
+  const place = page => ({ ...page, left: page.left + left, top: page.top + top })
   return {
     left,
     top,
     width,
     height: top + column.height + bottom,
-    pages: column.pages.map(page => ({ ...page, left: page.left + left, top: page.top + top })),
+    pages: column.pages.map(place),
+    ...(column.twins ? { twins: column.twins.map(place) } : {}),
   }
+}
+
+/** 两列对照时一页所在的整行（原件页到译文页），用于聚焦框与悬停 / 点击判断；单列时就是页本身。 */
+export function pageRows(pages, twins) {
+  if (!twins) return pages
+  return pages.map((page, index) => ({ ...page, width: twins[index].left + twins[index].width - page.left }))
 }
 
 /** The page whose centre is nearest the vertical centre of the view (1 without pages or a measured view). */

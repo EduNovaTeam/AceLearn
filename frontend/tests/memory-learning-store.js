@@ -10,7 +10,7 @@ export class MemoryLearningStore {
     this.workspaces = new Map()
     this.files = new Map()
     this.records = new Map()
-    this.settings = { sidebarPinned: true, explanationPanel: null, chatPanel: null }
+    this.settings = { sidebarPinned: true, explanationPanel: null, chatPanel: null, translation: null }
   }
 
   async initialize() {
@@ -65,6 +65,10 @@ export class MemoryLearningStore {
 
   async panel(key, value) {
     this.settings = { ...this.settings, [key]: clone(value) }
+  }
+
+  async translation(value) {
+    this.settings = { ...this.settings, translation: clone(value) }
   }
 
   async remove(sessionId) {

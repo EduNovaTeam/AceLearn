@@ -77,6 +77,11 @@ export class LearningStore {
     await call('put', '/api/learning/settings', { data: { [key]: panelPreferences(value, spec) } })
   }
 
+  /** Saves the 「一键翻译」 settings (show original, source and target language). */
+  async translation(value) {
+    await call('put', '/api/learning/settings', { data: { translation: value } })
+  }
+
   async remove(sessionId) {
     await call('delete', sessionPath(sessionId))
   }

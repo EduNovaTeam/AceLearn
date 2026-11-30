@@ -33,7 +33,7 @@ vi.mock('@/composables/useAppSettings.js', async () => {
     }],
     features: {
       explain: 'default', question: 'default', compaction: 'default',
-      memoryExtract: 'default', memoryConsolidate: 'default',
+      memoryExtract: 'default', memoryConsolidate: 'default', translate: 'default',
     },
     capabilities: { contextCompaction: true, memory: true, personalization: true },
   })

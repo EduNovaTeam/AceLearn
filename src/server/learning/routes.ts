@@ -11,11 +11,14 @@ import {
   createSession, deleteSession, listSessions, newSessionInput, openSession, readDocument, readSettings, renameSession,
   saveMessages, savePosition, saveSettings, searchSessions, sessionTitle, stopUnfinishedMessages,
 } from './store';
+import { TRANSLATION_FAILURE, cachedTranslation, saveTranslation, translateBlocks, translationInput } from './translation';
 
 /** 消息批量写入的请求体上限（一轮问答或一条长讲解远小于它）。 */
 const MESSAGES_BODY_BYTES = 4 * 1024 * 1024;
 /** multipart 除课件外的开销（会话 JSON、分隔行）。 */
 const UPLOAD_OVERHEAD_BYTES = 64 * 1024;
+/** 一页文本块（最多 3 万字）的请求体上限。 */
+const TRANSLATION_BODY_BYTES = 256 * 1024;
 
 /** 存储层的业务错误映射为状态码；其它异常交给 app.onError（500）。 */
 export async function guarded(work: () => Response | Promise<Response>): Promise<Response> {
@@ -106,6 +109,33 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
     if (!data) return fail('请求格式错误', 400);
     const sessionId = c.req.param('sessionId');
     return guarded(() => ok({ saved: saveMessages(db, sessionId, data['messages']) }));
+  });
+
+  /**
+   * POST /api/learning/sessions/:sessionId/translations {page, source, target, blocks}：
+   * 「一键翻译」一页文本块的译文。与本次原文一致的缓存直接返回（cached: true，不调用模型）；
+   * 否则用设置里的「翻译」模型翻译并写入缓存。
+   */
+  app.post('/api/learning/sessions/:sessionId/translations', async (c) => {
+    const data = await readJsonObject(c.req.raw, TRANSLATION_BODY_BYTES);
+    if (!data) return fail('请求格式错误', 400);
+    const sessionId = c.req.param('sessionId');
+    return guarded(async () => {
+      const input = translationInput(data);
+      const cached = cachedTranslation(db, sessionId, input);
+      if (cached) return ok({ translations: cached, cached: true });
+      const model = context.settings.resolve('translate');
+      if (!model) return fail('尚未配置模型，请在「设置 → 模型」中填写接口地址、API Key 和模型。', 503);
+      let translations: string[];
+      try {
+        translations = await translateBlocks(model, input, c.req.raw.signal);
+      } catch (cause) {
+        if (!c.req.raw.signal.aborted) console.warn('[translation] model request failed:', cause);
+        return fail(TRANSLATION_FAILURE, 503);
+      }
+      saveTranslation(db, sessionId, input, translations);
+      return ok({ translations, cached: false });
+    });
   });
 
   app.put('/api/learning/settings', async (c) => {

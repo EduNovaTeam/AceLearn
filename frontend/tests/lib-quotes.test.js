@@ -54,6 +54,11 @@ describe('composeInput', () => {
       '【引用 1 · 第 2 页讲义原文】\n原文一\n\n【引用 2 · 第 3 页讲解】\n讲解二\n\n【问题】\n问题',
     )
   })
+
+  it('names a quote of the translated page as the translation', () => {
+    expect(composeInput('问题', [{ id: 'q3', text: '译文', kind: 'page', page: 2, start: 0, length: 2, layer: 'translation' }]))
+      .toBe('【引用 1 · 第 2 页讲义译文】\n译文\n\n【问题】\n问题')
+  })
 })
 
 describe('sameQuote', () => {
@@ -65,6 +70,7 @@ describe('sameQuote', () => {
     expect(sameQuote(quote, { ...quote, page: 3 })).toBe(false)
     expect(sameQuote(quote, { ...quote, length: 5 })).toBe(false)
     expect(sameQuote(quote, { ...quote, kind: 'explanation', messageId: 'm' })).toBe(false)
+    expect(sameQuote(quote, { ...quote, layer: 'translation' })).toBe(false)
   })
 
   it('distinguishes explanation records by their message id', () => {
@@ -184,5 +190,18 @@ describe('resolveQuote', () => {
 
     expect(resolveQuote(boundary, { kind: 'explanation', page: 2, messageId: 'm1', start: 1, length: 2 }).toString()).toBe('解正')
     expect(resolveQuote(boundary, { kind: 'page', page: 2, start: 0, length: 2 }).toString()).toBe('讲义')
+  })
+
+  it('keeps the original page and its translation apart', () => {
+    const boundary = document.createElement('main')
+    const translation = quoteRoot('信号与系统', { page: '2' })
+    translation.dataset.quoteLayer = 'translation'
+    boundary.append(translation, quoteRoot('Signals and systems', { page: '2' }))
+    document.body.append(boundary)
+
+    expect(resolveQuote(boundary, { kind: 'page', page: 2, start: 0, length: 7 }).toString()).toBe('Signals')
+    expect(resolveQuote(boundary, { kind: 'page', page: 2, start: 0, length: 2, layer: 'translation' }).toString()).toBe('信号')
+    const text = translation.firstChild
+    expect(quoteFromSelection(select(text, 3, text, 5), boundary)).toMatchObject({ text: '系统', page: 2, start: 3, length: 2, layer: 'translation' })
   })
 })

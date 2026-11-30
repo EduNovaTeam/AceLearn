@@ -78,11 +78,12 @@ const label = computed(() => quoteLabel(props.quote.text))
 }
 .quote-chip.removable { padding-right: 6px; }
 .quote-chip:hover { background: var(--nw-hover-surface, #f6f7f9); }
-.quote-chip-open { min-width: 0; max-width: 100%; color: inherit; font-size: inherit; }
+/* Naive UI buttons do not shrink (flex-shrink: 0): the label must give way so the × stays inside the chip. */
+.quote-chip-open { flex: 0 1 auto; min-width: 0; max-width: 100%; color: inherit; font-size: inherit; }
 .quote-chip-open :deep(.n-button__icon) { color: var(--nw-primary); }
 .quote-chip-open :deep(.n-button__content) { min-width: 0; }
 .quote-chip-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.quote-chip-remove { color: var(--nw-text-tertiary); }
+.quote-chip-remove { flex: 0 0 auto; color: var(--nw-text-tertiary); }
 .quote-chip-remove:hover { color: var(--nw-danger); }
 .quote-chip.pinned {
   border-color: color-mix(in srgb, var(--nw-primary) 35%, var(--nw-border));

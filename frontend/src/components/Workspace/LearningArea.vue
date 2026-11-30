@@ -35,9 +35,12 @@
       :explained="explainedPages"
       :generating="explaining"
       :disabled="disabled"
+      :translator="translator"
+      :translation="app.translation"
       @explain="onExplain"
       @focus="controller.focusPage"
       @rendered="renderTick++"
+      @translation-settings="coordinator.setTranslation"
     />
     <SidePanel
       name="chat"
@@ -93,6 +96,8 @@ import {
   FLASH_HIGHLIGHT, MAX_QUOTES, paintHighlight, QUOTE_HIGHLIGHT, resolveQuote, sameQuote,
 } from '@/lib/learning/quotes.js'
 import { CHAT_PANEL, EXPLANATION_PANEL, panelLayout } from '@/lib/layout/panels.js'
+import { targetLanguage } from '@/lib/translation/languages.js'
+import { PreviewTranslator } from '@/lib/translation/translator.js'
 import DocumentPreview from './DocumentPreview.vue'
 import PageExplanation from './PageExplanation.vue'
 import SidePanel from './SidePanel.vue'
@@ -123,6 +128,12 @@ const quotes = ref([])
 const draftQuote = ref(null)
 let observer = null
 let flashTimer = null
+
+// ── 「一键翻译」: one translator per session (this component is remounted per session) ──
+const translator = new PreviewTranslator({ sessionId: props.app.activeSessionId, document: props.app.document })
+watch(() => [props.app.translation.sourceLanguage, targetLanguage(props.app.translation)], ([source, target]) => {
+  translator.configure({ source, target })
+}, { immediate: true })
 
 const layout = computed(() => panelLayout(areaWidth.value, props.app.explanationPanel, props.app.chatPanel))
 
@@ -227,10 +238,12 @@ onMounted(() => {
   measure()
   observer = new ResizeObserver(measure)
   observer.observe(root.value)
+  void translator.check()
 })
 onBeforeUnmount(() => {
   observer?.disconnect()
   clearTimeout(flashTimer)
+  translator.destroy()
   paintHighlight(QUOTE_HIGHLIGHT, [])
   paintHighlight(FLASH_HIGHLIGHT, [])
 })

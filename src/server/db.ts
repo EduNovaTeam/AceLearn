@@ -1,7 +1,7 @@
 /**
  * 本地存储：node:sqlite 的单文件数据库。所有表以学习会话 id 为业务主键，没有用户概念；
- * 课件原件放在 <dataDir>/documents/，模型上下文（chat_messages / context_checkpoints）
- * 通过外键随会话级联删除。
+ * 课件原件放在 <dataDir>/documents/，模型上下文（chat_messages / context_checkpoints）与译文缓存
+ * （translations）通过外键随会话级联删除。
  */
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 export type DbValue = string | number | bigint | null | Uint8Array;
 export type DbRow = Record<string, unknown>;
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS learning_settings (
   sidebar_pinned INTEGER NOT NULL DEFAULT 1,
   explanation_panel_json TEXT,
   chat_panel_json TEXT,
+  translation_json TEXT,
   updated_at INTEGER NOT NULL
 );
 
@@ -261,10 +262,24 @@ CREATE TABLE IF NOT EXISTS selection_snapshots (
 );
 `;
 
-/** 逐版本迁移：从 v1 起补 reasoning 列，从 v2 起补学习记忆/画像表。 */
+/** 课件「一键翻译」的译文缓存（v4）：按（会话、页、目标语言）存一页译文，随会话级联删除。 */
+const TRANSLATIONS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS translations (
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  page_number INTEGER NOT NULL,
+  target_language TEXT NOT NULL,
+  source_hash TEXT NOT NULL,
+  content TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, page_number, target_language)
+);
+`;
+
+/** 逐版本迁移：从 v1 起补 reasoning 列，从 v2 起补学习记忆/画像表，从 v3 起补翻译设置与译文缓存。 */
 const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   2: ['ALTER TABLE messages ADD COLUMN reasoning TEXT'],
   3: [MEMORY_SCHEMA],
+  4: ['ALTER TABLE learning_settings ADD COLUMN translation_json TEXT', TRANSLATIONS_SCHEMA],
 };
 
 export interface RunResult { changes: number; lastInsertRowid: number }
@@ -353,6 +368,7 @@ export function openDatabase(dataDir: string): Db {
         if (version === 0) {
           db.exec(SCHEMA);
           db.exec(MEMORY_SCHEMA);
+          db.exec(TRANSLATIONS_SCHEMA);
         } else {
           for (let next = version + 1; next <= SCHEMA_VERSION; next += 1) {
             for (const statement of MIGRATIONS[next] ?? []) db.exec(statement);

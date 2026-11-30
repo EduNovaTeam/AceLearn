@@ -9,7 +9,8 @@ export const FLASH_HIGHLIGHT = 'deckrush-flash'
 
 /**
  * @typedef {{ id: string, text: string, kind: 'page'|'explanation', page: number,
- *   messageId?: string, start: number, length: number }} Quote
+ *   messageId?: string, start: number, length: number, layer?: 'translation' }} Quote
+ *   `layer: 'translation'`：选自预览里的译文（「一键翻译」），不是课件原文。
  */
 
 const collapse = (text) => String(text || '').replace(/\s+/g, ' ').trim()
@@ -23,19 +24,20 @@ export function quoteLabel(text) {
 /** Model input for a question with quotes; the quotes precede the question. */
 export function composeInput(text, quotes) {
   if (!quotes?.length) return text
-  const parts = quotes.map((quote, index) => `【引用 ${index + 1} · 第 ${quote.page} 页${quote.kind === 'explanation' ? '讲解' : '讲义原文'}】\n${quote.text}`)
+  const source = quote => (quote.kind === 'explanation' ? '讲解' : quote.layer === 'translation' ? '讲义译文' : '讲义原文')
+  const parts = quotes.map((quote, index) => `【引用 ${index + 1} · 第 ${quote.page} 页${source(quote)}】\n${quote.text}`)
   return `${parts.join('\n\n')}\n\n【问题】\n${text}`
 }
 
 /** Plain, storable copy of a quote list (drops anything that is not part of the record). */
 export function storedQuotes(quotes) {
-  return (quotes ?? []).map(({ id, text, kind, page, messageId, start, length }) => ({
-    id, text, kind, page, start, length, ...(messageId ? { messageId } : {}),
+  return (quotes ?? []).map(({ id, text, kind, page, messageId, start, length, layer }) => ({
+    id, text, kind, page, start, length, ...(messageId ? { messageId } : {}), ...(layer === 'translation' ? { layer } : {}),
   }))
 }
 
 export const sameQuote = (a, b) => a.kind === b.kind && a.page === b.page && a.messageId === b.messageId
-  && a.start === b.start && a.length === b.length
+  && a.start === b.start && a.length === b.length && (a.layer ?? null) === (b.layer ?? null)
 
 function elementOf(node) {
   return node?.nodeType === 1 ? node : node?.parentElement ?? null
@@ -114,13 +116,15 @@ export function quoteFromSelection(selection, boundary) {
     kind: root.dataset.quoteKind === 'explanation' ? 'explanation' : 'page',
     page: Number(root.dataset.quotePage),
     ...(root.dataset.quoteMessage ? { messageId: root.dataset.quoteMessage } : {}),
+    ...(root.dataset.quoteLayer === 'translation' ? { layer: 'translation' } : {}),
     start: offsetWithin(root, range.startContainer, range.startOffset),
     length: raw.length,
   }
 }
 
 export function quoteRootSelector(quote) {
-  const base = `[data-quote-root][data-quote-kind="${quote.kind}"][data-quote-page="${quote.page}"]`
+  const layer = quote.layer === 'translation' ? '[data-quote-layer="translation"]' : ':not([data-quote-layer])'
+  const base = `[data-quote-root][data-quote-kind="${quote.kind}"][data-quote-page="${quote.page}"]${layer}`
   return quote.kind === 'explanation' && quote.messageId ? `${base}[data-quote-message="${quote.messageId}"]` : base
 }
 

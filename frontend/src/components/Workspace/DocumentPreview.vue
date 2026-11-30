@@ -15,6 +15,13 @@
   an explanation offers 「讲解本页」 at its top-right corner. The preview opens on
   the page the session was left on and keeps the spot in view while its width
   changes (window resize, side columns, zoom).
+
+  「一键翻译」 (only with a `translator`): the floating button at the bottom-right
+  shows / hides the translation. With 「展示原文」 the pages are laid out in two
+  columns — the original on the left, the translation on the right, each half the
+  100% width — otherwise the translation takes the original's place. Only pages
+  near the view are translated; a page being translated or whose translation
+  failed shows its state at its top-left corner.
 -->
 <template>
   <section class="doc-preview-pane" :aria-label="t('preview.areaLabel')">
@@ -40,18 +47,64 @@
             :box="box"
             :density="density"
             :scroll-root="host"
+            :translation="translating && !paired ? pageTranslation(index + 1) : null"
             @rendered="emit('rendered')"
           />
+          <template v-if="paired">
+            <PdfPage
+              v-for="(box, index) in twins"
+              :key="`translation-${index}`"
+              class="is-translation"
+              :pdf="document.pdf"
+              :page-number="index + 1"
+              :box="box"
+              :density="density"
+              :scroll-root="host"
+              :text-layer="false"
+              :translation="pageTranslation(index + 1)"
+            />
+          </template>
         </template>
-        <OfficeFrame
-          v-else
-          :office="document.office"
-          :page-width="pageWidth"
-          :left="placed?.left ?? Math.max(SIDE_PADDING, (size.width - pageWidth) / 2)"
-          :top="placed?.top ?? TOP_PADDING"
-          @layout="(next) => { natural = next }"
-          @rendered="emit('rendered')"
-        />
+        <template v-else>
+          <OfficeFrame
+            :office="document.office"
+            :page-width="pageWidth"
+            :left="columnLeft"
+            :top="columnTop"
+            :hidden="translating && !paired && !!translationState?.view"
+            @layout="(next) => { natural = next }"
+            @rendered="emit('rendered')"
+          />
+          <OfficeTranslationFrame
+            v-if="translating && translationState?.view && natural?.width"
+            :view="translationState.view"
+            :scale="pageWidth / natural.width"
+            :left="paired ? columnLeft + pageWidth + COLUMN_GAP : columnLeft"
+            :top="columnTop"
+          />
+        </template>
+        <div
+          v-for="item in translationMarks"
+          :key="item.page"
+          class="doc-translation-state"
+          :class="`is-${item.status}`"
+          data-preview-control
+          data-testid="translation-state"
+          :data-page="item.page"
+          :style="item.style"
+        >
+          <template v-if="item.status === 'loading'">
+            <n-spin :size="12" />
+            <span>{{ t('translation.pageLoading') }}</span>
+          </template>
+          <template v-else>
+            <n-icon :component="AlertCircleOutline" />
+            <span class="doc-translation-error">{{ item.error || t('translation.failed') }}</span>
+            <n-button text size="tiny" type="primary" data-testid="translation-retry" @click="translator.retry(item.page)">
+              {{ t('translation.retry') }}
+            </n-button>
+          </template>
+        </div>
         <div
           v-if="focusBox"
           class="doc-focus-ring"
@@ -123,22 +176,34 @@
       >{{ focusedPage || 1 }}</n-button>
       <span class="doc-page-total" data-testid="page-indicator-total">/ {{ pages.length }}</span>
     </div>
+    <TranslationControl
+      v-if="translator && translationState && translation"
+      :available="translationState.available"
+      :enabled="translationState.enabled"
+      :busy="translationState.busy"
+      :settings="translation"
+      @toggle="translator.setEnabled(!translationState.enabled)"
+      @change="(patch) => emit('translation-settings', patch)"
+    />
   </section>
 </template>
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NSpin } from 'naive-ui'
-import { SparklesOutline } from '@vicons/ionicons5'
+import { AlertCircleOutline, SparklesOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
+import { useExternalStore } from '@/composables/useExternalStore.js'
 import {
-  anchorAt, anchorPoint, centerPage, clamp, clampZoom, fitWidth, pageAt, pageBandAt, pageWidthAt, placeColumn, revealTop,
-  scaleColumn, SIDE_PADDING, stackPages, TOP_PADDING,
+  anchorAt, anchorPoint, centerPage, clamp, clampZoom, COLUMN_GAP, fitWidth, pageAt, pageBandAt, pageRows, pageWidthAt,
+  pairColumn, pairedBase, placeColumn, revealTop, scaleColumn, SIDE_PADDING, stackPages, TOP_PADDING,
 } from '@/lib/layout/preview.js'
 import { pdfPageRatios } from '@/lib/pdf/layout.js'
 import { resolveQuote } from '@/lib/learning/quotes.js'
 import PdfPage from './PdfPage.vue'
 import OfficeFrame from './OfficeFrame.vue'
+import OfficeTranslationFrame from './OfficeTranslationFrame.vue'
+import TranslationControl from './TranslationControl.vue'
 
 const props = defineProps({
   workspace: { type: Object, required: true },
@@ -148,8 +213,12 @@ const props = defineProps({
   /** An explanation is being generated (the explain lane is busy). */
   generating: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
+  /** 「一键翻译」（lib/translation/translator.js 的 PreviewTranslator）；没有时不提供翻译。 */
+  translator: { type: Object, default: null },
+  /** 翻译设置 { showOriginal, sourceLanguage, targetLanguage }。 */
+  translation: { type: Object, default: null },
 })
-const emit = defineEmits(['explain', 'focus', 'rendered'])
+const emit = defineEmits(['explain', 'focus', 'rendered', 'translation-settings'])
 
 const host = ref(null)
 const size = ref({ width: 0, height: 0 })
@@ -178,16 +247,30 @@ let click = null
 let resizeObserver = null
 let ringTimer = null
 
+// ── 「一键翻译」 state ───────────────────────────────────────────────────
+const translationState = useExternalStore(() => props.translator)
+const translating = computed(() => !!translationState.value?.enabled)
+/** 「展示原文」: the original and the translation side by side. */
+const paired = computed(() => translating.value && !!props.translation?.showOriginal)
+
 // ── Layout ───────────────────────────────────────────────────────────────
 /** Before opening, 100% follows the preview width; from then on the page size ignores the preview width. */
 const base = computed(() => fixedBase.value || (size.value.width ? fitWidth(size.value.width) : 0))
-const pageWidth = computed(() => (base.value ? pageWidthAt(base.value, zoom.value) : 0))
+/** Two columns share the 100% width; switching between one and two columns rescales the pages. */
+const pageWidth = computed(() => (base.value ? pageWidthAt(paired.value ? pairedBase(base.value) : base.value, zoom.value) : 0))
 const column = computed(() => {
   if (!pageWidth.value || !natural.value) return null
-  return props.document.kind === 'pdf' ? stackPages(natural.value.ratios, pageWidth.value) : scaleColumn(natural.value, pageWidth.value)
+  const single = props.document.kind === 'pdf' ? stackPages(natural.value.ratios, pageWidth.value) : scaleColumn(natural.value, pageWidth.value)
+  return paired.value ? pairColumn(single) : single
 })
 const placed = computed(() => (column.value ? placeColumn(column.value, size.value) : null))
 const pages = computed(() => placed.value?.pages ?? [])
+/** The translation column's pages (two columns only). */
+const twins = computed(() => placed.value?.twins ?? null)
+/** Hover, click and the focus ring cover the whole row (original and translation). */
+const rows = computed(() => pageRows(pages.value, twins.value))
+const columnLeft = computed(() => placed.value?.left ?? Math.max(SIDE_PADDING, (size.value.width - pageWidth.value) / 2))
+const columnTop = computed(() => placed.value?.top ?? TOP_PADDING)
 const ready = computed(() => !!placed.value && restored.value)
 const contentStyle = computed(() => (placed.value
   ? { width: `${placed.value.width}px`, height: `${placed.value.height}px` }
@@ -202,7 +285,7 @@ const focusedPage = computed(() => {
   return focus.value.mode === 'manual' ? focus.value.page : autoPage.value
 })
 const focusBox = computed(() => {
-  const box = pages.value[focusedPage.value - 1]
+  const box = rows.value[focusedPage.value - 1]
   return box ? { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` } : null
 })
 /** The ring glides to a newly focused page but follows its page exactly while the layout changes. */
@@ -238,10 +321,50 @@ function commitPageJump() {
 // It slides down with the view while the top of a tall page is scrolled away, so it stays visible.
 const explainSlot = computed(() => {
   const page = hoverPage.value
-  const box = pages.value[page - 1]
+  const box = rows.value[page - 1]
   if (!box || props.explained.has(page)) return null
   const top = clamp(scroll.value.top + 12, box.top + 12, box.top + box.height - 44)
   return { page, style: { left: `${box.left + box.width - 12}px`, top: `${top}px` } }
+})
+
+// ── 「一键翻译」: pages near the view, page states ──────────────────────────
+/** A finished page translation for PdfPage ({ blocks, texts }), or null. */
+function pageTranslation(page) {
+  const state = translationState.value?.pages.get(page)
+  return state?.status === 'done' ? state : null
+}
+
+/** Pages to translate: the visible ones and two more on each side, nearest the focused page first. */
+const nearbyPages = computed(() => {
+  if (!translating.value || !ready.value) return ''
+  const top = scroll.value.top, bottom = top + size.value.height
+  const visible = pages.value.flatMap((box, index) => (box.top < bottom && box.top + box.height > top ? [index + 1] : []))
+  if (!visible.length) return ''
+  const first = Math.max(1, visible[0] - 2), last = Math.min(pages.value.length, visible.at(-1) + 2)
+  const centre = focusedPage.value || visible[0]
+  return Array.from({ length: last - first + 1 }, (_, index) => first + index)
+    .sort((a, b) => Math.abs(a - centre) - Math.abs(b - centre) || a - b).join(',')
+})
+// Pages only passed by while scrolling are not translated: wait until the view rests for a moment.
+let translateTimer = null
+watch(() => [nearbyPages.value, translationState.value?.pages.size === 0], ([list]) => {
+  clearTimeout(translateTimer)
+  if (!list) return
+  translateTimer = setTimeout(() => props.translator?.request(list.split(',').map(Number)), 250)
+})
+
+/** 「翻译中…」 / failure marks at the top-left of the translated page (sliding down with the view like 「讲解本页」). */
+const translationMarks = computed(() => {
+  if (!translating.value) return []
+  const boxes = twins.value ?? pages.value
+  const marks = []
+  for (const [page, state] of translationState.value.pages) {
+    const box = boxes[page - 1]
+    if (!box || state.status === 'done') continue
+    const top = clamp(scroll.value.top + 12, box.top + 12, box.top + box.height - 40)
+    marks.push({ page, status: state.status, error: state.error, style: { left: `${box.left + 12}px`, top: `${top}px`, maxWidth: `${Math.max(120, box.width - 24)}px` } })
+  }
+  return marks
 })
 
 function explain(page) {
@@ -403,7 +526,7 @@ function updateHover(client) {
   }
   const point = contentPoint(client)
   const page = pageBandAt(pages.value, point.y)
-  const box = pages.value[page - 1]
+  const box = rows.value[page - 1]
   hoverPage.value = box && point.x >= box.left && point.x <= box.left + box.width ? page : 0
 }
 
@@ -430,7 +553,7 @@ function onWindowPointerUp(event) {
   if (!active || active.id !== event.pointerId) return
   click = null
   if (active.moved || !window.getSelection()?.isCollapsed || !ready.value) return
-  const page = pageAt(pages.value, contentPoint(event))
+  const page = pageAt(rows.value, contentPoint(event))
   focus.value = !page || page === autoPage.value ? { mode: 'auto', page: 0 } : { mode: 'manual', page }
 }
 
@@ -499,5 +622,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', onWindowPointerUp)
   window.removeEventListener('pointercancel', onWindowPointerUp)
   clearTimeout(ringTimer)
+  clearTimeout(translateTimer)
 })
 </script>

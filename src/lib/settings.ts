@@ -14,7 +14,7 @@ export const DEFAULT_THEME = 'rose-pine-dawn';
 export const DEFAULT_MODEL_ID = 'default';
 export const MAX_MODELS = 20;
 
-export const MODEL_FEATURES = ['explain', 'question', 'compaction', 'memoryExtract', 'memoryConsolidate'] as const;
+export const MODEL_FEATURES = ['explain', 'question', 'compaction', 'memoryExtract', 'memoryConsolidate', 'translate'] as const;
 export type ModelFeature = (typeof MODEL_FEATURES)[number];
 
 export interface ModelFeatureSettings {
@@ -23,6 +23,7 @@ export interface ModelFeatureSettings {
   compaction: string;
   memoryExtract: string;
   memoryConsolidate: string;
+  translate: string;
 }
 
 export interface ModelConfig {
@@ -73,7 +74,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   models: [{ ...DEFAULT_MODEL }],
   features: {
     explain: DEFAULT_MODEL_ID, question: DEFAULT_MODEL_ID, compaction: DEFAULT_MODEL_ID,
-    memoryExtract: DEFAULT_MODEL_ID, memoryConsolidate: DEFAULT_MODEL_ID,
+    memoryExtract: DEFAULT_MODEL_ID, memoryConsolidate: DEFAULT_MODEL_ID, translate: DEFAULT_MODEL_ID,
   },
   capabilities: { contextCompaction: true, memory: true, personalization: true },
 };
@@ -109,6 +110,7 @@ const patchSchema = z.object({
     compaction: z.string().trim().min(1, '上下文压缩模型不能为空。'),
     memoryExtract: z.string().trim().min(1, '记忆提取模型不能为空。'),
     memoryConsolidate: z.string().trim().min(1, '记忆整理模型不能为空。'),
+    translate: z.string().trim().min(1, '翻译模型不能为空。'),
   }).partial().strict().optional(),
   capabilities: z.object({
     contextCompaction: z.boolean('上下文压缩必须是布尔值。'),
@@ -201,7 +203,7 @@ export function normalizeSettings(value: unknown): AppSettings {
     models,
     features: {
       explain: pick('explain'), question: pick('question'), compaction: pick('compaction'),
-      memoryExtract: pick('memoryExtract'), memoryConsolidate: pick('memoryConsolidate'),
+      memoryExtract: pick('memoryExtract'), memoryConsolidate: pick('memoryConsolidate'), translate: pick('translate'),
     },
     capabilities: {
       contextCompaction: capabilityValue['contextCompaction'] !== false,

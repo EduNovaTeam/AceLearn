@@ -3,6 +3,10 @@
   stays selectable (and quotable). Lazy strategy:
   pages render only when an IntersectionObserver sees them near
   the preview's scroll view; pages that leave the margin release their bitmap.
+  With a `translation` (「一键翻译」) each translated text block is covered by its
+  translation: the block's surroundings give the backdrop and text colours, and
+  the text shrinks until it fits the original's height. The overlay is laid out
+  in a fixed 1000px-wide space scaled to the page, so zooming never refits it.
 -->
 <template>
   <div
@@ -13,21 +17,44 @@
   >
     <canvas ref="canvas" class="pdf-page-canvas" data-testid="pdf-page-canvas" />
     <div
-      ref="textLayer"
+      v-if="textLayer"
+      ref="textLayerElement"
       class="pdf-text-layer"
       data-testid="pdf-text-layer"
       data-quote-root
       data-quote-kind="page"
       :data-quote-page="pageNumber"
     />
+    <div
+      v-if="overlay.length"
+      ref="overlayElement"
+      class="pdf-translation-layer"
+      data-testid="pdf-translation-layer"
+      data-quote-root
+      data-quote-kind="page"
+      :data-quote-page="pageNumber"
+      data-quote-layer="translation"
+      :style="overlayStyle"
+    >
+      <div
+        v-for="item in overlay"
+        :key="item.index"
+        class="pdf-translation-block"
+        :class="{ 'is-busy': item.busy }"
+        :data-limit="item.limit"
+        :style="item.style"
+      ><div class="pdf-translation-text">{{ item.text }}</div></div>
+    </div>
     <p v-if="error" class="doc-page-state" role="alert">{{ error }}</p>
   </div>
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import * as pdfjs from 'pdfjs-dist'
 import { t } from '@/i18n/Index.js'
+import { shrinkToFit } from '@/lib/translation/fit.js'
+import { blockPaint } from '@/lib/translation/paint.js'
 
 const props = defineProps({
   pdf: { type: Object, required: true },
@@ -36,12 +63,17 @@ const props = defineProps({
   density: { type: Number, required: true },
   /** The preview's scroll container: pages within 1200px of its view render ahead of time. */
   scrollRoot: { type: Object, default: null },
+  /** 「一键翻译」本页的译文 { blocks, texts }（lib/translation/translator.js），没有时只显示原文。 */
+  translation: { type: Object, default: null },
+  /** false：不生成可选中的文字层（两列对照时右侧译文列的页面）。 */
+  textLayer: { type: Boolean, default: true },
 })
 const emit = defineEmits(['rendered'])
 
 const root = ref(null)
 const canvas = ref(null)
-const textLayer = ref(null)
+const textLayerElement = ref(null)
+const overlayElement = ref(null)
 const error = ref('')
 let visible = false
 let renderedKey = ''
@@ -68,7 +100,7 @@ function release() {
     canvas.value.width = 0
     canvas.value.height = 0
   }
-  textLayer.value?.replaceChildren()
+  textLayerElement.value?.replaceChildren()
 }
 
 async function render() {
@@ -104,19 +136,103 @@ async function render() {
   if (current !== token) return
   error.value = ''
   renderedKey = key
-  const layer = textLayer.value
-  layer.replaceChildren()
-  layer.style.setProperty('--total-scale-factor', String(fit))
-  try {
-    textLayerTask = new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: layer, viewport: display })
-    await textLayerTask.render()
-  } catch {
-    // A missing text layer must not hide the page bitmap.
-  } finally {
-    textLayerTask = null
+  samplePaints()
+  const layer = textLayerElement.value
+  if (layer) {
+    layer.replaceChildren()
+    layer.style.setProperty('--total-scale-factor', String(fit))
+    try {
+      textLayerTask = new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: layer, viewport: display })
+      await textLayerTask.render()
+    } catch {
+      // A missing text layer must not hide the page bitmap.
+    } finally {
+      textLayerTask = null
+    }
   }
   if (current === token) emit('rendered', props.pageNumber)
 }
+
+// ── 「一键翻译」 overlay ─────────────────────────────────────────────────
+/** Width of the overlay's layout space; its height follows the page's aspect ratio. */
+const OVERLAY_WIDTH = 1000
+/** Backdrop and text colours of each block, sampled from the rendered bitmap. */
+const paints = shallowRef(null)
+
+function samplePaints() {
+  const blocks = props.translation?.blocks
+  const element = canvas.value
+  if (!blocks || !renderedKey || !element?.width) return
+  const { width, height } = element
+  try {
+    const context = element.getContext('2d')
+    paints.value = blocks.map((block) => {
+      const margin = Math.max(2, block.size * width * 0.3)
+      const left = Math.max(0, Math.floor(block.x * width - margin)), top = Math.max(0, Math.floor(block.y * height - margin))
+      const right = Math.min(width, Math.ceil((block.x + block.width) * width + margin))
+      const bottom = Math.min(height, Math.ceil((block.y + block.height) * height + margin))
+      return blockPaint(context.getImageData(left, top, Math.max(1, right - left), Math.max(1, bottom - top)))
+    })
+  } catch {
+    paints.value = null
+  }
+}
+
+// Rounded: zooming keeps the aspect ratio, so the overlay (and its fitted text) stays as it is.
+const overlayHeight = computed(() => Math.round((OVERLAY_WIDTH * props.box.height * 100) / Math.max(1, props.box.width)) / 100)
+const overlayStyle = computed(() => ({
+  width: `${OVERLAY_WIDTH}px`,
+  height: `${overlayHeight.value}px`,
+  transform: `scale(${props.box.width / OVERLAY_WIDTH})`,
+}))
+const overlay = computed(() => {
+  const blocks = props.translation?.blocks, texts = props.translation?.texts, colours = paints.value
+  if (!blocks || !colours || colours.length !== blocks.length) return []
+  return blocks.flatMap((block, index) => {
+    const text = texts?.[index]
+    if (typeof text !== 'string') return []
+    const font = block.size * OVERLAY_WIDTH, pad = font * 0.15
+    const height = block.height * overlayHeight.value
+    const { background, color, busy } = colours[index]
+    return [{
+      index,
+      text,
+      busy,
+      // Into half the padding: one line of text (line height 1.18) is a little taller than the glyph box.
+      limit: height + pad,
+      style: {
+        left: `${block.x * OVERLAY_WIDTH - pad}px`,
+        top: `${block.y * overlayHeight.value - pad}px`,
+        width: `${block.width * OVERLAY_WIDTH + pad * 2}px`,
+        minHeight: `${height + pad * 2}px`,
+        padding: `${pad}px`,
+        '--font': `${font}px`,
+        '--backdrop': background,
+        color,
+        textAlign: block.align,
+      },
+    }]
+  })
+})
+
+// A new translation needs fresh colours; the bitmap may already be there.
+watch(() => props.translation, () => {
+  paints.value = null
+  samplePaints()
+})
+
+// Translations are longer than their originals: shrink each block until it fits the original's height.
+watch(overlay, async () => {
+  await nextTick()
+  for (const element of overlayElement.value?.children ?? []) {
+    const text = element.firstElementChild
+    shrinkToFit({
+      measure: () => text.offsetHeight,
+      limit: Number(element.dataset.limit),
+      apply: scale => element.style.setProperty('--fit', String(scale)),
+    })
+  }
+}, { flush: 'post' })
 
 onMounted(() => {
   observer = new IntersectionObserver((entries) => {
@@ -132,7 +248,7 @@ onMounted(() => {
 // layer follows at once; the bitmap re-renders once the width settles.
 let resizeTimer = null
 watch(() => [props.density, props.box.width], () => {
-  if (baseWidth) textLayer.value?.style.setProperty('--total-scale-factor', String(props.box.width / baseWidth))
+  if (baseWidth) textLayerElement.value?.style.setProperty('--total-scale-factor', String(props.box.width / baseWidth))
   clearTimeout(resizeTimer)
   resizeTimer = setTimeout(() => { void render() }, 150)
 })

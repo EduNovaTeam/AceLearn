@@ -2,12 +2,15 @@
   PPT / Word pages rendered by @vue-office. The rendered container (owned by
   the session's OfficeDocument) is moved into this frame and scaled so its
   natural width fills the preview's page width; each page element becomes a
-  quote root so selected text can be quoted into the chat.
+  quote root so selected text can be quoted into the chat. `hidden` keeps the
+  pages laid out (page text, screenshots and measurements still work) but
+  invisible, while the translation (「一键翻译」) is shown in their place.
 -->
 <template>
   <div
     ref="frame"
     class="office-frame"
+    :class="{ 'is-hidden': hidden }"
     :style="{ left: `${left}px`, top: `${top}px`, '--office-scale': scale }"
   />
 </template>
@@ -21,6 +24,7 @@ const props = defineProps({
   /** Position of the page column in the preview's scroll content. */
   left: { type: Number, default: 0 },
   top: { type: Number, default: 0 },
+  hidden: { type: Boolean, default: false },
 })
 const emit = defineEmits(['layout', 'rendered'])
 

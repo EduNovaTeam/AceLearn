@@ -11,6 +11,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { z } from 'zod';
 import { documentsDir, type Db } from '@/server/db';
+import { isTranslationLanguage } from './languages';
 
 export const DOCUMENT_MIME = {
   pdf: 'application/pdf',
@@ -43,11 +44,19 @@ const NewSession = z.object({
   fileType: z.enum(['pdf', 'pptx', 'docx']), totalPages: Page,
 });
 const Panel = z.object({ collapsed: z.boolean(), width: z.number().min(0).max(10_000).transform(Math.round) });
-const SettingsPatch = z.object({ sidebarPinned: z.boolean().optional(), explanationPanel: Panel.optional(), chatPanel: Panel.optional() })
-  .refine(patch => Object.values(patch).some(value => value !== undefined));
+/** 「一键翻译」设置：展示原文（原件与译文两列对照）、源语言（auto = 自动识别）、目标语言（browser = 浏览器语言）。 */
+const Translation = z.object({
+  showOriginal: z.boolean(),
+  sourceLanguage: z.union([z.literal('auto'), z.string().refine(isTranslationLanguage)]),
+  targetLanguage: z.union([z.literal('browser'), z.string().refine(isTranslationLanguage)]),
+});
+const SettingsPatch = z.object({
+  sidebarPinned: z.boolean().optional(), explanationPanel: Panel.optional(), chatPanel: Panel.optional(), translation: Translation.optional(),
+}).refine(patch => Object.values(patch).some(value => value !== undefined));
+/** `layer: 'translation'`：引用的是预览里的译文（开启「一键翻译」时选中的文字），不是课件原文。 */
 const Quote = z.object({
   id: z.string().max(64), text: z.string().max(600), kind: z.enum(['page', 'explanation']), page: Page, start: Offset,
-  length: Offset, messageId: Uuid.optional(),
+  length: Offset, messageId: Uuid.optional(), layer: z.literal('translation').optional(),
 });
 /** 浏览器提交的一条界面消息（形状同前端 LearningMessage）。 */
 const Message = z.object({
@@ -59,6 +68,7 @@ const Message = z.object({
 });
 
 export type PanelPreferences = z.output<typeof Panel>;
+export type TranslationSettings = z.output<typeof Translation>;
 export type QuoteView = z.output<typeof Quote>;
 export type MessageView = z.output<typeof Message>;
 export type NewSessionInput = z.output<typeof NewSession>;
@@ -67,7 +77,10 @@ export interface WorkspaceView {
   sessionId: string; documentId: string; fileName: string; fileType: DocumentType; fileSize: number;
   totalPages: number; currentPage: number;
 }
-export interface LearningSettings { sidebarPinned: boolean; explanationPanel: PanelPreferences | null; chatPanel: PanelPreferences | null }
+export interface LearningSettings {
+  sidebarPinned: boolean; explanationPanel: PanelPreferences | null; chatPanel: PanelPreferences | null;
+  translation: TranslationSettings | null;
+}
 export interface SessionSearchRow {
   id: string; title: string; fileName: string; fileType: DocumentType; updatedAt: number; messageCount: number;
   matchKind: 'title' | 'file' | 'message'; snippet: string;
@@ -118,10 +131,10 @@ function removeDocument(dataDir: string, sessionId: string, fileType: DocumentTy
   rmSync(documentPath(dataDir, sessionId, fileType), { force: true });
 }
 
-function storedPanel(raw: unknown): PanelPreferences | null {
+function storedJson<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> | null {
   if (typeof raw !== 'string' || !raw) return null;
   try {
-    const parsed = Panel.safeParse(JSON.parse(raw));
+    const parsed = schema.safeParse(JSON.parse(raw));
     return parsed.success ? parsed.data : null;
   } catch { return null; }
 }
@@ -171,13 +184,16 @@ export function stopUnfinishedMessages(db: Db, now = Date.now()): number {
 }
 
 export function readSettings(db: Db): LearningSettings {
-  const row = db.get<{ sidebar_pinned: number; explanation_panel_json: string | null; chat_panel_json: string | null }>(
-    'SELECT sidebar_pinned, explanation_panel_json, chat_panel_json FROM learning_settings WHERE id = 1',
+  const row = db.get<{
+    sidebar_pinned: number; explanation_panel_json: string | null; chat_panel_json: string | null; translation_json: string | null;
+  }>(
+    'SELECT sidebar_pinned, explanation_panel_json, chat_panel_json, translation_json FROM learning_settings WHERE id = 1',
   );
   return {
     sidebarPinned: row ? Number(row.sidebar_pinned) !== 0 : true,
-    explanationPanel: storedPanel(row?.explanation_panel_json),
-    chatPanel: storedPanel(row?.chat_panel_json),
+    explanationPanel: storedJson(Panel, row?.explanation_panel_json),
+    chatPanel: storedJson(Panel, row?.chat_panel_json),
+    translation: storedJson(Translation, row?.translation_json),
   };
 }
 
@@ -188,9 +204,10 @@ export function saveSettings(db: Db, patch: unknown, now = Date.now()): Learning
     db.run('INSERT INTO learning_settings (id, sidebar_pinned, updated_at) VALUES (1, 1, ?) ON CONFLICT (id) DO NOTHING', [now]);
     const next = { ...readSettings(db), ...updates };
     db.run(
-      'UPDATE learning_settings SET sidebar_pinned = ?, explanation_panel_json = ?, chat_panel_json = ?, updated_at = ? WHERE id = 1',
+      `UPDATE learning_settings SET sidebar_pinned = ?, explanation_panel_json = ?, chat_panel_json = ?, translation_json = ?,
+         updated_at = ? WHERE id = 1`,
       [next.sidebarPinned, next.explanationPanel ? JSON.stringify(next.explanationPanel) : null,
-        next.chatPanel ? JSON.stringify(next.chatPanel) : null, now],
+        next.chatPanel ? JSON.stringify(next.chatPanel) : null, next.translation ? JSON.stringify(next.translation) : null, now],
     );
     return next;
   });

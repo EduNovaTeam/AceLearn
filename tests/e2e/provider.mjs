@@ -17,6 +17,19 @@ createServer(async (req, res) => {
   const last = lastUser?.content ?? '';
   const userTurn = typeof last === 'string' ? last : last.filter(part => part.type === 'text').map(part => part.text).join('\n');
   const input = userTurn.trimEnd().endsWith('讲解本页') && state.explanationMode ? state.explanationMode : userTurn;
+  // 「一键翻译」: the system prompt names the engine; each block becomes 「【译】原文」.
+  const system = payload.messages.find(message => message.role === 'system')?.content ?? '';
+  if (typeof system === 'string' && system.includes('课件翻译引擎')) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+    const { blocks } = JSON.parse(userTurn);
+    const reply = JSON.stringify({ translations: blocks.map(block => `【译】${block}`) });
+    res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: { content: reply }, finish_reason: null }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    state.completed++;
+    res.end();
+    return;
+  }
   const offered = new Set((payload.tools ?? []).map(tool => tool.function?.name));
   const toolStep = payload.messages.at(-1)?.role !== 'tool';
   // 「记住偏好」/「记住进度」: on the first step, call profile_remember / memory_save when that tool is offered.

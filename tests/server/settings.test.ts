@@ -31,7 +31,7 @@ describe('app settings v2', () => {
       models: [row()],
       features: {
         explain: 'default', question: 'default', compaction: 'default',
-        memoryExtract: 'default', memoryConsolidate: 'default',
+        memoryExtract: 'default', memoryConsolidate: 'default', translate: 'default',
       },
       capabilities: { contextCompaction: true, memory: true, personalization: true },
     });
@@ -53,7 +53,7 @@ describe('app settings v2', () => {
     expect(body.settings.models[1]).toMatchObject({ id: 'fast', toolCalls: false, imageInput: true });
     expect(body.settings.features).toEqual({
       explain: 'default', question: 'fast', compaction: 'default',
-      memoryExtract: 'fast', memoryConsolidate: 'fast',
+      memoryExtract: 'fast', memoryConsolidate: 'fast', translate: 'default',
     });
     expect(body.settings.capabilities).toEqual({ contextCompaction: false, memory: false, personalization: false });
 
@@ -69,7 +69,7 @@ describe('app settings v2', () => {
     expect((await (await server.app.request('/api/settings')).json() as SettingsResponse).settings.features)
       .toEqual({
         explain: 'fast', question: 'fast', compaction: 'default',
-        memoryExtract: 'default', memoryConsolidate: 'default',
+        memoryExtract: 'default', memoryConsolidate: 'default', translate: 'default',
       });
 
     const replaced = await put({ models: [row()] });
@@ -77,7 +77,7 @@ describe('app settings v2', () => {
     expect((await replaced.json() as SettingsResponse).settings.features)
       .toEqual({
         explain: 'default', question: 'default', compaction: 'default',
-        memoryExtract: 'default', memoryConsolidate: 'default',
+        memoryExtract: 'default', memoryConsolidate: 'default', translate: 'default',
       });
   });
 
@@ -94,6 +94,7 @@ describe('app settings v2', () => {
       { models: [{ ...row(), toolCalls: 1 }] },
       { models: [row()], features: { question: 'missing' } },
       { features: { memoryExtract: '' } },
+      { features: { translate: '' } },
       { capabilities: { memory: 'yes' } },
       { capabilities: { personalization: 1 } },
       { capabilities: { imageInput: false } },

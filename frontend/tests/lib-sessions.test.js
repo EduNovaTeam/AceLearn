@@ -302,6 +302,17 @@ it('persists both side panels and restores the last saved layout after a failed 
   })
 })
 
+it('persists the translation settings with the layout and restores them', async () => {
+  const { sessions, db } = await setup()
+  expect(sessions.getSnapshot().translation).toEqual({ showOriginal: true, sourceLanguage: 'auto', targetLanguage: 'browser' })
+  await sessions.setTranslation({ showOriginal: false })
+  await sessions.setTranslation({ targetLanguage: 'ja' })
+  expect(db.settings.translation).toEqual({ showOriginal: false, sourceLanguage: 'auto', targetLanguage: 'ja' })
+  db.settings.translation = { showOriginal: true, sourceLanguage: 'en', targetLanguage: 'zh-Hant' }
+  await sessions.restore()
+  expect(sessions.getSnapshot().translation).toEqual({ showOriginal: true, sourceLanguage: 'en', targetLanguage: 'zh-Hant' })
+})
+
 it('ignores layout writes before the store is restored', async () => {
   const db = new MemoryLearningStore()
   const sessions = new SessionCoordinator(db, { load: vi.fn(), stream: vi.fn() })

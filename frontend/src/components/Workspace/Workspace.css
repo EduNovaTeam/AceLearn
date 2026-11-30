@@ -73,6 +73,8 @@
   color: var(--nw-danger);
 }
 .office-frame { position: absolute; }
+/* 「一键翻译」只显示译文时，原件仍要排版（页面文字、截图、测量），只是看不见、不接收指针。 */
+.office-frame.is-hidden { opacity: 0; pointer-events: none; }
 
 .doc-focus-ring {
   position: absolute;
@@ -144,6 +146,69 @@
 .doc-page-input .n-input__input-el { text-align: center; }
 .doc-page-total { white-space: nowrap; }
 
+/* 「一键翻译」 button, bottom-right of the preview (same glass as the other bubbles; filled while translating). */
+.doc-translate-bubble {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--nw-glass-border, var(--nw-border));
+  border-radius: 999px;
+  background: var(--nw-glass-bg, var(--nw-bg-elevated));
+  -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  box-shadow: 0 4px 14px var(--nw-shadow, rgba(15, 23, 42, 0.10));
+  transition: background 160ms ease, border-color 160ms ease;
+}
+.doc-translate-trigger { display: inline-flex; }
+.doc-translate-button { --n-icon-size: 18px !important; color: var(--nw-text-secondary); }
+.doc-translate-bubble.is-active {
+  border-color: var(--nw-primary);
+  background: var(--nw-primary);
+}
+.doc-translate-bubble.is-active .doc-translate-button { color: var(--nw-primary-fg, #fff); }
+.doc-translate-bubble.is-disabled { opacity: 0.6; }
+/* Pages are being translated: a ring turns around the button. */
+.doc-translate-bubble.is-busy::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 2px solid transparent;
+  border-top-color: var(--nw-primary);
+  border-radius: 999px;
+  animation: doc-translate-spin 900ms linear infinite;
+  pointer-events: none;
+}
+@keyframes doc-translate-spin { to { transform: rotate(360deg); } }
+
+/* 「翻译中…」 / failure mark at the top-left of a translated page. */
+.doc-translation-state {
+  position: absolute;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--nw-glass-border, var(--nw-border));
+  border-radius: 999px;
+  background: var(--nw-glass-bg, var(--nw-bg-elevated));
+  -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  box-shadow: 0 4px 14px var(--nw-shadow, rgba(15, 23, 42, 0.10));
+  font-size: 12px;
+  color: var(--nw-text-secondary);
+  cursor: default;
+  white-space: nowrap;
+}
+.doc-translation-state.is-error { color: var(--nw-danger); }
+.doc-translation-error { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
 /* ── Selection & quote highlights ─────────────────────────────────────── */
 .doc-preview ::selection,
 .page-explanation ::selection { background: color-mix(in srgb, var(--nw-primary) 34%, transparent); }
@@ -202,9 +267,42 @@
 .pdf-text-layer.selecting .endOfContent { top: 0; }
 .pdf-text-layer ::selection { background: color-mix(in srgb, var(--nw-primary) 38%, transparent); color: transparent; }
 
+/* 「一键翻译」 PDF overlay: each translated block covers its original on the bitmap. Laid out in a fixed
+   1000px-wide space scaled to the page (PdfPage); --font is the original size, --fit the shrink factor. */
+.pdf-translation-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+.pdf-translation-block {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 2px;
+  background: var(--backdrop);
+  font-family: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  line-height: 1.18;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  pointer-events: auto;
+  cursor: text;
+  user-select: text;
+}
+/* Gradients and photos behind the text: a nearly opaque frosted backdrop instead of a solid patch. */
+.pdf-translation-block.is-busy {
+  background: color-mix(in srgb, var(--backdrop) 94%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.pdf-translation-text { font-size: calc(var(--font) * var(--fit, 1)); }
+.pdf-translation-layer ::selection { background: color-mix(in srgb, var(--nw-primary) 34%, transparent); }
+
 @media (prefers-reduced-motion: reduce) {
   .doc-explain-slot { animation: none; }
   .doc-focus-ring.is-moving { transition: none; }
+  .doc-translate-bubble.is-busy::after { animation-duration: 2400ms; }
 }
 
 /* ── Markdown（渲染器统一样式）────────────────────────────────────────────── */
