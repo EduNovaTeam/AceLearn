@@ -1,4 +1,4 @@
-// Nowledge unified theme system.
+// Unified theme system.
 //
 // Each theme declares ~12 core role colors (bg / surface / surface-2 / text /
 // muted / border / primary / info / danger / code-bg / code-text + scheme).

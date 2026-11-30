@@ -1,4 +1,4 @@
-// Color utilities for the Nowledge theme system. These helpers translate
+// Color utilities for the theme system. These helpers translate
 // between hex / rgba and compute mixes + readable foregrounds so each theme
 // only needs to declare ~11 core colors and we derive every secondary token
 // (glass overlays, callouts, canvas tags, etc.) from them.

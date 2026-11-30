@@ -167,11 +167,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   background: var(--nw-glass-bg, rgba(255, 255, 255, 0.72));
-  /* Unified glass blur — matches LoadingTerminal / ContentPreviewPanel.tab-bar
-     / ChatComposer / SideBar.floating / ProgressBar / NowledgeCanvas
-     floating-indicator (all `blur(--nw-glass-blur) saturate(1.6)`). Previously
-     this card used a stronger blur(50px) saturate(180%) which made it visually
-     disconnected from the rest of the glass surfaces. */
+  /* Unified glass blur: the same `blur(--nw-glass-blur) saturate(1.6)` as the
+     other glass surfaces (chat composer, floating sidebar). */
   -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
   backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
   border: 1px solid var(--nw-glass-border, rgba(255, 255, 255, 0.45));
