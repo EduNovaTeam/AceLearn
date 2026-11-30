@@ -14,12 +14,12 @@
 	<img src="https://img.shields.io/badge/Language-TypeScript-3178c6?logo=typescript&logoColor=white" alt="TypeScript">
 	<img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-informational?logo=electron&logoColor=white" alt="Platform">
 	<img src="https://img.shields.io/badge/License-AGPL--3.0-blue?logo=opensourceinitiative&logoColor=white" alt="License">
-	<img src="https://img.shields.io/github/stars/professor-lee/DeckRush?style=flat&label=Stars&color=FFC700&logo=github&logoColor=white" alt="Stars">
-	<img src="https://img.shields.io/github/forks/professor-lee/DeckRush?style=flat&label=Forks&color=60adff&logo=git-fork&logoColor=white" alt="Forks">
-	<img src="https://img.shields.io/github/v/release/professor-lee/DeckRush?color=32cd32&label=Release&logo=github-actions&logoColor=white" alt="Release">
-	<img src="https://img.shields.io/github/last-commit/professor-lee/DeckRush?color=rebeccapurple&logo=git&logoColor=white" alt="Last Commit">
-	<img src="https://img.shields.io/github/commit-activity/m/professor-lee/DeckRush?style=flat&color=FF69B4&logo=github" alt="Commit Activity">
-	<img src="https://img.shields.io/github/languages/code-size/professor-lee/DeckRush?style=flat&color=blueviolet" alt="Code Size">
+	<img src="https://img.shields.io/github/stars/EduNovaTeam/DeckRush?style=flat&label=Stars&color=FFC700&logo=github&logoColor=white" alt="Stars">
+	<img src="https://img.shields.io/github/forks/EduNovaTeam/DeckRush?style=flat&label=Forks&color=60adff&logo=git-fork&logoColor=white" alt="Forks">
+	<img src="https://img.shields.io/github/v/release/EduNovaTeam/DeckRush?color=32cd32&label=Release&logo=github-actions&logoColor=white" alt="Release">
+	<img src="https://img.shields.io/github/last-commit/EduNovaTeam/DeckRush?color=rebeccapurple&logo=git&logoColor=white" alt="Last Commit">
+	<img src="https://img.shields.io/github/commit-activity/m/EduNovaTeam/DeckRush?style=flat&color=FF69B4&logo=github" alt="Commit Activity">
+	<img src="https://img.shields.io/github/languages/code-size/EduNovaTeam/DeckRush?style=flat&color=blueviolet" alt="Code Size">
 </p>
 
 ## Project Overview
@@ -96,7 +96,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 
 ### Prebuilt packages
 
-DeckRush needs no installation. Packages are attached to [GitHub Releases](https://github.com/professor-lee/DeckRush/releases); until the first release is published, build them yourself (see [Build from source](#build-from-source)).
+DeckRush needs no installation. Packages are attached to [GitHub Releases](https://github.com/EduNovaTeam/DeckRush/releases); until the first release is published, build them yourself (see [Build from source](#build-from-source)).
 
 | System | File | Run |
 | --- | --- | --- |
@@ -112,7 +112,7 @@ The packages are **not code-signed**, so the first launch is blocked:
 ### Build from source
 
 ```bash
-git clone https://github.com/professor-lee/DeckRush.git
+git clone https://github.com/EduNovaTeam/DeckRush.git
 cd DeckRush
 npm ci
 npm run install:web   # dependencies of frontend/ (also copies the PDF.js assets)
@@ -255,4 +255,4 @@ Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md]
 ---
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/image?repos=professor-lee/DeckRush&type=date&legend=top-left)](https://www.star-history.com/?repos=professor-lee%2FDeckRush&type=date&legend=top-left)
+[![Star History Chart](https://api.star-history.com/image?repos=EduNovaTeam/DeckRush&type=date&legend=top-left)](https://www.star-history.com/?repos=EduNovaTeam%2FDeckRush&type=date&legend=top-left)
