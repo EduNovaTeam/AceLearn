@@ -20,6 +20,7 @@
       :max="layout.explanation.max"
       :on-change="coordinator.setExplanationPanel"
       :generating="explaining"
+      :retracted="!columns.explanation"
     >
       <PageExplanation
         ref="explanation"
@@ -37,6 +38,7 @@
       :document="app.document"
       :explained="explainedPages"
       :generating="explaining"
+      :explainable="columns.explanation"
       :disabled="disabled"
       :translator="translator"
       :translation="app.translation"
@@ -54,6 +56,7 @@
       :max="layout.chat.max"
       :on-change="coordinator.setChatPanel"
       :generating="answering"
+      :retracted="!columns.chat"
       @toggled="onChatToggled"
     >
       <LearningChat
@@ -122,6 +125,7 @@ import { useAppSettings } from '@/composables/useAppSettings.js'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import { useQuoteSelection } from '@/composables/useQuoteSelection.js'
 import { chatSettings } from '@/lib/learning/chat-settings.js'
+import { readingSettings } from '@/lib/learning/reading-settings.js'
 import { pageExplanation } from '@/lib/learning/explanations.js'
 import {
   FLASH_HIGHLIGHT, paintHighlight, QUOTE_HIGHLIGHT, resolveQuote, sameQuote,
@@ -173,7 +177,13 @@ watch(() => [props.app.translation.sourceLanguage, targetLanguage(props.app.tran
   translator.configure({ source, target })
 }, { immediate: true })
 
-const layout = computed(() => panelLayout(areaWidth.value, props.app.explanationPanel, props.app.chatPanel))
+// ── Columns: 「设置 → 阅读」 can turn either side column off (it then takes no room) ──
+const { settings: appSettings } = useAppSettings()
+const columns = computed(() => {
+  const { showExplanation, showChat } = readingSettings(appSettings.value)
+  return { explanation: showExplanation, chat: showChat }
+})
+const layout = computed(() => panelLayout(areaWidth.value, props.app.explanationPanel, props.app.chatPanel, columns.value))
 
 /** Pages with an explanation (finished, unfinished or being generated). */
 const presentations = computed(() => {
@@ -202,6 +212,7 @@ function onExplain(page) {
 const selection = useQuoteSelection(root, {
   onQuote: addQuote,
   onPreview: (quote) => { draftQuote.value = quote },
+  enabled: () => columns.value.chat,
 })
 
 /** Adds a pending quote; past the 「设置 → 对话」 limit the oldest ones make room. */
@@ -256,7 +267,6 @@ function revealPage(page) { void preview.value?.revealPage(page) }
 
 // ── Screenshots (desktop app) ────────────────────────────────────────────
 const capture = desktopCapture()
-const { settings: appSettings } = useAppSettings()
 /** 「设置 → 对话」: courseware range sent with a question, screenshot and quote limits. */
 const chatLimits = computed(() => chatSettings(appSettings.value))
 /** Screenshots uploaded for the next question: [{ id, url }]. */

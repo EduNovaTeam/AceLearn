@@ -9,9 +9,10 @@ const clamp = (value, low, high) => Math.max(low, Math.min(high, value))
  * `action` is { quote, x, y } in `root` coordinates, or null. The button must carry
  * `data-quote-action` so pressing it keeps the selection.
  * @param {import('vue').Ref<HTMLElement|null>} root
- * @param {{ onQuote(quote): void, onPreview(quote|null): void }} handlers
+ * @param {{ onQuote(quote): void, onPreview(quote|null): void, enabled?(): boolean }} handlers
+ *   `enabled` false (the chat column is turned off) offers no 「引用」 button.
  */
-export function useQuoteSelection(root, { onQuote, onPreview }) {
+export function useQuoteSelection(root, { onQuote, onPreview, enabled = () => true }) {
   const action = ref(null)
   let selecting = false
   let anchor = null
@@ -39,7 +40,7 @@ export function useQuoteSelection(root, { onQuote, onPreview }) {
 
   function capture() {
     const host = root.value
-    if (!host) return
+    if (!host || !enabled()) return
     const selection = window.getSelection()
     const quote = quoteFromSelection(selection, host)
     if (!quote) {

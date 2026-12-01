@@ -40,6 +40,27 @@ export interface ChatSettings {
 
 export const DEFAULT_CHAT_SETTINGS: ChatSettings = { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 };
 
+/**
+ * 「设置 → 阅读」：学习区显示哪些栏、Markdown 文档按几级标题划分（frontend/src/lib/learning/reading-settings.js 与之一致），
+ * 以及启动时是否回到上次关闭时停留的会话（「设置 → 通用」）。
+ */
+export const MARKDOWN_HEADING_DEPTH = { min: 1, max: 6 } as const;
+
+export interface ReadingSettings {
+  /** 显示左侧的每页讲解栏。 */
+  showExplanation: boolean;
+  /** 显示右侧的对话栏。 */
+  showChat: boolean;
+  /** Markdown 文档的聚焦与讲解按 1～N 级标题划分。 */
+  markdownHeadingDepth: number;
+  /** 启动时打开上次关闭时停留的会话（停在新建会话页时不跳转）。 */
+  restoreLastSession: boolean;
+}
+
+export const DEFAULT_READING_SETTINGS: ReadingSettings = {
+  showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false,
+};
+
 export interface ModelFeatureSettings {
   explain: string;
   question: string;
@@ -78,6 +99,7 @@ export interface AppSettings {
   features: ModelFeatureSettings;
   capabilities: AppCapabilities;
   chat: ChatSettings;
+  reading: ReadingSettings;
 }
 
 export const DEFAULT_MODEL: ModelConfig = {
@@ -102,6 +124,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   capabilities: { contextCompaction: true, memory: true, personalization: true },
   chat: { ...DEFAULT_CHAT_SETTINGS },
+  reading: { ...DEFAULT_READING_SETTINGS },
 };
 
 export class SettingsInputError extends Error {}
@@ -151,6 +174,12 @@ const patchSchema = z.object({
     maxScreenshots: chatNumber(CHAT_LIMITS.screenshots, '每个问题的截图上限必须是 1 到 10 之间的整数。'),
     maxQuotes: chatNumber(CHAT_LIMITS.quotes, '每个问题的引用上限必须是 1 到 20 之间的整数。'),
   }).partial().strict().optional(),
+  reading: z.object({
+    showExplanation: z.boolean('显示讲解栏必须是布尔值。'),
+    showChat: z.boolean('显示对话栏必须是布尔值。'),
+    markdownHeadingDepth: chatNumber(MARKDOWN_HEADING_DEPTH, 'Markdown 标题层级必须是 1 到 6 之间的整数。'),
+    restoreLastSession: z.boolean('启动时恢复上次的会话必须是布尔值。'),
+  }).partial().strict().optional(),
 }).strict();
 
 export type SettingsPatch = {
@@ -160,6 +189,7 @@ export type SettingsPatch = {
   features?: Partial<ModelFeatureSettings>;
   capabilities?: Partial<AppSettings['capabilities']>;
   chat?: Partial<ChatSettings>;
+  reading?: Partial<ReadingSettings>;
 };
 
 function validateModelList(models: ModelConfig[]): void {
@@ -240,6 +270,8 @@ export function normalizeSettings(value: unknown): AppSettings {
   const capabilityValue = raw['capabilities'] && typeof raw['capabilities'] === 'object'
     ? raw['capabilities'] as Record<string, unknown> : {};
   const chatRaw = raw['chat'] && typeof raw['chat'] === 'object' ? raw['chat'] as Record<string, unknown> : {};
+  const readingRaw = raw['reading'] && typeof raw['reading'] === 'object' ? raw['reading'] as Record<string, unknown> : {};
+  const depth = readingRaw['markdownHeadingDepth'];
   return {
     theme,
     language,
@@ -258,6 +290,13 @@ export function normalizeSettings(value: unknown): AppSettings {
       pagesAfter: chatValue(chatRaw, 'pagesAfter', CHAT_LIMITS.contextPages),
       maxScreenshots: chatValue(chatRaw, 'maxScreenshots', CHAT_LIMITS.screenshots),
       maxQuotes: chatValue(chatRaw, 'maxQuotes', CHAT_LIMITS.quotes),
+    },
+    reading: {
+      showExplanation: readingRaw['showExplanation'] !== false,
+      showChat: readingRaw['showChat'] !== false,
+      markdownHeadingDepth: typeof depth === 'number' && Number.isInteger(depth) && depth >= MARKDOWN_HEADING_DEPTH.min
+        && depth <= MARKDOWN_HEADING_DEPTH.max ? depth : DEFAULT_READING_SETTINGS.markdownHeadingDepth,
+      restoreLastSession: readingRaw['restoreLastSession'] === true,
     },
   };
 }
@@ -284,5 +323,6 @@ export function mergeSettings(current: AppSettings, patch: SettingsPatch): AppSe
     features,
     capabilities: { ...current.capabilities, ...(patch.capabilities ?? {}) },
     chat: { ...current.chat, ...(patch.chat ?? {}) },
+    reading: { ...current.reading, ...(patch.reading ?? {}) },
   };
 }

@@ -46,17 +46,19 @@ export function boundPanelWidth(value, spec, max) {
  * Actual widths of both side panels in a learning area `area` px wide. The chat keeps its width first
  * (the explanation panel is reserved at its minimum); the explanation panel takes what is left of its
  * preference, and the preview gets the rest. `max` is the drag limit given the other panel's current slot.
+ * A column turned off in 「设置 → 阅读」 (`visible`) takes no room (slot 0).
  * @param {number} area
  * @param {PanelPreferences} explanation
  * @param {PanelPreferences} chat
+ * @param {{ explanation: boolean, chat: boolean }} [visible]
  */
-export function panelLayout(area, explanation, chat) {
-  const reserved = explanation.collapsed ? COLLAPSED_SLOT : EXPLANATION_PANEL.min
+export function panelLayout(area, explanation, chat, visible = { explanation: true, chat: true }) {
+  const reserved = !visible.explanation ? 0 : explanation.collapsed ? COLLAPSED_SLOT : EXPLANATION_PANEL.min
   const chatWidth = boundPanelWidth(chat.width, CHAT_PANEL, panelMax(CHAT_PANEL, area, reserved))
-  const chatSlot = panelSlot(chat, chatWidth)
+  const chatSlot = visible.chat ? panelSlot(chat, chatWidth) : 0
   const explanationMax = panelMax(EXPLANATION_PANEL, area, chatSlot)
   const explanationWidth = boundPanelWidth(explanation.width, EXPLANATION_PANEL, explanationMax)
-  const explanationSlot = panelSlot(explanation, explanationWidth)
+  const explanationSlot = visible.explanation ? panelSlot(explanation, explanationWidth) : 0
   return {
     explanation: { width: explanationWidth, max: explanationMax, slot: explanationSlot },
     chat: { width: chatWidth, max: panelMax(CHAT_PANEL, area, explanationSlot), slot: chatSlot },

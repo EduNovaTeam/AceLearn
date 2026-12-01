@@ -44,6 +44,18 @@
               @update:value="saveLanguage"
             />
           </div>
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t('settings.reading.restoreLastSession') }}</div>
+              <div class="setting-sub">{{ t('settings.reading.restoreLastSessionHelp') }}</div>
+            </div>
+            <NSwitch
+              :value="reading.restoreLastSession"
+              :loading="saving"
+              data-testid="settings-reading-restoreLastSession"
+              @update:value="(value) => saveReading('restoreLastSession', value)"
+            />
+          </div>
         </div>
 
         <div v-else-if="activeTab === 'personalization'" class="settings-panel">
@@ -283,6 +295,36 @@
           </div>
         </div>
 
+        <div v-else-if="activeTab === 'reading'" class="settings-panel">
+          <div v-for="key in ['showExplanation', 'showChat']" :key="key" class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t(`settings.reading.${key}`) }}</div>
+              <div class="setting-sub">{{ t(`settings.reading.${key}Help`) }}</div>
+            </div>
+            <NSwitch
+              :value="reading[key]"
+              :loading="saving"
+              :data-testid="`settings-reading-${key}`"
+              @update:value="(value) => saveReading(key, value)"
+            />
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t('settings.reading.markdownHeadingDepth') }}</div>
+              <div class="setting-sub">{{ t('settings.reading.markdownHeadingDepthHelp') }}</div>
+            </div>
+            <NSelect
+              class="language-select"
+              :value="reading.markdownHeadingDepth"
+              :options="headingDepthOptions"
+              :loading="saving"
+              :aria-label="t('settings.reading.markdownHeadingDepth')"
+              data-testid="settings-reading-markdownHeadingDepth"
+              @update:value="(value) => saveReading('markdownHeadingDepth', value)"
+            />
+          </div>
+        </div>
+
         <div v-else-if="activeTab === 'memory'" class="settings-panel memory-panel">
           <div class="setting-row">
             <div class="setting-row-text">
@@ -506,7 +548,7 @@ import { t } from '@/i18n/Index.js'
 import { computed, reactive, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
 import {
-  AddOutline, BanOutline, ChatbubblesOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
+  AddOutline, BanOutline, BookOutline, ChatbubblesOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
   OptionsOutline, PersonCircleOutline, SparklesOutline, TrashOutline,
 } from '@vicons/ionicons5'
 import AppModal from '@/components/AppModal.vue'
@@ -516,6 +558,7 @@ import { accountText } from '@/i18n/catalogs/AccountSettings.js'
 import { auditActionLabel, formatRelative, useUserSettings } from '@/composables/useUserSettings.js'
 import { profileSlotLabel } from '@/utils/ProfileLabels.js'
 import { CHAT_LIMITS, chatSettings } from '@/lib/learning/chat-settings.js'
+import { MARKDOWN_HEADING_DEPTH, readingSettings } from '@/lib/learning/reading-settings.js'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -603,6 +646,7 @@ const tabs = computed(() => [
   { label: t('settings.tabs.personalization'), key: 'personalization', icon: SparklesOutline },
   { label: t('settings.tabs.model'), key: 'model', icon: CubeOutline },
   { label: t('settings.tabs.chat'), key: 'chat', icon: ChatbubblesOutline },
+  { label: t('settings.tabs.reading'), key: 'reading', icon: BookOutline },
   { label: t('settings.tabs.memory'), key: 'memory', icon: PersonCircleOutline },
 ])
 
@@ -629,6 +673,21 @@ const chatLimitFields = [
 async function saveChat(key, value) {
   if (!Number.isInteger(value) || value === chat.value[key]) return
   await patch({ chat: { [key]: value } })
+}
+
+// ── 阅读 (visible columns, Markdown heading depth) and 通用's restore switch; saved on change ──
+const reading = computed(() => readingSettings(settings.value))
+const headingDepthOptions = computed(() => Array.from(
+  { length: MARKDOWN_HEADING_DEPTH.max - MARKDOWN_HEADING_DEPTH.min + 1 },
+  (_, index) => {
+    const depth = MARKDOWN_HEADING_DEPTH.min + index
+    return { value: depth, label: t('settings.reading.headingDepthOption', { depth }) }
+  },
+))
+
+async function saveReading(key, value) {
+  if (value === reading.value[key]) return
+  await patch({ reading: { [key]: value } })
 }
 
 /** Every model feature; each one uses the default model until another row is picked. */

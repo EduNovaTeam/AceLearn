@@ -1,9 +1,13 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  CHAT_LIMITS, DEFAULT_CHAT_SETTINGS, DEFAULT_MODEL, MODEL_FEATURES, normalizeSettings, type AppSettings, type ModelConfig,
+  CHAT_LIMITS, DEFAULT_CHAT_SETTINGS, DEFAULT_MODEL, DEFAULT_READING_SETTINGS, MARKDOWN_HEADING_DEPTH, MODEL_FEATURES,
+  normalizeSettings, type AppSettings, type ModelConfig,
 } from '@/lib/settings';
 import { CHAT_LIMITS as FRONTEND_CHAT_LIMITS, DEFAULT_CHAT_SETTINGS as FRONTEND_CHAT_DEFAULTS } from '../../frontend/src/lib/learning/chat-settings.js';
+import {
+  DEFAULT_READING_SETTINGS as FRONTEND_READING_DEFAULTS, MARKDOWN_HEADING_DEPTH as FRONTEND_HEADING_DEPTH,
+} from '../../frontend/src/lib/learning/reading-settings.js';
 import { createTestServer, type TestServer } from './helpers';
 
 let server: TestServer;
@@ -38,6 +42,7 @@ describe('app settings v2', () => {
       },
       capabilities: { contextCompaction: true, memory: true, personalization: true },
       chat: { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 },
+      reading: { showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false },
     });
   });
 
@@ -137,6 +142,28 @@ describe('app settings v2', () => {
     expect(normalizeSettings({}).chat).toEqual(DEFAULT_CHAT_SETTINGS);
     expect(normalizeSettings({ chat: { pagesBefore: 50, pagesAfter: 3, maxScreenshots: 'x', maxQuotes: 20 } }).chat)
       .toEqual({ pagesBefore: 5, pagesAfter: 3, maxScreenshots: 3, maxQuotes: 20 });
+  });
+
+  it('stores the reading settings; the frontend uses the same defaults and heading range', async () => {
+    expect(FRONTEND_READING_DEFAULTS).toEqual(DEFAULT_READING_SETTINGS);
+    expect(FRONTEND_HEADING_DEPTH).toEqual(MARKDOWN_HEADING_DEPTH);
+    expect(server.settings.get().reading).toEqual({
+      showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false,
+    });
+    const patched = await put({ reading: { showChat: false, markdownHeadingDepth: 1, restoreLastSession: true } });
+    expect(patched.status).toBe(200);
+    const stored = { showExplanation: true, showChat: false, markdownHeadingDepth: 1, restoreLastSession: true };
+    expect((await patched.json() as SettingsResponse).settings.reading).toEqual(stored);
+
+    for (const reading of [
+      { markdownHeadingDepth: 0 }, { markdownHeadingDepth: 7 }, { markdownHeadingDepth: 2.5 }, { showChat: 'no' },
+      { restoreLastSession: 1 }, { other: true },
+    ]) {
+      expect((await put({ reading })).status).toBe(400);
+    }
+    expect(server.settings.get().reading).toEqual(stored);
+    expect(normalizeSettings({ reading: { markdownHeadingDepth: 9, showExplanation: false, restoreLastSession: 'yes' } }).reading)
+      .toEqual({ showExplanation: false, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false });
   });
 
   it('defaults every feature to the default model row', () => {

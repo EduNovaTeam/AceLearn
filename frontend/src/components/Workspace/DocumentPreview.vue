@@ -213,6 +213,8 @@ const props = defineProps({
   /** An explanation is being generated (the explain lane is busy). */
   generating: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
+  /** The explanation column is shown (「设置 → 阅读」): otherwise there is no 「讲解本页」 on hover. */
+  explainable: { type: Boolean, default: true },
   /** 「一键翻译」（lib/translation/translator.js 的 PreviewTranslator）；没有时不提供翻译。 */
   translator: { type: Object, default: null },
   /** 翻译设置 { showOriginal, sourceLanguage, targetLanguage }。 */
@@ -322,7 +324,7 @@ function commitPageJump() {
 const explainSlot = computed(() => {
   const page = hoverPage.value
   const box = rows.value[page - 1]
-  if (!box || props.explained.has(page)) return null
+  if (!box || !props.explainable || props.explained.has(page)) return null
   const top = clamp(scroll.value.top + 12, box.top + 12, box.top + box.height - 44)
   return { page, style: { left: `${box.left + box.width - 12}px`, top: `${top}px` } }
 })

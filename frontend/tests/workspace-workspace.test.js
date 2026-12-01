@@ -32,7 +32,7 @@ vi.mock('@/composables/useAppSettings.js', async () => {
 vi.mock('@/components/Workspace/DocumentPreview.vue', () => ({
   default: {
     name: 'DocumentPreviewStub',
-    props: ['workspace', 'title', 'document', 'explained', 'generating', 'disabled'],
+    props: ['workspace', 'title', 'document', 'explained', 'generating', 'explainable', 'disabled'],
     emits: ['explain', 'focus', 'rendered'],
     setup(props, { expose }) {
       expose({ revealPage: vi.fn(async () => true), revealQuote: vi.fn(async () => null) })
@@ -341,5 +341,26 @@ describe('LearningArea explanations', () => {
     expect(wrapper.find('[data-testid="composer-send"]').attributes('aria-label')).not.toBe('停止回答')
     await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
     expect(preview(wrapper).props('generating')).toBe(false)
+  })
+})
+
+describe('LearningArea columns', () => {
+  it('takes a column turned off in 「设置 → 阅读」 out of the layout, with its entry points', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+    expect(wrapper.find('[data-testid="chat-slot"]').classes()).not.toContain('retracted')
+    expect(preview(wrapper).props('explainable')).toBe(true)
+    expect(mocks.selection.enabled()).toBe(true)
+
+    mocks.settings.value = { reading: { showExplanation: false, showChat: false, markdownHeadingDepth: 3, restoreLastSession: false } }
+    await nextTick()
+    for (const name of ['chat', 'explanation']) {
+      const slot = wrapper.find(`[data-testid="${name}-slot"]`)
+      expect(slot.classes()).toContain('retracted')
+      expect(slot.attributes('style')).toContain('width: 0px')
+    }
+    // No 「讲解本页」 on the pages and no 「引用」 for a selection while their columns are off.
+    expect(preview(wrapper).props('explainable')).toBe(false)
+    expect(mocks.selection.enabled()).toBe(false)
   })
 })

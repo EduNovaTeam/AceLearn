@@ -102,6 +102,7 @@ function applyPatch(base, patch) {
   if (patch.features) Object.assign(next.features, patch.features)
   if (patch.capabilities) Object.assign(next.capabilities, patch.capabilities)
   if (patch.chat) Object.assign(next.chat, patch.chat)
+  if (patch.reading) Object.assign(next.reading, patch.reading)
   return next
 }
 
@@ -200,7 +201,7 @@ beforeEach(() => {
 })
 
 describe('UserSettingsModal', () => {
-  it('renders the five tabs, with 跟随系统 for auto, and saves the language through /api/settings', async () => {
+  it('renders the six tabs, with 跟随系统 for auto, and saves the language through /api/settings', async () => {
     const wrapper = mountSettings()
     expect(wrapper.find('.app-modal-card').exists()).toBe(true)
     expect(wrapper.findAll('.settings-tag').map((tab) => tab.text())).toEqual([
@@ -208,6 +209,7 @@ describe('UserSettingsModal', () => {
       '个性化',
       '模型',
       '对话',
+      '阅读',
       '学习记忆',
     ])
     const select = wrapper.findComponent(NSelect)
@@ -259,6 +261,35 @@ describe('UserSettingsModal', () => {
     await flushPromises()
     expect(mocks.save).toHaveBeenCalledTimes(1)
     expect(numbers['settings-chat-maxQuotes'].props('value')).toBe(6)
+  })
+
+  it('shows the column switches and the Markdown heading depth on the 阅读 tab and the restore switch under 通用', async () => {
+    const reading = { showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false }
+    const wrapper = mountSettings(makeSettings({ reading }))
+    const restore = wrapper.findAllComponents(NSwitch).find(item => item.attributes('data-testid') === 'settings-reading-restoreLastSession')
+    expect(restore.props('value')).toBe(false)
+    restore.vm.$emit('update:value', true)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ reading: { restoreLastSession: true } })
+
+    await wrapper.find('[data-testid="settings-tab-reading"]').trigger('click')
+    await nextTick()
+    const switches = Object.fromEntries(wrapper.findAllComponents(NSwitch).map(item => [item.attributes('data-testid'), item]))
+    expect(Object.keys(switches)).toEqual(['settings-reading-showExplanation', 'settings-reading-showChat'])
+    switches['settings-reading-showChat'].vm.$emit('update:value', false)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ reading: { showChat: false } })
+
+    const depth = wrapper.findAllComponents(NSelect).find(item => item.attributes('data-testid') === 'settings-reading-markdownHeadingDepth')
+    expect(depth.props('value')).toBe(3)
+    expect(depth.props('options').map(option => option.value)).toEqual([1, 2, 3, 4, 5, 6])
+    depth.vm.$emit('update:value', 2)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ reading: { markdownHeadingDepth: 2 } })
+    // The value already stored saves nothing.
+    depth.vm.$emit('update:value', 2)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenCalledTimes(3)
   })
 
   it('lists the configured model rows; only non-default rows can be deleted', async () => {
