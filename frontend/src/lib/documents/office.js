@@ -4,6 +4,7 @@
 import { createApp, h } from 'vue'
 import { domToJpeg } from 'modern-screenshot'
 import './office.css'
+import { originalColors, themeOfficePages } from './office-theme.js'
 
 const PAGE_SELECTORS = { pptx: '.pptx-preview-slide-wrapper', docx: 'section.docx' }
 const PPTX_WIDTH = 960
@@ -53,6 +54,9 @@ export class OfficeDocument {
     this.container = container
     this.app = app
     this.host = container.parentElement
+    /** 「课件使用主题配色」：当前配色的 key（'' 为原色）与换色轮次（新的一轮开始时旧的停下）。 */
+    this.themeKey = ''
+    this.themeRun = 0
   }
 
   static async render(blob, kind) {
@@ -107,6 +111,15 @@ export class OfficeDocument {
     return () => { if (this.container.parentElement === frame) this.host.append(this.container) }
   }
 
+  /** 按配色给全部页面换色（null 还原）；同一配色不重复处理。 */
+  async setTheme(palette) {
+    const key = palette?.key ?? ''
+    if (key === this.themeKey) return
+    this.themeKey = key
+    const run = ++this.themeRun
+    await themeOfficePages(this.pages, palette, () => run === this.themeRun)
+  }
+
   pageText(pageNumber) {
     const element = this.page(pageNumber)
     return element ? element.innerText.replace(/\n{3,}/g, '\n\n').trim() : ''
@@ -117,7 +130,8 @@ export class OfficeDocument {
     if (!element) throw new Error('当前页图片准备失败。')
     const scale = Math.min(2, 1800 / Math.max(element.offsetWidth, element.offsetHeight, 1))
     try {
-      return await domToJpeg(element, { scale, quality: 0.9, backgroundColor: '#ffffff' })
+      // 换过主题配色的页面，截图副本换回原色：模型看到的是课件原样。
+      return await domToJpeg(element, { scale, quality: 0.9, backgroundColor: '#ffffff', onCloneEachNode: originalColors })
     } catch {
       throw new Error('当前页图片准备失败。')
     }

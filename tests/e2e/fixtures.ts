@@ -10,7 +10,8 @@ function pngChunk(type: string, data: Buffer) {
   length.writeUInt32BE(data.length); crc.writeUInt32BE(crc32(Buffer.concat([label, data])));
   return Buffer.concat([length, label, data, crc]);
 }
-function chartPng() {
+/** A 160×100 bar chart on white (RGB PNG). */
+export function chartPng() {
   const width = 160, height = 100, rows = Buffer.alloc((width * 3 + 1) * height, 255);
   for (let y = 0; y < height; y++) {
     rows[y * (width * 3 + 1)] = 0;

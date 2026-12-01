@@ -239,6 +239,12 @@ export class MarkdownDocument {
     return () => { if (this.container.parentElement === frame) this.host.append(this.container) }
   }
 
+  /**
+   * 「课件使用主题配色」 does not apply: Markdown is always drawn with the theme's page and text colours
+   * (office.css / .markdown use the --nw-* tokens), whether the setting is on or off.
+   */
+  setTheme() {}
+
   /** Relative images resolve against the Markdown file's folder through the session's asset route. */
   attach(sessionId) {
     for (const image of this.container.querySelectorAll('img[data-md-src]')) {

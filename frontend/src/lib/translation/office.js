@@ -1,6 +1,7 @@
 // PPT / Word 的译文视图：把已渲染的课件 DOM 复制一份，在副本里逐段换成译文（沿用段落的字体、颜色、对齐与项目符号），
 // 原件不动——讲解与提问用的页面文字、截图仍取自原件。副本的页面是独立的引用来源（data-quote-layer="translation"）。
 import { shrinkToFit } from './fit.js'
+import { themeOfficePages } from '../documents/office-theme.js'
 
 /** pptx-preview 把项目符号 / 编号渲染成段落开头单独的 span（右边距 10px，没有 word-break），翻译时保留它。 */
 function markerOf(paragraph) {
@@ -68,6 +69,16 @@ export class OfficeTranslation {
     })
     /** 页码 → 已换成译文的段落下标；挂到页面上之后按原文高度缩小字号。 */
     this.translated = new Map()
+    this.themeRun = 0
+  }
+
+  /**
+   * 副本按配色换色（null 还原）。副本复制的是原件当时的样子，可能带着别的配色：每一页都先按记录还原再换，
+   * 所以副本要已经挂在页面上（要读计算样式）。
+   */
+  async setTheme(palette) {
+    const run = ++this.themeRun
+    await themeOfficePages(this.pages, palette, () => run === this.themeRun)
   }
 
   /** 一页的段落：原件里的（取原文、量高度）与副本里同一位置的（放译文）。 */

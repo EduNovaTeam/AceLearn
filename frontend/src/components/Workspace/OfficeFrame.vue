@@ -5,6 +5,7 @@
   quote root so selected text can be quoted into the chat. `hidden` keeps the
   pages laid out (page text, screenshots and measurements still work) but
   invisible, while the translation (「一键翻译」) is shown in their place.
+  「课件使用主题配色」 recolours the pages in place (lib/documents/office-theme.js).
 -->
 <template>
   <div
@@ -17,6 +18,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useCoursewarePalette } from '@/composables/useCoursewarePalette.js'
 
 const props = defineProps({
   office: { type: Object, required: true },
@@ -33,6 +35,7 @@ const natural = ref(null)
 const scale = computed(() => (natural.value?.width ? props.pageWidth / natural.value.width : 1))
 let release = null
 let observer = null
+const palette = useCoursewarePalette()
 
 function measure() {
   const next = props.office.layout()
@@ -59,9 +62,11 @@ onMounted(() => {
   observer = new ResizeObserver(() => measure())
   observer.observe(props.office.container)
   emit('rendered')
+  void props.office.setTheme(palette.value)
 })
 
 watch(scale, () => emit('rendered'), { flush: 'post' })
+watch(() => palette.value?.key, () => { void props.office.setTheme(palette.value) })
 
 onBeforeUnmount(() => {
   observer?.disconnect()
