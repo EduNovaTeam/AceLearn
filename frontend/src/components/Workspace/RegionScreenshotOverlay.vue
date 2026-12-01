@@ -20,9 +20,10 @@
     @pointercancel="onPointerUp"
   >
     <div v-if="!rect" class="region-shot-hint">{{ t('chat.screenshotHint') }}</div>
-    <div v-if="rect" class="region-shot-box" data-testid="screenshot-selection" :style="boxStyle">
-      <span class="region-shot-size">{{ Math.round(rect.w) }} × {{ Math.round(rect.h) }}</span>
-    </div>
+    <div v-if="rect" class="region-shot-box" data-testid="screenshot-selection" :style="boxStyle" />
+    <span v-if="rect" ref="sizeEl" class="region-shot-size" data-testid="screenshot-size" :style="sizeStyle">
+      {{ Math.round(rect.w) }} × {{ Math.round(rect.h) }}
+    </span>
     <div
       v-if="rect && !dragging"
       class="region-shot-actions"
@@ -42,7 +43,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref } from 'vue'
 import { NButton } from 'naive-ui'
 import { t } from '@/i18n/Index.js'
 import { MIN_SELECTION } from '@/lib/learning/screenshots.js'
@@ -55,12 +56,17 @@ const emit = defineEmits(['confirm', 'cancel'])
 
 const ACTIONS_MIN_WIDTH = 148
 const ACTIONS_HEIGHT = 34
+/** Space between the size label and the frame's top edge. */
+const SIZE_GAP = 3
 
 const overlayEl = ref(null)
+const sizeEl = ref(null)
 const rect = ref(null)
 const dragging = ref(false)
 const capturing = ref(false)
 const hostSize = ref({ width: 0, height: 0 })
+/** Rendered size of the size label (it changes with the digits). */
+const sizeLabel = ref({ width: 0, height: 0 })
 let anchor = { x: 0, y: 0 }
 
 function rootElement() {
@@ -137,6 +143,25 @@ const actionsStyle = computed(() => {
   const below = r.y + r.h + 6
   const top = below + ACTIONS_HEIGHT + 6 <= host.height ? below : Math.max(6, r.y + r.h - ACTIONS_HEIGHT - 8)
   return { left: `${left}px`, top: `${Math.round(top)}px`, width: `${width}px` }
+})
+
+// The size label sits above the frame's top left corner. The learning area clips everything outside it, so with no
+// room above the label moves just inside the frame's top edge, and near the right edge it shifts left to stay whole.
+const sizeStyle = computed(() => {
+  const r = rect.value
+  if (!r) return null
+  const { width, height } = sizeLabel.value
+  const above = r.y - height - SIZE_GAP
+  const top = above >= 0 ? above : r.y + SIZE_GAP
+  const left = Math.max(0, Math.min(r.x - 1, hostSize.value.width - width))
+  return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` }
+})
+
+onUpdated(() => {
+  const label = sizeEl.value
+  if (label && (label.offsetWidth !== sizeLabel.value.width || label.offsetHeight !== sizeLabel.value.height)) {
+    sizeLabel.value = { width: label.offsetWidth, height: label.offsetHeight }
+  }
 })
 
 async function confirm() {
@@ -216,8 +241,7 @@ onBeforeUnmount(() => {
 }
 .region-shot-size {
   position: absolute;
-  top: -22px;
-  left: -1px;
+  pointer-events: none;
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--nw-primary);

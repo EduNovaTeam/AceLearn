@@ -15,6 +15,7 @@ afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount()
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 /** The learning area the overlay covers: 800×600 at viewport (100, 50). */
@@ -55,7 +56,7 @@ describe('RegionScreenshotOverlay', () => {
     await drag(wrapper, [350, 220], [150, 100])
     const box = wrapper.find('[data-testid="screenshot-selection"]')
     expect(box.attributes('style')).toContain('left: 50px; top: 50px; width: 200px; height: 120px')
-    expect(box.text()).toBe('200 × 120')
+    expect(wrapper.find('[data-testid="screenshot-size"]').text()).toBe('200 × 120')
     expect(wrapper.text()).not.toContain('按住拖动')
 
     await wrapper.find('[data-testid="screenshot-confirm"]').trigger('click')
@@ -73,6 +74,26 @@ describe('RegionScreenshotOverlay', () => {
     await drag(wrapper, [800, 600], [2000, 2000])
     expect(wrapper.find('[data-testid="screenshot-selection"]').attributes('style'))
       .toContain('left: 700px; top: 550px; width: 100px; height: 50px')
+  })
+
+  it('keeps the size label inside the learning area when the frame touches its top or right edge', async () => {
+    // jsdom has no layout: give the label the size it renders at (72 × 18).
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(72)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(18)
+    const wrapper = mountOverlay()
+    const label = () => wrapper.find('[data-testid="screenshot-size"]').attributes('style')
+
+    // Room above: the label sits over the frame's top left corner.
+    await drag(wrapper, [200, 150], [400, 250])
+    expect(label()).toBe('left: 99px; top: 79px;')
+
+    // Frame at the top edge: no room above, the label moves just inside the frame.
+    await drag(wrapper, [200, 50], [400, 150])
+    expect(label()).toBe('left: 99px; top: 3px;')
+
+    // Narrow frame at the top right corner: the label shifts left so it ends at the area's right edge.
+    await drag(wrapper, [870, 52], [900, 100])
+    expect(label()).toBe('left: 728px; top: 5px;')
   })
 
   it('cancels on Esc or 「取消」 and never lets Enter reach the composer', async () => {

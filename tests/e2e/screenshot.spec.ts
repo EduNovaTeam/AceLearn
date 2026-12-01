@@ -77,7 +77,7 @@ test('the screenshot button frames part of the learning area and sends it with t
   await expect(overlay).toContainText('按住拖动，框选要截图的区域');
 
   const origin = await frame(page, [100, 80], [300, 200]);
-  await expect(page.getByTestId('screenshot-selection')).toHaveText('200 × 120');
+  await expect(page.getByTestId('screenshot-size')).toHaveText('200 × 120');
   await expect(page.getByTestId('screenshot-confirm')).toBeVisible();
   // Enter confirms the frame; it never sends the draft in the input box.
   await page.keyboard.press('Enter');
@@ -120,6 +120,17 @@ test('Esc closes the overlay, an unsent screenshot can be removed, and the butto
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('screenshot-overlay')).toHaveCount(0);
   expect(await captures(page)).toEqual([]);
+
+  // A narrow frame in the top right corner: its size label stays whole inside the learning area.
+  await button.click();
+  const area = (await page.getByTestId('learning-area').boundingBox())!;
+  await frame(page, [area.width - 40, 1], [area.width - 1, 40]);
+  const size = (await page.getByTestId('screenshot-size').boundingBox())!;
+  expect(size.y).toBeGreaterThanOrEqual(area.y);
+  expect(size.x).toBeGreaterThanOrEqual(area.x);
+  expect(size.x + size.width).toBeLessThanOrEqual(area.x + area.width + 0.5);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('screenshot-overlay')).toHaveCount(0);
 
   await button.click();
   await frame(page, [120, 120], [260, 220]);
