@@ -292,6 +292,19 @@ describe('UserSettingsModal', () => {
     expect(mocks.save).toHaveBeenCalledTimes(3)
   })
 
+  it('offers 课件使用主题配色 (BETA) under the theme on the 个性化 tab, off by default', async () => {
+    const reading = { showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false }
+    const wrapper = mountSettings(makeSettings({ reading }))
+    await wrapper.find('[data-testid="settings-tab-personalization"]').trigger('click')
+    await nextTick()
+    const toggle = wrapper.findAllComponents(NSwitch).find(item => item.attributes('data-testid') === 'settings-reading-themedDocuments')
+    expect(toggle.props('value')).toBe(false)
+    expect(wrapper.find('[data-testid="settings-beta"]').text()).toBe('BETA')
+    toggle.vm.$emit('update:value', true)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ reading: { themedDocuments: true } })
+  })
+
   it('lists the configured model rows; only non-default rows can be deleted', async () => {
     const wrapper = mountSettings()
     await openModelTab(wrapper)

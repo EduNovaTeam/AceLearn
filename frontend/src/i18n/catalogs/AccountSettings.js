@@ -109,6 +109,9 @@ const messages = {
     'settings.reading.headingDepthOption': '划分到 {depth} 级标题',
     'settings.reading.restoreLastSession': '启动时恢复上次的会话',
     'settings.reading.restoreLastSessionHelp': '打开软件时回到上次关闭时停留的会话；上次停在新建会话页时仍打开新建会话页',
+    'settings.reading.themedDocuments': '课件使用主题配色',
+    'settings.reading.themedDocumentsHelp': 'PDF、PPT、Word 课件按当前主题的底色和文字色显示：深色主题下明暗反转、色相保留；图片保持原样（占半页以上的图片与背景跟着变），深色主题下本来就是深色的页不变。发给模型的页面图片仍是原样',
+    'settings.beta': 'BETA',
 
     'settings.memory.enabled': '记录学习记忆',
     'settings.memory.enabledHelp': '关闭后不再记录学习事件，也不运行记忆提取与整理任务',
@@ -295,6 +298,9 @@ const messages = {
     'settings.reading.headingDepthOption': 'Down to level {depth} headings',
     'settings.reading.restoreLastSession': 'Reopen the last session at startup',
     'settings.reading.restoreLastSessionHelp': 'On launch, return to the session that was open when the app was closed; if the new-session page was open, it opens again',
+    'settings.reading.themedDocuments': 'Theme-coloured courseware',
+    'settings.reading.themedDocumentsHelp': 'PDF, PowerPoint and Word courseware use the background and text colours of the current theme: dark themes flip lightness and keep hues. Pictures keep their colours (pictures and backgrounds covering half a page or more follow the theme), and in dark themes pages that are already dark stay as they are. Page images sent to the model keep the original colours',
+    'settings.beta': 'BETA',
 
     'settings.memory.enabled': 'Record learning memory',
     'settings.memory.enabledHelp': 'Off: no learning events are recorded and no memory extraction or consolidation jobs run',

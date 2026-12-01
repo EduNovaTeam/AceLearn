@@ -66,6 +66,21 @@
             </div>
             <ThemePicker compact />
           </div>
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">
+                {{ t('settings.reading.themedDocuments') }}
+                <NTag size="small" round :bordered="false" type="warning" class="beta-tag" data-testid="settings-beta">{{ t('settings.beta') }}</NTag>
+              </div>
+              <div class="setting-sub">{{ t('settings.reading.themedDocumentsHelp') }}</div>
+            </div>
+            <NSwitch
+              :value="reading.themedDocuments"
+              :loading="saving"
+              data-testid="settings-reading-themedDocuments"
+              @update:value="(value) => saveReading('themedDocuments', value)"
+            />
+          </div>
         </div>
 
         <div v-else-if="activeTab === 'model'" class="settings-panel model-panel">
@@ -546,7 +561,7 @@
 <script setup>
 import { t } from '@/i18n/Index.js'
 import { computed, reactive, ref, watch } from 'vue'
-import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline, BanOutline, BookOutline, ChatbubblesOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
   OptionsOutline, PersonCircleOutline, SparklesOutline, TrashOutline,
@@ -951,6 +966,12 @@ async function saveCompaction(value) {
   font-size: 12.5px;
   color: var(--nw-text-tertiary, #8a94a6);
   line-height: 1.5;
+}
+.beta-tag {
+  margin-left: 6px;
+  vertical-align: 1px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
 }
 .language-select {
   width: 180px;

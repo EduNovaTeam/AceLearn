@@ -42,7 +42,7 @@ describe('app settings v2', () => {
       },
       capabilities: { contextCompaction: true, memory: true, personalization: true },
       chat: { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 },
-      reading: { showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false },
+      reading: { showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false },
     });
   });
 
@@ -148,22 +148,22 @@ describe('app settings v2', () => {
     expect(FRONTEND_READING_DEFAULTS).toEqual(DEFAULT_READING_SETTINGS);
     expect(FRONTEND_HEADING_DEPTH).toEqual(MARKDOWN_HEADING_DEPTH);
     expect(server.settings.get().reading).toEqual({
-      showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false,
+      showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false,
     });
-    const patched = await put({ reading: { showChat: false, markdownHeadingDepth: 1, restoreLastSession: true } });
+    const patched = await put({ reading: { showChat: false, markdownHeadingDepth: 1, restoreLastSession: true, themedDocuments: true } });
     expect(patched.status).toBe(200);
-    const stored = { showExplanation: true, showChat: false, markdownHeadingDepth: 1, restoreLastSession: true };
+    const stored = { showExplanation: true, showChat: false, markdownHeadingDepth: 1, restoreLastSession: true, themedDocuments: true };
     expect((await patched.json() as SettingsResponse).settings.reading).toEqual(stored);
 
     for (const reading of [
       { markdownHeadingDepth: 0 }, { markdownHeadingDepth: 7 }, { markdownHeadingDepth: 2.5 }, { showChat: 'no' },
-      { restoreLastSession: 1 }, { other: true },
+      { restoreLastSession: 1 }, { themedDocuments: 'yes' }, { other: true },
     ]) {
       expect((await put({ reading })).status).toBe(400);
     }
     expect(server.settings.get().reading).toEqual(stored);
-    expect(normalizeSettings({ reading: { markdownHeadingDepth: 9, showExplanation: false, restoreLastSession: 'yes' } }).reading)
-      .toEqual({ showExplanation: false, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false });
+    expect(normalizeSettings({ reading: { markdownHeadingDepth: 9, showExplanation: false, restoreLastSession: 'yes', themedDocuments: 1 } }).reading)
+      .toEqual({ showExplanation: false, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false });
   });
 
   it('defaults every feature to the default model row', () => {

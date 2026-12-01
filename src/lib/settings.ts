@@ -42,7 +42,7 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = { pagesBefore: 5, pagesAfter:
 
 /**
  * 「设置 → 阅读」：学习区显示哪些栏、Markdown 文档按几级标题划分（frontend/src/lib/learning/reading-settings.js 与之一致），
- * 以及启动时是否回到上次关闭时停留的会话（「设置 → 通用」）。
+ * 以及启动时是否回到上次关闭时停留的会话（「设置 → 通用」）、课件是否按主题配色显示（「设置 → 个性化」）。
  */
 export const MARKDOWN_HEADING_DEPTH = { min: 1, max: 6 } as const;
 
@@ -55,10 +55,12 @@ export interface ReadingSettings {
   markdownHeadingDepth: number;
   /** 启动时打开上次关闭时停留的会话（停在新建会话页时不跳转）。 */
   restoreLastSession: boolean;
+  /** PDF / PPT / Word 课件按当前主题的底色与文字色显示（BETA）。 */
+  themedDocuments: boolean;
 }
 
 export const DEFAULT_READING_SETTINGS: ReadingSettings = {
-  showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false,
+  showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false,
 };
 
 export interface ModelFeatureSettings {
@@ -179,6 +181,7 @@ const patchSchema = z.object({
     showChat: z.boolean('显示对话栏必须是布尔值。'),
     markdownHeadingDepth: chatNumber(MARKDOWN_HEADING_DEPTH, 'Markdown 标题层级必须是 1 到 6 之间的整数。'),
     restoreLastSession: z.boolean('启动时恢复上次的会话必须是布尔值。'),
+    themedDocuments: z.boolean('课件使用主题配色必须是布尔值。'),
   }).partial().strict().optional(),
 }).strict();
 
@@ -297,6 +300,7 @@ export function normalizeSettings(value: unknown): AppSettings {
       markdownHeadingDepth: typeof depth === 'number' && Number.isInteger(depth) && depth >= MARKDOWN_HEADING_DEPTH.min
         && depth <= MARKDOWN_HEADING_DEPTH.max ? depth : DEFAULT_READING_SETTINGS.markdownHeadingDepth,
       restoreLastSession: readingRaw['restoreLastSession'] === true,
+      themedDocuments: readingRaw['themedDocuments'] === true,
     },
   };
 }
