@@ -94,6 +94,8 @@ export interface PrepareChatContextOptions {
   outputTokens?: number;
   /** 已渲染的用户画像/记忆片段（注入到本轮 user 消息，不进入 system）。 */
   memorySection?: string;
+  /** 本轮提问附带的截图（data URL，对话输入框的「截图」）；只随这一轮发送。 */
+  screenshots?: readonly string[];
 }
 
 interface HistoryBudgetEntry extends EstimableMessage { role: 'user' | 'assistant'; content: string }
@@ -125,6 +127,23 @@ function materialBlock(pageNumber: number, text: string, imageIndex: number | nu
   const marker = imageIndex === null ? '' : `\n【图片 ${imageIndex}】`;
   const empty = imageIndex === null ? '本页无可提取文字（未附截图）。' : '本页无可提取文字，请依据页面图片。';
   return `【课件材料：第 ${pageNumber} 页】${marker}\n${text.trim() || empty}`;
+}
+
+/** 写进模型上下文的提问原文后缀：后续轮次只知道这一轮附过截图，看不到图片本身。 */
+export function screenshotMarker(count: number): string {
+  return `【附截图 ${count} 张，仅随这条提问发送】`;
+}
+
+/** 本轮截图说明：附上的截图对应的图片序号，以及因关闭图片输入或超出张数上限没能附上的张数。 */
+function screenshotBlock(total: number, imageIndexes: readonly number[], imageInput: boolean): string {
+  if (!imageIndexes.length) {
+    return imageInput
+      ? `【用户附了 ${total} 张截图，但图片数量已达上限，未能附上】`
+      : `【用户附了 ${total} 张截图，但当前模型未开启图片输入，看不到截图内容】`;
+  }
+  const attached = imageIndexes.map((index, order) => `截图 ${order + 1} 见图片 ${index}`).join('；');
+  const omitted = total - imageIndexes.length;
+  return `【用户截图：${attached}${omitted ? `；另有 ${omitted} 张超出图片数量上限未附上` : ''}】`;
 }
 
 /** 最近原文用户消息里是否已引用当前页（连续段）。返回段首那一行的 id。 */
@@ -177,6 +196,7 @@ interface AssembleOptions {
   maxImages: number;
   memorySection: string;
   memoryTools: { write: boolean; recall: boolean };
+  screenshots: readonly string[];
 }
 
 function assemble(
@@ -250,6 +270,19 @@ function assemble(
       if (!clipped) break;
       sections.push(materialBlock(item.pageNumber, clipped, null));
     }
+  }
+  // 提问附带的截图与课件页图片共用 MODEL_MAX_IMAGES；放不下或关闭图片输入时只用文字告诉模型。
+  const screenshots = request.kind === 'question' ? options.screenshots : [];
+  if (screenshots.length) {
+    const room = options.imageInput ? Math.max(0, maxImages - imageCount) : 0;
+    const indexes: number[] = [];
+    for (const screenshot of screenshots.slice(0, room)) {
+      currentImages.push(screenshot);
+      indexes.push(nextImage);
+      nextImage += 1;
+      imageCount += 1;
+    }
+    sections.push(screenshotBlock(screenshots.length, indexes, options.imageInput));
   }
   // Material labels, the explain trigger and earlier turns may be Chinese; restate the UI language right before
   // the user's words so the answer follows it.
@@ -470,6 +503,7 @@ export async function prepareChatContext(db: Db, options: PrepareChatContextOpti
       write: Boolean(capabilities.memory && capabilities.toolCalls),
       recall: Boolean(capabilities.personalization && capabilities.toolCalls),
     },
+    screenshots: options.screenshots ?? [],
   };
   const trim: TrimOptions = {
     db, budget, modelId: options.modelId, contextLimit: options.contextWindowTokens,

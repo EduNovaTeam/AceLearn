@@ -9,12 +9,13 @@
 //   chatPanel: import('../layout/panels.js').PanelPreferences|null }} AppSettings
 // @typedef {{ id: string, documentId: string, sequence: number, role: 'user'|'assistant', pageNumber: number,
 //   kind: RequestKind, content: string, status: MessageStatus, requestId: string, error?: string,
-//   reasoning?: string, quotes?: import('./quotes.js').Quote[] }} LearningMessage
+//   reasoning?: string, quotes?: import('./quotes.js').Quote[], attachments?: string[] }} LearningMessage
+//   `attachments`：随提问发送的截图 id（/api/learning/sessions/:id/attachments/:attachmentId）。
 // @typedef {{ pageNumber: number, text: string, image?: string }} PageMaterial
 // @typedef {{ sessionId: string, sessionTitle?: string, documentId: string, requestId: string,
 //   pageNumber: number, totalPages: number, kind: RequestKind, input: string,
 //   currentPage: PageMaterial & { image: string }, nearbyPages: PageMaterial[],
-//   history: LearningMessage[] }} ChatRequest
+//   history: LearningMessage[], attachments?: string[] }} ChatRequest
 
 export function validPage(value, totalPages) {
   if (typeof value === 'string' && !/^\d+$/.test(value.trim())) return null

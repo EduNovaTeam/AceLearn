@@ -161,6 +161,22 @@ describe('questions and quotes', () => {
     expect(controller.getSnapshot().messages[0].quotes).toEqual([quote])
   })
 
+  it('stores screenshot ids on the question and sends them with that question only', async () => {
+    const { controller, dependencies: deps } = await setup()
+    await controller.send('截图里是什么？', 'question', { attachments: ['a1', 'a2'] })
+    expect(controller.getSnapshot().messages[0].attachments).toEqual(['a1', 'a2'])
+    expect(vi.mocked(deps.stream).mock.calls[0][0].attachments).toEqual(['a1', 'a2'])
+
+    await controller.send('再问一句')
+    const next = vi.mocked(deps.stream).mock.calls[1][0]
+    expect(next).not.toHaveProperty('attachments')
+    expect(next.history.find(message => message.role === 'user')).not.toHaveProperty('attachments')
+
+    await controller.send('讲解本页', 'explain', { attachments: ['a3'] })
+    expect(vi.mocked(deps.stream).mock.calls[2][0]).not.toHaveProperty('attachments')
+    expect(controller.getSnapshot().messages.at(-2)).not.toHaveProperty('attachments')
+  })
+
   it('explains the requested page and never forwards quotes to an explanation', async () => {
     const { controller, dependencies: deps } = await setup()
     controller.focusPage(2)

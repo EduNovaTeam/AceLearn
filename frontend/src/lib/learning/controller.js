@@ -192,8 +192,9 @@ export class LearningController {
   /**
    * @param {string} text
    * @param {'question'|'explain'} kind
-   * @param {{ page?: number, quotes?: import('./quotes.js').Quote[] }} [options]
-   *   page defaults to the focused page; quotes are stored with the question and prepended to its model input.
+   * @param {{ page?: number, quotes?: import('./quotes.js').Quote[], attachments?: string[] }} [options]
+   *   page defaults to the focused page; quotes are stored with the question and prepended to its model input;
+   *   attachments are the ids of uploaded screenshots, stored with the question and sent to the model with it.
    */
   async send(text, kind = 'question', options = {}) {
     const workspace = this.snapshot.workspace
@@ -202,6 +203,7 @@ export class LearningController {
     if (validPage(page, workspace.totalPages) === null) return
     text = text.trim()
     const quotes = kind === 'question' ? storedQuotes(options.quotes) : []
+    const attachments = kind === 'question' ? [...(options.attachments ?? [])] : []
     const input = composeInput(text, quotes)
     if (!text || input.length > 4000) {
       this.reportError(t('workbench.invalidQuestion'))
@@ -227,7 +229,8 @@ export class LearningController {
     const sequence = this.records.reduce((max, message) => Math.max(max, message.sequence), -1) + 1
     const common = { documentId: workspace.documentId, pageNumber: page, kind, requestId: id }
     const user = {
-      ...common, id: crypto.randomUUID(), sequence, role: 'user', content: text, status: 'completed', ...(quotes.length ? { quotes } : {}),
+      ...common, id: crypto.randomUUID(), sequence, role: 'user', content: text, status: 'completed',
+      ...(quotes.length ? { quotes } : {}), ...(attachments.length ? { attachments } : {}),
     }
     const answer = { ...common, id: request.answerId, sequence: sequence + 1, role: 'assistant', content: '', status: 'pending' }
     this.records = [...this.records, user, answer]
@@ -243,7 +246,7 @@ export class LearningController {
       const session = this.dependencies.session?.() ?? this.session
       await this.dependencies.stream({
         sessionId: session?.id ?? '', ...(session?.title ? { sessionTitle: session.title } : {}),
-        ...snapshot, requestId: id, ...material, history,
+        ...snapshot, requestId: id, ...material, history, ...(attachments.length ? { attachments } : {}),
       }, request.abort.signal, content => {
         if (!this.isCurrent(request)) return
         request.content = content

@@ -2,12 +2,14 @@
  * Electron main process: resolve the data directory, start the local server on 127.0.0.1 and show it in one window.
  *
  * The server is the same one used by `npm run dev`; the window only loads its origin. External links open in the
- * system browser, everything else (new windows, permissions, foreign navigation) is denied.
+ * system browser, everything else (new windows, permissions, foreign navigation) is denied. The preload script gives
+ * the page one capability: capturing a region of the window (the chat's screenshot button).
  */
-import { app, BrowserWindow, dialog, Menu, session, shell, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell, type MenuItemConstructorOptions } from 'electron';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startServer, type RunningServer } from '@/server/index';
+import { CAPTURE_CHANNEL, captureRegion } from './capture';
 import { resolveDataDir } from './paths';
 
 const PORT_FILE = 'port';
@@ -75,7 +77,10 @@ function openWindow(origin: string): void {
     minHeight: 640,
     show: false,
     autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+    webPreferences: {
+      preload: join(import.meta.dirname, 'preload.cjs'),
+      contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
+    },
   });
   const isExternal = (url: string) => /^https?:/i.test(url) && !url.startsWith(`${origin}/`);
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -92,6 +97,17 @@ function openWindow(origin: string): void {
   void window.loadURL(`${origin}/`);
 }
 
+/** Screenshots are taken only for the app page itself (main frame of our window, served from our origin). */
+function handleCapture(origin: string): void {
+  ipcMain.handle(CAPTURE_CHANNEL, (event, rect: unknown) => {
+    const frame = event.senderFrame;
+    if (!window || event.sender !== window.webContents || !frame || frame.parent || !frame.url.startsWith(`${origin}/`)) {
+      throw new Error('Capture is not allowed here.');
+    }
+    return captureRegion(event.sender, rect);
+  });
+}
+
 async function start(): Promise<void> {
   // Code blocks have a copy button; nothing else needs a permission.
   session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => {
@@ -99,6 +115,7 @@ async function start(): Promise<void> {
   });
   installMenu();
   server = await launchServer();
+  handleCapture(server.url);
   openWindow(server.url);
 }
 

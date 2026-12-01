@@ -3,11 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_MODEL, type ModelConfig } from '@/lib/settings';
 import { parseMessageContent } from '@/server/chat/store';
+import { saveAttachment } from '@/server/learning/attachments';
 import { createSession, newSessionInput } from '@/server/learning/store';
 import { saveMemoryChunk, upsertProfileFact } from '@/server/memory/repository';
 import { createTestServer, DONE, chunk, pdfBytes, startModelStub, textChunk, toolCallChunk, writeSse, type ModelStub, type TestServer } from './helpers';
 
 const image = 'data:image/png;base64,iVBORw0KGgo=';
+const SCREENSHOT = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+const screenshotUrl = `data:image/png;base64,${Buffer.from(SCREENSHOT).toString('base64')}`;
 let server: TestServer;
 let stub: ModelStub | undefined;
 let sessionId: string;
@@ -79,6 +82,17 @@ function requestBody(index: number): UpstreamBody {
   if (!request) throw new Error(`缺少第 ${index} 次上游请求`);
   return request.body as UpstreamBody;
 }
+
+type Part = { type: string; text?: string; image_url?: { url: string } };
+
+/** Content parts of the last user message of an upstream request. */
+function lastUserParts(body: UpstreamBody): Part[] {
+  const message = [...(body.messages ?? [])].reverse().find(item => item.role === 'user');
+  return typeof message?.content === 'string' ? [{ type: 'text', text: message.content }] : (message?.content ?? []) as Part[];
+}
+
+const imagesOf = (parts: Part[]) => parts.filter(part => part.type === 'image_url').map(part => part.image_url?.url);
+const textOf = (parts: Part[]) => parts.filter(part => part.type === 'text').map(part => part.text).join('\n');
 
 describe('POST /api/chat', () => {
   it('rejects invalid requests before calling a model', async () => {
@@ -316,5 +330,66 @@ describe('POST /api/chat', () => {
     await reader.cancel().catch(() => undefined);
     await vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({ role: 'assistant', status: 'stopped' }));
     await vi.waitFor(() => expect(upstreamClosed).toBe(true));
+  });
+
+  it('sends the question\'s screenshots as images after the page image and keeps only a note in the model context', async () => {
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('看到截图了'), chunk({}, 'stop'), DONE]));
+    await configure(stub.url);
+    const first = saveAttachment(server.db, server.dataDir, sessionId, SCREENSHOT);
+    const second = saveAttachment(server.db, server.dataDir, sessionId, SCREENSHOT);
+    const response = await chat(payload({ attachments: [first.id, second.id] }));
+    expect(await response.text()).toContain('看到截图了');
+    const parts = lastUserParts(requestBody(0));
+    expect(imagesOf(parts)).toEqual([image, screenshotUrl, screenshotUrl]);
+    expect(textOf(parts)).toContain('【用户截图：截图 1 见图片 2；截图 2 见图片 3】');
+    await vi.waitFor(() => expect(chatMessages()[0]).toMatchObject({
+      role: 'user', text: '本页是什么？\n【附截图 2 张，仅随这条提问发送】',
+    }));
+  });
+
+  it('shares MODEL_MAX_IMAGES between the page image and the screenshots', async () => {
+    vi.stubEnv('MODEL_MAX_IMAGES', '2');
+    try {
+      stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('好的'), chunk({}, 'stop'), DONE]));
+      await configure(stub.url);
+      const ids = [SCREENSHOT, SCREENSHOT].map(content => saveAttachment(server.db, server.dataDir, sessionId, content).id);
+      expect(await (await chat(payload({ attachments: ids }))).text()).toContain('好的');
+      const parts = lastUserParts(requestBody(0));
+      expect(imagesOf(parts)).toEqual([image, screenshotUrl]);
+      expect(textOf(parts)).toContain('【用户截图：截图 1 见图片 2；另有 1 张超出图片数量上限未附上】');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('tells a text-only question model that screenshots were attached without sending them', async () => {
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('看不到图片'), chunk({}, 'stop'), DONE]));
+    await configure(stub.url, { imageInput: false });
+    const shot = saveAttachment(server.db, server.dataDir, sessionId, SCREENSHOT);
+    expect(await (await chat(payload({ attachments: [shot.id] }))).text()).toContain('看不到图片');
+    const parts = lastUserParts(requestBody(0));
+    expect(imagesOf(parts)).toEqual([]);
+    expect(textOf(parts)).toContain('【用户附了 1 张截图，但当前模型未开启图片输入，看不到截图内容】');
+  });
+
+  it('rejects unknown or foreign screenshots and screenshots on an explanation before calling the model', async () => {
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [DONE]));
+    await configure(stub.url);
+    const missing = await chat(payload({ attachments: [randomUUID()] }));
+    expect(missing.status).toBe(404);
+    expect((await missing.json() as { error: string }).error).toBe('截图不存在或已被删除。');
+
+    const otherSession = randomUUID();
+    createSession(server.db, server.dataDir, newSessionInput({
+      id: otherSession, documentId: randomUUID(), title: '别的课件', fileName: 'other.pdf', fileType: 'pdf', totalPages: 3,
+    }), pdfBytes());
+    const foreign = saveAttachment(server.db, server.dataDir, otherSession, SCREENSHOT);
+    expect((await chat(payload({ attachments: [foreign.id] }))).status).toBe(404);
+
+    const own = saveAttachment(server.db, server.dataDir, sessionId, SCREENSHOT);
+    expect((await chat(payload({ kind: 'explain', input: '讲解本页', attachments: [own.id] }))).status).toBe(400);
+    expect((await chat(payload({ attachments: [own.id, own.id] }))).status).toBe(400);
+    expect(stub.requests).toHaveLength(0);
+    expect(chatMessages()).toEqual([]);
   });
 });

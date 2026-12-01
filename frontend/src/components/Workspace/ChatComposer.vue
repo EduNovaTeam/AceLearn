@@ -1,12 +1,15 @@
 <!--
-  Capsule chat input on Naive UI controls: one pill row [textarea][send] that switches to the stacked
-  two-row layout when the text wraps or the panel is narrow. Enter sends,
-  Shift+Enter inserts a newline, IME composition never sends; while an answer
-  streams the send button becomes the stop button. Attachments are not
-  supported here (no add button, no file drop) — quotes come from the preview and the explanation.
+  Capsule chat input on Naive UI controls: one pill row [leading][textarea][send] that switches to the stacked
+  two-row layout when the text wraps or the panel is narrow (text on top, leading and send below). Enter sends,
+  Shift+Enter inserts a newline, IME composition never sends; while an answer streams the send button becomes the
+  stop button. No file attachments (no add button, no file drop): quotes come from the preview and the explanation,
+  and the `leading` slot holds the screenshot button.
 -->
 <template>
-  <div ref="composerRef" class="composer glass-surface" :class="{ stacked: isStacked }">
+  <div ref="composerRef" class="composer glass-surface" :class="{ stacked: isStacked, 'has-leading': !!$slots.leading }">
+    <div v-if="$slots.leading" class="leading">
+      <slot name="leading" />
+    </div>
     <div class="ta-wrap">
       <n-input
         ref="inputRef"
@@ -151,9 +154,10 @@ defineExpose({ focus })
   transition: border-radius 200ms ease, padding 200ms ease;
 }
 .composer:focus-within { border-color: var(--nw-primary); }
+.composer.has-leading { padding-left: 8px; }
 .composer.stacked {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: auto 1fr auto;
   grid-template-rows: auto auto;
   align-items: center;
   border-radius: 18px;
@@ -162,7 +166,9 @@ defineExpose({ focus })
   column-gap: 8px;
 }
 .composer.stacked .ta-wrap { grid-column: 1 / -1; grid-row: 1; width: 100%; }
-.composer.stacked .controls { grid-column: 2; grid-row: 2; justify-self: end; }
+.composer.stacked .leading { grid-column: 1; grid-row: 2; justify-self: start; }
+.composer.stacked .controls { grid-column: 3; grid-row: 2; justify-self: end; }
+.leading { display: inline-flex; align-items: center; flex: 0 0 auto; }
 .ta-wrap {
   position: relative;
   flex: 1 1 auto;

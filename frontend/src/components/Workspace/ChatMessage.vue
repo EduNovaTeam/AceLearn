@@ -1,8 +1,8 @@
 <!--
   One chat message: the assistant reply is a document block (spinner + rotating
   thinking label + skeleton until the first token), the user message is a
-  right-aligned tinted bubble with its quotes above it (attachment position) and,
-  below it on the right as plain text, the page it was asked about.
+  right-aligned tinted bubble with its quotes and screenshots above it (attachment
+  position) and, below it on the right as plain text, the page it was asked about.
   The default slot renders under the assistant reply.
 -->
 <template>
@@ -20,13 +20,14 @@
       <slot />
     </div>
     <div v-else class="user-col">
-      <div v-if="quotes.length" class="attachment-row">
+      <div v-if="quotes.length || screenshots.length" class="attachment-row">
         <QuoteChip
           v-for="quote in quotes"
           :key="quote.id"
           :quote="quote"
           @open="(item) => emit('reveal-quote', item)"
         />
+        <ScreenshotThumb v-for="(src, index) in screenshots" :key="src" :src="src" :index="index + 1" />
       </div>
       <div class="bubble">
         <div class="user-text">{{ content }}</div>
@@ -53,6 +54,7 @@ import MarkdownContent from './MarkdownContent.vue'
 import GenerationFeedback from './GenerationFeedback.vue'
 import QuoteChip from './QuoteChip.vue'
 import ReasoningSection from './ReasoningSection.vue'
+import ScreenshotThumb from './ScreenshotThumb.vue'
 
 const props = defineProps({
   role: { type: String, required: true },
@@ -64,6 +66,8 @@ const props = defineProps({
   status: { type: String, required: true },
   error: { type: String, default: undefined },
   quotes: { type: Array, default: () => [] },
+  /** Image addresses of the screenshots sent with this question. */
+  screenshots: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['reveal-page', 'reveal-quote'])
 

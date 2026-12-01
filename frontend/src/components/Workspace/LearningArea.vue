@@ -5,6 +5,9 @@
   columns can be resized and collapsed. Owns the pending quotes shared by all
   three: a selection on a page or in the explanation adds a quote, the chat
   shows and sends them, and quote chips / page labels reveal their source.
+  Also owns the pending screenshots: in the desktop app the composer's screenshot
+  button opens a region overlay over this area; the framed part of the window is
+  captured, uploaded and sent with the next question.
 -->
 <template>
   <div ref="root" class="learning-area" data-testid="learning-area">
@@ -61,11 +64,18 @@
         :focused-page="workspace.currentPage"
         :streaming="asking"
         :disabled="disabled"
+        :session-id="app.activeSessionId"
+        :screenshots-enabled="!!capture"
+        :screenshots="screenshots"
+        :capture-blocked="captureBlocked"
+        :capturing="capturing"
         @send="onSend"
         @stop="controller.stop('question')"
         @reveal-page="revealPage"
         @reveal-quote="revealQuote"
         @remove-quote="removeQuote"
+        @capture="openScreenshot"
+        @remove-screenshot="removeScreenshot"
       />
     </SidePanel>
     <div
@@ -81,6 +91,12 @@
         {{ t('chat.quoteSelection') }}
       </n-button>
     </div>
+    <RegionScreenshotOverlay
+      v-if="screenshotActive"
+      :root="root"
+      @confirm="onScreenshotConfirm"
+      @cancel="screenshotActive = false"
+    />
   </div>
 </template>
 
@@ -89,12 +105,15 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon, useMessage } from 'naive-ui'
 import { ChatbubbleEllipsesOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
+import { apiDeleteAttachment, apiUploadAttachment, attachmentUrl } from '@/api/Index.js'
+import { useAppSettings } from '@/composables/useAppSettings.js'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import { useQuoteSelection } from '@/composables/useQuoteSelection.js'
 import { pageExplanation } from '@/lib/learning/explanations.js'
 import {
   FLASH_HIGHLIGHT, MAX_QUOTES, paintHighlight, QUOTE_HIGHLIGHT, resolveQuote, sameQuote,
 } from '@/lib/learning/quotes.js'
+import { desktopCapture, MAX_SCREENSHOTS, questionAcceptsImages } from '@/lib/learning/screenshots.js'
 import { CHAT_PANEL, EXPLANATION_PANEL, panelLayout } from '@/lib/layout/panels.js'
 import { targetLanguage } from '@/lib/translation/languages.js'
 import { PreviewTranslator } from '@/lib/translation/translator.js'
@@ -102,6 +121,7 @@ import DocumentPreview from './DocumentPreview.vue'
 import PageExplanation from './PageExplanation.vue'
 import SidePanel from './SidePanel.vue'
 import LearningChat from './LearningChat.vue'
+import RegionScreenshotOverlay from './RegionScreenshotOverlay.vue'
 
 const props = defineProps({
   coordinator: { type: Object, required: true },
@@ -214,12 +234,75 @@ async function revealQuote(quote) {
 
 function revealPage(page) { void preview.value?.revealPage(page) }
 
+// ── Screenshots (desktop app) ────────────────────────────────────────────
+const capture = desktopCapture()
+const { settings: appSettings } = useAppSettings()
+/** Screenshots uploaded for the next question: [{ id, url }]. */
+const screenshots = ref([])
+const screenshotActive = ref(false)
+/** Capturing or uploading a screenshot (the composer button spins). */
+const capturing = ref(false)
+let disposed = false
+const captureBlocked = computed(() => {
+  if (!questionAcceptsImages(appSettings.value)) return t('chat.screenshotNoImageInput')
+  if (screenshots.value.length >= MAX_SCREENSHOTS) return t('chat.screenshotLimit', { count: MAX_SCREENSHOTS })
+  return ''
+})
+
+function openScreenshot() {
+  if (!capture || disabled.value || captureBlocked.value || capturing.value) return
+  // A pending 「引用」 button or selection would sit on top of the frame.
+  selection.dismiss()
+  window.getSelection()?.removeAllRanges()
+  screenshotActive.value = true
+}
+
+/** The overlay has hidden itself: capture the framed part of the window, close it, then upload the image. */
+async function onScreenshotConfirm(rect) {
+  const sessionId = props.app.activeSessionId
+  capturing.value = true
+  let image = null
+  try {
+    image = await capture(rect)
+  } catch {
+    message.error(t('chat.screenshotFailed'))
+  }
+  screenshotActive.value = false
+  try {
+    if (!image) return
+    const attachment = await apiUploadAttachment(sessionId, new Blob([image.data], { type: image.mediaType }))
+    if (disposed) {
+      discardScreenshot(sessionId, attachment.id)
+      return
+    }
+    screenshots.value = [...screenshots.value, { id: attachment.id, url: attachmentUrl(sessionId, attachment.id) }]
+    if (props.app.chatPanel.collapsed) props.coordinator.setChatPanel({ collapsed: false })
+  } catch (error) {
+    if (!disposed) message.error(error.message)
+  } finally {
+    capturing.value = false
+  }
+}
+
+// Deleting an unsent screenshot is housekeeping: whatever fails here is removed by the server's start-up sweep.
+function discardScreenshot(sessionId, id) {
+  apiDeleteAttachment(sessionId, id).catch(() => {})
+}
+
+function removeScreenshot(item) {
+  screenshots.value = screenshots.value.filter(entry => entry.id !== item.id)
+  discardScreenshot(props.app.activeSessionId, item.id)
+}
+
 // ── Chat ─────────────────────────────────────────────────────────────────
 function onSend(text) {
-  void controller.send(text, 'question', { quotes: quotes.value })
-  // send() publishes synchronously once it accepts the question; only then are the quotes consumed.
+  void controller.send(text, 'question', { quotes: quotes.value, attachments: screenshots.value.map(item => item.id) })
+  // send() publishes synchronously once it accepts the question; only then are the quotes and screenshots consumed.
   const accepted = controller.getSnapshot()
-  if (accepted.phases.question !== 'idle') quotes.value = []
+  if (accepted.phases.question !== 'idle') {
+    quotes.value = []
+    screenshots.value = []
+  }
 }
 
 async function onChatToggled(collapsed) {
@@ -240,6 +323,8 @@ onMounted(() => {
   void translator.check()
 })
 onBeforeUnmount(() => {
+  disposed = true
+  for (const item of screenshots.value) discardScreenshot(props.app.activeSessionId, item.id)
   observer?.disconnect()
   clearTimeout(flashTimer)
   translator.destroy()

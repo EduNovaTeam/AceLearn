@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { h } from 'vue'
 import { locale } from '@/i18n/Index.js'
 import ChatComposer from '@/components/Workspace/ChatComposer.vue'
 import ChatMessage from '@/components/Workspace/ChatMessage.vue'
@@ -90,6 +91,15 @@ describe('ChatComposer', () => {
     expect(wrapper.findAll('button')).toHaveLength(1)
     expect(wrapper.find('input[type="file"]').exists()).toBe(false)
   })
+
+  it('puts the leading slot (the screenshot button) left of the textarea', () => {
+    const wrapper = mount(ChatComposer, { slots: { leading: () => h('button', { class: 'lead' }, '截图') }, attachTo: document.body })
+    mounted.push(wrapper)
+    const composer = wrapper.find('.composer')
+    expect(composer.classes()).toContain('has-leading')
+    expect(composer.element.firstElementChild.classList.contains('leading')).toBe(true)
+    expect(composer.element.firstElementChild.nextElementSibling.classList.contains('ta-wrap')).toBe(true)
+  })
 })
 
 describe('ChatMessage', () => {
@@ -117,6 +127,20 @@ describe('ChatMessage', () => {
 
     await wrapper.findAll('.quote-chip-open')[1].trigger('click')
     expect(wrapper.emitted('reveal-quote')).toEqual([[quote('q2')]])
+  })
+
+  it('shows sent screenshots after the quotes above the bubble', () => {
+    const wrapper = mountView(ChatMessage, {
+      role: 'user', content: '截图里是什么？', pageNumber: 2, status: 'completed',
+      quotes: [quote('q1')], screenshots: ['/shots/a', '/shots/b'],
+    })
+    const row = wrapper.find('.attachment-row')
+    expect(row.findAllComponents(QuoteChip)).toHaveLength(1)
+    const shots = row.findAll('[data-testid="message-screenshot"]')
+    expect(shots.map(shot => shot.find('img').attributes('src'))).toEqual(['/shots/a', '/shots/b'])
+    expect(shots[1].find('img').attributes('alt')).toBe('截图 2')
+    expect(row.element.lastElementChild).toBe(shots[1].element)
+    expect(shots[0].find('.shot-remove').exists()).toBe(false)
   })
 
   it('waits for the first assistant token with generation feedback and a skeleton', () => {
@@ -270,5 +294,35 @@ describe('LearningChat', () => {
     const wrapper = mountView(LearningChat, { messages: [] })
     expect(wrapper.text()).toContain('有什么想问的？')
     expect(wrapper.findAll('[data-testid="message"]')).toHaveLength(0)
+  })
+
+  it('offers the screenshot button on the composer only when enabled, and only while it may be used', async () => {
+    const plain = mountView(LearningChat, { messages: [] })
+    expect(plain.find('[data-testid="composer-capture"]').exists()).toBe(false)
+
+    const wrapper = mountView(LearningChat, { messages: [], screenshotsEnabled: true })
+    const button = () => wrapper.find('[data-testid="composer-capture"]')
+    expect(button().attributes('aria-label')).toBe('截图')
+    expect(button().attributes('disabled')).toBeUndefined()
+    await button().trigger('click')
+    expect(wrapper.emitted('capture')).toHaveLength(1)
+
+    await wrapper.setProps({ captureBlocked: '提问模型未开启图片输入，无法附带截图' })
+    expect(button().attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ captureBlocked: '', disabled: true })
+    expect(button().attributes('disabled')).toBeDefined()
+  })
+
+  it('shows pending screenshots after the quotes, links sent ones to the session and removes pending ones on request', async () => {
+    const shot = { id: 's1', url: '/api/learning/sessions/x/attachments/s1' }
+    const sent = { id: 'u', role: 'user', kind: 'question', content: '看这里', pageNumber: 2, status: 'completed', attachments: ['a1'] }
+    const wrapper = mountView(LearningChat, { messages: [sent], quotes: [quote], screenshots: [shot], sessionId: 'session-1', screenshotsEnabled: true })
+    const pending = wrapper.find('[data-testid="pending-quotes"]')
+    expect(pending.findAll('.quote-chip, .shot').map(chip => chip.attributes('data-testid'))).toEqual(['quote-chip', 'screenshot-chip'])
+    expect(pending.find('[data-testid="screenshot-chip"] img').attributes('src')).toBe(shot.url)
+    expect(wrapper.find('[data-testid="message-screenshot"] img').attributes('src')).toBe('/api/learning/sessions/session-1/attachments/a1')
+
+    await pending.find('.shot-remove').trigger('click')
+    expect(wrapper.emitted('remove-screenshot')).toEqual([[shot]])
   })
 })

@@ -4,13 +4,15 @@
  * - 会话 id、课件 documentId、消息 id 都由浏览器生成（crypto.randomUUID），服务端只校验格式。
  * - 每个会话恰好一份课件原件（<dataDir>/documents/<id>.<pdf|pptx|docx>）；列表、搜索、打开会话都不读原件。
  * - last_used_at：创建、打开、改名、保存阅读位置或消息时刷新。
- * - 删除会话同时删除课件文件、界面消息与模型上下文（外键级联）。
+ * - 提问的界面消息按 id 引用随它发送的截图（见 attachments.ts），截图必须属于同一会话。
+ * - 删除会话同时删除课件文件、截图文件、界面消息与模型上下文（外键级联）。
  */
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { documentsDir, type Db } from '@/server/db';
+import { MAX_QUESTION_SCREENSHOTS, type ImageMediaType } from '@/lib/images';
+import { attachmentPath, documentsDir, type Db } from '@/server/db';
 import { isTranslationLanguage } from './languages';
 
 export const DOCUMENT_MIME = {
@@ -58,12 +60,14 @@ const Quote = z.object({
   id: z.string().max(64), text: z.string().max(600), kind: z.enum(['page', 'explanation']), page: Page, start: Offset,
   length: Offset, messageId: Uuid.optional(), layer: z.literal('translation').optional(),
 });
+/** 随提问发送的截图 id（见 attachments.ts）。 */
+const Attachments = z.array(Uuid).max(MAX_QUESTION_SCREENSHOTS);
 /** 浏览器提交的一条界面消息（形状同前端 LearningMessage）。 */
 const Message = z.object({
   id: Uuid, documentId: Uuid, sequence: z.number().int().min(0).max(1_000_000), role: z.enum(['user', 'assistant']),
   pageNumber: Page, kind: z.enum(['explain', 'question']), content: z.string().max(MAX_MESSAGE_LENGTH),
   status: z.enum(['pending', 'streaming', 'completed', 'stopped', 'error']), requestId: Uuid,
-  error: z.string().max(2_000).optional(), quotes: z.array(Quote).max(4).optional(),
+  error: z.string().max(2_000).optional(), quotes: z.array(Quote).max(4).optional(), attachments: Attachments.optional(),
   reasoning: z.string().max(200_000).optional(),
 });
 
@@ -161,12 +165,14 @@ function messageView(row: Record<string, unknown>, documentId: string): MessageV
       quotes = parsed.success ? parsed.data : undefined;
     } catch { quotes = undefined; }
   }
+  const attachments = storedJson(Attachments, row['attachments_json']);
   return {
     id: String(row['id']), documentId, sequence: Number(row['sequence']), role: row['role'] as MessageView['role'],
     pageNumber: Number(row['page_number']), kind: row['kind'] as MessageView['kind'], content: String(row['content']),
     status: row['status'] as MessageView['status'], requestId: String(row['request_id']),
     ...(typeof row['error'] === 'string' && row['error'] ? { error: row['error'] } : {}),
     ...(quotes?.length ? { quotes } : {}),
+    ...(attachments?.length ? { attachments } : {}),
     ...(typeof row['reasoning'] === 'string' && row['reasoning'] ? { reasoning: row['reasoning'] } : {}),
   };
 }
@@ -251,7 +257,7 @@ export function openSession(db: Db, sessionId: string, now = Date.now()): {
     if (!row) return null;
     const documentId = String(row.document_id);
     const messages = db.all(
-      `SELECT id, sequence, role, page_number, kind, content, quotes_json, reasoning, status, error, request_id
+      `SELECT id, sequence, role, page_number, kind, content, quotes_json, attachments_json, reasoning, status, error, request_id
        FROM messages WHERE session_id = ? ORDER BY sequence ASC, id ASC`,
       [sessionId],
     );
@@ -311,7 +317,7 @@ export function savePosition(db: Db, sessionId: string, documentId: unknown, pag
   });
 }
 
-/** 写入/覆盖一批界面消息；消息一经写入就固定归属于该会话。 */
+/** 写入/覆盖一批界面消息；消息一经写入就固定归属于该会话，引用的截图也必须属于该会话。 */
 export function saveMessages(db: Db, sessionId: string, values: unknown, now = Date.now()): number {
   const messages = parse(z.array(Message).max(MAX_MESSAGES_PER_WRITE), values, '消息内容无效。');
   return db.transaction(() => {
@@ -319,17 +325,25 @@ export function saveMessages(db: Db, sessionId: string, values: unknown, now = D
     for (const message of messages) {
       if (message.documentId !== session.documentId) throw new LearningConflictError('消息不属于当前会话。');
       if (message.pageNumber > session.totalPages) throw new LearningInputError('页码无效。');
+      const attachments = message.attachments ?? [];
+      if (attachments.length && (message.role !== 'user' || message.kind !== 'question')) throw new LearningInputError('消息内容无效。');
+      for (const id of attachments) {
+        if (!db.get('SELECT 1 FROM attachments WHERE id = ? AND session_id = ?', [id, sessionId])) {
+          throw new LearningConflictError('截图不属于当前会话。');
+        }
+      }
       const { changes } = db.run(
-        `INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, quotes_json, reasoning, status, error,
-           request_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, quotes_json, attachments_json, reasoning,
+           status, error, request_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET sequence = excluded.sequence, role = excluded.role, page_number = excluded.page_number,
-           kind = excluded.kind, content = excluded.content, quotes_json = excluded.quotes_json, reasoning = excluded.reasoning,
-           status = excluded.status, error = excluded.error, request_id = excluded.request_id, updated_at = excluded.updated_at
+           kind = excluded.kind, content = excluded.content, quotes_json = excluded.quotes_json,
+           attachments_json = excluded.attachments_json, reasoning = excluded.reasoning, status = excluded.status,
+           error = excluded.error, request_id = excluded.request_id, updated_at = excluded.updated_at
          WHERE messages.session_id = excluded.session_id`,
         [message.id, sessionId, message.sequence, message.role, message.pageNumber, message.kind, message.content,
-          message.quotes?.length ? JSON.stringify(message.quotes) : null, message.reasoning || null, message.status,
-          message.error || null, message.requestId, now],
+          message.quotes?.length ? JSON.stringify(message.quotes) : null, attachments.length ? JSON.stringify(attachments) : null,
+          message.reasoning || null, message.status, message.error || null, message.requestId, now],
       );
       if (!changes) throw new LearningConflictError('消息归属不可修改。');
     }
@@ -338,13 +352,15 @@ export function saveMessages(db: Db, sessionId: string, values: unknown, now = D
   });
 }
 
-/** 删除会话、课件原件、界面消息与模型上下文（外键级联）。 */
+/** 删除会话、课件原件、截图、界面消息与模型上下文（外键级联）。 */
 export function deleteSession(db: Db, dataDir: string, sessionId: string): void {
   if (!isUuid(sessionId)) throw new LearningNotFoundError('会话不存在。');
   const row = db.get<{ file_type: DocumentType }>('SELECT file_type FROM sessions WHERE id = ?', [sessionId]);
   if (!row) throw new LearningNotFoundError('会话不存在。');
+  const attachments = db.all<{ id: string; media_type: ImageMediaType }>('SELECT id, media_type FROM attachments WHERE session_id = ?', [sessionId]);
   db.run('DELETE FROM sessions WHERE id = ?', [sessionId]);
   removeDocument(dataDir, sessionId, row.file_type);
+  for (const attachment of attachments) rmSync(attachmentPath(dataDir, attachment.id, attachment.media_type), { force: true });
 }
 
 const SNIPPET_RADIUS = 40;

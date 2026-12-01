@@ -32,4 +32,6 @@ export interface ChatRequest {
   /** 当前页上下最多 5 页（不含当前页）：explain 会随轮下发；question 只进 read_pages 注册表。 */
   nearbyPages: PageMaterial[];
   history: LearningMessage[];
+  /** 随提问发送的截图 id（对话输入框的「截图」，最多 3 张，服务端按会话读取图片）；讲解不带。 */
+  attachments?: string[];
 }

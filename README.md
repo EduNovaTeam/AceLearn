@@ -70,6 +70,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 
 - Every question is bound to the page it was asked on
 - Select text in the preview or in an explanation and click **Quote**; up to 4 quotes are sent with the question
+- The screenshot button on the left of the input box dims the learning area: drag to frame any part of it (the preview, an explanation, the chat) and confirm; up to 3 screenshots go with the question as images. The button is disabled when the question model does not accept images
 - When the model needs more context it can read the text of up to 5 pages before or after the current one through a tool call, with at most two model requests per question
 - With a thinking model, the reasoning is saved with the answer and shown collapsed above it as **Reasoning**
 - Long conversations are compacted: older turns are summarized once the history exceeds its budget, and the latest turns stay verbatim
@@ -158,6 +159,7 @@ The data directory holds:
 
 - `deckrush.db` — SQLite database: sessions, explanations and messages (with the model's reasoning), translations, learning memory and settings (including API keys)
 - `documents/` — the original courseware files
+- `attachments/` — screenshots sent with questions (removed with their session; screenshots never sent are cleaned up on the next start)
 - `browser/` — the window's browser profile
 - `port` — the last local port, reused so the window keeps its cached theme and language
 
@@ -192,7 +194,7 @@ Under **Feature models**, each feature can pick a model from a dropdown. Every f
 
 | Switch | When off |
 | --- | --- |
-| Supports image input (per model) | Only page text is sent, no screenshot; scanned courseware cannot be explained |
+| Supports image input (per model) | Only page text is sent, no page screenshot; scanned courseware cannot be explained, and questions cannot carry screenshots |
 | Supports tool calls (per model) | Nearby pages' text is attached to the question and the model is called once; the model cannot save or look up memory |
 | Context compaction (Settings → Model) | History is no longer summarized; only the latest complete turns within budget are kept |
 | Record learning memory (Settings → Memory) | No memory is extracted from conversations, and the model cannot add, edit or delete memory; existing memory is kept |
@@ -200,8 +202,8 @@ Under **Feature models**, each feature can pick a model from a dropdown. Every f
 
 ## Privacy
 
-- Courseware, sessions, explanations and messages (with the model's reasoning), learning memory and settings (including API keys) stay in the local data directory. API keys are stored in plain text in the local database and shown in Settings only on request.
-- Data leaves your computer only when you click **Explain this page**, send a question or turn on translation: the page text, screenshot, conversation history and relevant learning memory go to the model endpoint you configured, and translation sends only the text of the pages it translates. While recording learning memory is on, accumulated conversations are also sent in the background to the models chosen for memory extraction and consolidation.
+- Courseware, sessions, explanations and messages (with the model's reasoning), screenshots, learning memory and settings (including API keys) stay in the local data directory. API keys are stored in plain text in the local database and shown in Settings only on request.
+- Data leaves your computer only when you click **Explain this page**, send a question or turn on translation: the page text, page screenshot, the screenshots attached to the question, conversation history and relevant learning memory go to the model endpoint you configured, and translation sends only the text of the pages it translates. While recording learning memory is on, accumulated conversations are also sent in the background to the models chosen for memory extraction and consolidation.
 - The app's local server listens on the loopback address (127.0.0.1) only and rejects requests from other web pages.
 
 ## Notes

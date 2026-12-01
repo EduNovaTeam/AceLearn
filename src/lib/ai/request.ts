@@ -1,15 +1,15 @@
 import { z } from 'zod';
+import { imageMediaType, MAX_IMAGE_BYTES, MAX_QUESTION_SCREENSHOTS } from '@/lib/images';
 import type { ChatRequest } from '@/lib/learning/types';
 
 export const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
 const identifier = z.string().min(1).max(100);
 const pageNumber = z.number().int().min(1).max(100000);
 const image = z.string().max(3 * 1024 * 1024).refine(value => {
-  const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  const match = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
   if (!match || match[2].length % 4 !== 0) return false;
   const bytes = Buffer.from(match[2], 'base64');
-  if (bytes.length > 2 * 1024 * 1024) return false;
-  return match[1] === 'png' ? bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+  return bytes.length <= MAX_IMAGE_BYTES && imageMediaType(bytes) === match[1];
 }, '图片必须是有效的内嵌 PNG/JPEG，且不超过 2 MB。');
 const material = z.object({ pageNumber, text: z.string().max(50000), image: image.optional() }).strict();
 const nearbyMaterial = z.object({ pageNumber, text: z.string().max(8000), image: image.optional() }).strict();
@@ -26,6 +26,7 @@ const schema = z.object({
   documentId: identifier, requestId: identifier, pageNumber, totalPages: pageNumber,
   kind: z.enum(['explain', 'question']), input: z.string().trim().min(1).max(4000),
   currentPage: material.extend({ image }), nearbyPages: z.array(nearbyMaterial).max(10), history: z.array(message).max(120),
+  attachments: z.array(z.uuid()).max(MAX_QUESTION_SCREENSHOTS).optional(),
 }).strict().superRefine((data, context) => {
   if (data.pageNumber > data.totalPages || data.currentPage.pageNumber !== data.pageNumber) {
     context.addIssue({ code: 'custom', message: '当前页码无效。' });
@@ -39,6 +40,12 @@ const schema = z.object({
   }
   if (data.kind !== 'explain' && data.nearbyPages.some(page => page.image)) {
     context.addIssue({ code: 'custom', message: '提问只允许发送当前页截图。' });
+  }
+  if (data.attachments?.length && data.kind !== 'question') {
+    context.addIssue({ code: 'custom', message: '讲解不能附带截图。' });
+  }
+  if (data.attachments && new Set(data.attachments).size !== data.attachments.length) {
+    context.addIssue({ code: 'custom', message: '截图重复。' });
   }
   if (data.history.some(item => item.documentId !== data.documentId || item.pageNumber > data.pageNumber || item.requestId === data.requestId || ['pending', 'streaming'].includes(item.status))) {
     context.addIssue({ code: 'custom', message: '历史消息归属或状态无效。' });

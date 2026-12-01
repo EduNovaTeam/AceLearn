@@ -58,7 +58,7 @@ jobs:
           asar=release/linux-unpacked/resources/app.asar
           test -f "$asar"
           listing=$(npx --no-install asar list "$asar")
-          for entry in /package.json /dist-electron/main.js /frontend/dist/index.html /LICENSE /THIRD_PARTY_NOTICES.md; do
+          for entry in /package.json /dist-electron/main.js /dist-electron/preload.cjs /frontend/dist/index.html /LICENSE /THIRD_PARTY_NOTICES.md; do
             grep -qxF "$entry" <<<"$listing" || { echo "::error::$entry is missing from app.asar"; exit 1; }
           done
 

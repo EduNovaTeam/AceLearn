@@ -15,11 +15,12 @@ import { createLanguageModel, modelRequestOptions } from '@/server/ai/model';
 import type { AppBindings, AppContext } from '@/server/app';
 import { envInt } from '@/server/config';
 import { fail } from '@/server/http/respond';
+import { ATTACHMENT_MISSING, attachmentImages } from '@/server/learning/attachments';
 import { renderMemorySection } from '@/server/memory/inject';
 import { recordUserTurn } from '@/server/memory/record';
 import { createMemoryTools } from '@/server/memory/tools';
 import { ChatContextBudgetError, recordProviderUsage } from './compaction';
-import { prepareChatContext, toModelMessages, type PreparedContext } from './context';
+import { prepareChatContext, screenshotMarker, toModelMessages, type PreparedContext } from './context';
 import { appendChatMessage, finishChatMessage, seedChatSessionFromClient, type ChatMessageStatus } from './store';
 import { createReadPagesTool, type ReadPagesState } from './tools';
 
@@ -93,6 +94,11 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     // resolve 已把未配置的功能模型回退到默认模型；默认模型也未填写时（提问另选了可用的模型），压缩沿用本轮模型。
     const compactionModel = context.settings.resolve('compaction') ?? model;
     if (!db.get('SELECT 1 FROM sessions WHERE id = ?', [payload.sessionId])) return fail(SESSION_MISSING, 404);
+    // 截图在提问前已上传到本会话；只随这一轮发送，模型上下文里的提问原文只留一句「附截图 n 张」。
+    const screenshots = payload.attachments?.length
+      ? attachmentImages(db, context.dataDir, payload.sessionId, payload.attachments)
+      : [];
+    if (!screenshots) return fail(ATTACHMENT_MISSING, 404);
 
     const outgoing = c.env?.outgoing;
     const clientAbort = new AbortController();
@@ -105,8 +111,8 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
 
     seedChatSessionFromClient(db, payload.sessionId, payload.history);
     const userMessageId = appendChatMessage(db, {
-      sessionId: payload.sessionId, role: 'user', text: payload.input, kind: payload.kind,
-      page: payload.pageNumber, requestId: payload.requestId, status: 'done',
+      sessionId: payload.sessionId, role: 'user', kind: payload.kind, page: payload.pageNumber, requestId: payload.requestId,
+      text: screenshots.length ? `${payload.input}\n${screenshotMarker(screenshots.length)}` : payload.input, status: 'done',
     });
     const answer = (status: ChatMessageStatus) => appendChatMessage(db, {
       sessionId: payload.sessionId, role: 'assistant', text: '', kind: payload.kind,
@@ -155,6 +161,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
           personalization: settings.capabilities.personalization,
         },
         memorySection,
+        screenshots,
         compaction: {
           modelName: compactionModel.modelId,
           contextWindowTokens: compactionModel.contextWindowTokens,

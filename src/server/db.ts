@@ -1,16 +1,17 @@
 /**
  * 本地存储：node:sqlite 的单文件数据库。所有表以学习会话 id 为业务主键，没有用户概念；
- * 课件原件放在 <dataDir>/documents/，模型上下文（chat_messages / context_checkpoints）与译文缓存
- * （translations）通过外键随会话级联删除。
+ * 课件原件放在 <dataDir>/documents/，提问附带的截图放在 <dataDir>/attachments/，模型上下文
+ * （chat_messages / context_checkpoints）、译文缓存（translations）与截图记录（attachments）通过外键随会话级联删除。
  */
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { ImageMediaType } from '@/lib/images';
 
 export type DbValue = string | number | bigint | null | Uint8Array;
 export type DbRow = Record<string, unknown>;
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -37,6 +38,7 @@ CREATE TABLE IF NOT EXISTS messages (
   kind TEXT NOT NULL,
   content TEXT NOT NULL,
   quotes_json TEXT,
+  attachments_json TEXT,
   reasoning TEXT,
   status TEXT NOT NULL,
   error TEXT,
@@ -275,11 +277,27 @@ CREATE TABLE IF NOT EXISTS translations (
 );
 `;
 
-/** 逐版本迁移：从 v1 起补 reasoning 列，从 v2 起补学习记忆/画像表，从 v3 起补翻译设置与译文缓存。 */
+/** 提问附带的截图（v5）：图片文件在 <dataDir>/attachments/，这里记归属，随会话级联删除。 */
+const ATTACHMENTS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  media_type TEXT NOT NULL,
+  byte_size INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS attachments_session ON attachments (session_id);
+`;
+
+/**
+ * 逐版本迁移：从 v1 起补 reasoning 列，从 v2 起补学习记忆/画像表，从 v3 起补翻译设置与译文缓存，
+ * 从 v4 起补消息的截图引用与截图表。
+ */
 const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   2: ['ALTER TABLE messages ADD COLUMN reasoning TEXT'],
   3: [MEMORY_SCHEMA],
   4: ['ALTER TABLE learning_settings ADD COLUMN translation_json TEXT', TRANSLATIONS_SCHEMA],
+  5: ['ALTER TABLE messages ADD COLUMN attachments_json TEXT', ATTACHMENTS_SCHEMA],
 };
 
 export interface RunResult { changes: number; lastInsertRowid: number }
@@ -351,10 +369,20 @@ export function documentsDir(dataDir: string): string {
   return join(dataDir, 'documents');
 }
 
+export function attachmentsDir(dataDir: string): string {
+  return join(dataDir, 'attachments');
+}
+
+/** 一张截图的文件：<dataDir>/attachments/<id>.<png|jpg>。 */
+export function attachmentPath(dataDir: string, id: string, mediaType: ImageMediaType): string {
+  return join(attachmentsDir(dataDir), `${id}.${mediaType === 'image/png' ? 'png' : 'jpg'}`);
+}
+
 /** 打开（必要时创建）数据目录里的数据库：WAL、外键、busy timeout，POSIX 下文件 0600。 */
 export function openDatabase(dataDir: string): Db {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   mkdirSync(documentsDir(dataDir), { recursive: true, mode: 0o700 });
+  mkdirSync(attachmentsDir(dataDir), { recursive: true, mode: 0o700 });
   const db = new Db(join(dataDir, 'deckrush.db'));
   try {
     db.exec('PRAGMA journal_mode = WAL');
@@ -369,6 +397,7 @@ export function openDatabase(dataDir: string): Db {
           db.exec(SCHEMA);
           db.exec(MEMORY_SCHEMA);
           db.exec(TRANSLATIONS_SCHEMA);
+          db.exec(ATTACHMENTS_SCHEMA);
         } else {
           for (let next = version + 1; next <= SCHEMA_VERSION; next += 1) {
             for (const statement of MIGRATIONS[next] ?? []) db.exec(statement);

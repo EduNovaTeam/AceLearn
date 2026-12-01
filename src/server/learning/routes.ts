@@ -3,9 +3,13 @@
  * 写请求仍受本机安全中间件约束（见 security.ts）。
  */
 import type { Hono } from 'hono';
+import { MAX_IMAGE_BYTES } from '@/lib/images';
 import type { AppBindings, AppContext } from '@/server/app';
-import { readJsonObject } from '@/server/http/request';
+import { readBody, readJsonObject } from '@/server/http/request';
 import { fail, ok } from '@/server/http/respond';
+import {
+  ATTACHMENT_MISSING, INVALID_ATTACHMENT, deleteAttachment, readAttachment, saveAttachment, sweepAttachments,
+} from './attachments';
 import {
   DOCUMENT_MIME, LearningConflictError, LearningInputError, LearningNotFoundError, MAX_DOCUMENT_BYTES, SESSION_MISSING,
   createSession, deleteSession, listSessions, newSessionInput, openSession, readDocument, readSettings, renameSession,
@@ -19,6 +23,8 @@ const MESSAGES_BODY_BYTES = 4 * 1024 * 1024;
 const UPLOAD_OVERHEAD_BYTES = 64 * 1024;
 /** 一页文本块（最多 3 万字）的请求体上限。 */
 const TRANSLATION_BODY_BYTES = 256 * 1024;
+/** 截图上传只收图片本身（请求体就是 PNG / JPEG 字节）。 */
+const SCREENSHOT_TYPES: Record<string, true> = { 'image/png': true, 'image/jpeg': true };
 
 /** 存储层的业务错误映射为状态码；其它异常交给 app.onError（500）。 */
 export async function guarded(work: () => Response | Promise<Response>): Promise<Response> {
@@ -35,9 +41,10 @@ export async function guarded(work: () => Response | Promise<Response>): Promise
 export function registerLearningRoutes(app: Hono<AppBindings>, context: AppContext): void {
   const { db, dataDir } = context;
 
-  /** 应用启动：收尾未完成的生成，返回偏好与会话列表。 */
+  /** 应用启动：收尾未完成的生成、清理没随问题发出的截图，返回偏好与会话列表。 */
   app.get('/api/learning/state', () => {
     stopUnfinishedMessages(db);
+    sweepAttachments(db, dataDir);
     return ok({ settings: readSettings(db), sessions: listSessions(db) });
   });
 
@@ -110,6 +117,35 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
     const sessionId = c.req.param('sessionId');
     return guarded(() => ok({ saved: saveMessages(db, sessionId, data['messages']) }));
   });
+
+  /** POST /api/learning/sessions/:sessionId/attachments（请求体为 PNG / JPEG 字节）：保存一张提问截图，返回 {attachment: {id, mediaType}}。 */
+  app.post('/api/learning/sessions/:sessionId/attachments', async (c) => {
+    const mediaType = (c.req.header('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    if (!Object.hasOwn(SCREENSHOT_TYPES, mediaType)) return fail(INVALID_ATTACHMENT, 400);
+    const content = await readBody(c.req.raw, MAX_IMAGE_BYTES);
+    if (!content) return fail(INVALID_ATTACHMENT, 413);
+    const sessionId = c.req.param('sessionId');
+    return guarded(() => ok({ attachment: saveAttachment(db, dataDir, sessionId, content) }));
+  });
+
+  /** 截图内容按 id 不变，可以长期缓存。 */
+  app.get('/api/learning/sessions/:sessionId/attachments/:attachmentId', (c) => {
+    const image = readAttachment(db, dataDir, c.req.param('sessionId'), c.req.param('attachmentId'));
+    if (!image) return fail(ATTACHMENT_MISSING, 404);
+    return new Response(image.content as Uint8Array<ArrayBuffer>, {
+      headers: {
+        'Content-Type': image.mediaType,
+        'Content-Length': String(image.content.length),
+        'Cache-Control': 'private, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
+
+  app.delete('/api/learning/sessions/:sessionId/attachments/:attachmentId', (c) => guarded(() => {
+    deleteAttachment(db, dataDir, c.req.param('sessionId'), c.req.param('attachmentId'));
+    return ok();
+  }));
 
   /**
    * POST /api/learning/sessions/:sessionId/translations {page, source, target, blocks}：

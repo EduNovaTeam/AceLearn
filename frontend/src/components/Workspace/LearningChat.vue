@@ -1,7 +1,8 @@
 <!--
   Learning chat: a scrolling message feed (max 820px column) with the frosted
-  composer dock overlaid at the bottom. Pending quotes sit above the composer as
-  attachment chips. Only questions appear here; page explanations live in the
+  composer dock overlaid at the bottom. Pending quotes and screenshots sit above
+  the composer as attachment chips; the screenshot button (desktop app only) sits
+  on the composer's left. Only questions appear here; page explanations live in the
   explanation panel, and the `actions` slot renders under each answer.
 -->
 <template>
@@ -23,6 +24,7 @@
             :status="message.status"
             :error="message.error ?? undefined"
             :quotes="message.quotes ?? []"
+            :screenshots="(message.attachments ?? []).map(id => attachmentUrl(sessionId, id))"
             @reveal-page="(page) => emit('reveal-page', page)"
             @reveal-quote="(quote) => emit('reveal-quote', quote)"
           ><slot name="actions" :message="message" /></ChatMessage>
@@ -44,7 +46,7 @@
             <template #icon><n-icon :size="16" :component="ArrowDownOutline" /></template>
           </n-button>
         </Transition>
-        <div v-if="focusedPage || quotes.length || draftQuote" class="quote-row" data-testid="pending-quotes">
+        <div v-if="focusedPage || quotes.length || screenshots.length || draftQuote" class="quote-row" data-testid="pending-quotes">
           <!-- 当前聚焦页始终是第一个引用：问题绑定它，不能删除；点击回到原处。 -->
           <QuoteChip
             v-if="focusedPage"
@@ -60,6 +62,14 @@
             @open="(item) => emit('reveal-quote', item)"
             @remove="(item) => emit('remove-quote', item)"
           />
+          <ScreenshotThumb
+            v-for="(screenshot, index) in screenshots"
+            :key="screenshot.id"
+            :src="screenshot.url"
+            :index="index + 1"
+            removable
+            @remove="emit('remove-screenshot', screenshot)"
+          />
           <!-- 预览或讲解中尚未点「引用」的选区：虚线预引用，点击「引用」后变成上面的正式引用。 -->
           <QuoteChip v-if="draftQuote" :quote="draftQuote" draft />
         </div>
@@ -69,7 +79,16 @@
           :streaming="streaming"
           @submit="onSubmit"
           @stop="emit('stop')"
-        />
+        >
+          <template v-if="screenshotsEnabled" #leading>
+            <ComposerCaptureButton
+              :disabled="disabled"
+              :blocked="captureBlocked"
+              :capturing="capturing"
+              @capture="emit('capture')"
+            />
+          </template>
+        </ChatComposer>
       </div>
     </div>
   </div>
@@ -80,9 +99,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import { ArrowDownOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
+import { attachmentUrl } from '@/api/Index.js'
 import ChatMessage from './ChatMessage.vue'
 import ChatComposer from './ChatComposer.vue'
+import ComposerCaptureButton from './ComposerCaptureButton.vue'
 import QuoteChip from './QuoteChip.vue'
+import ScreenshotThumb from './ScreenshotThumb.vue'
 
 const props = defineProps({
   messages: { type: Array, required: true },
@@ -95,8 +117,17 @@ const props = defineProps({
   emptyBody: { type: String, default: '' },
   streaming: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
+  /** Session the sent screenshots belong to (their image addresses). */
+  sessionId: { type: String, default: '' },
+  /** Screenshot button on the composer (desktop app only). */
+  screenshotsEnabled: { type: Boolean, default: false },
+  /** Screenshots waiting to be sent with the next question: [{ id, url }]. */
+  screenshots: { type: Array, default: () => [] },
+  /** Why the screenshot button is disabled ('' = enabled). */
+  captureBlocked: { type: String, default: '' },
+  capturing: { type: Boolean, default: false },
 })
-const emit = defineEmits(['send', 'stop', 'reveal-page', 'reveal-quote', 'remove-quote'])
+const emit = defineEmits(['send', 'stop', 'reveal-page', 'reveal-quote', 'remove-quote', 'capture', 'remove-screenshot'])
 
 const visibleMessages = computed(() => props.messages.filter(message => message.kind !== 'explain'))
 

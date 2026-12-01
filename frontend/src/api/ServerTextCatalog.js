@@ -90,6 +90,12 @@ export const EXACT = {
   '请求材料过大。': 'The request material is too large.',
   '请求内容为空。': 'The request body is empty.',
   'JSON 请求格式无效。': 'The JSON request format is invalid.',
+  '截图必须是 PNG 或 JPEG 图片，且不超过 2 MB。': 'Screenshots must be PNG or JPEG images no larger than 2 MB.',
+  '截图不存在或已被删除。': 'The screenshot does not exist or has been deleted.',
+  '截图不属于当前会话。': 'The screenshot does not belong to this session.',
+  '截图已随问题发送，不能删除。': 'The screenshot was already sent with a question and cannot be deleted.',
+  '讲解不能附带截图。': 'Explanations cannot carry screenshots.',
+  '截图重复。': 'Duplicate screenshots.',
 };
 
 /** [RegExp, (...groups) => English] for messages with variable parts. */

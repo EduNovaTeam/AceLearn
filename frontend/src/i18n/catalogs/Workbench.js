@@ -92,6 +92,16 @@ export default {
     'chat.quoteSelection': '引用',
     'chat.draftQuote': '选中的内容：点击「引用」后加入引用',
     'chat.jumpToBottom': '回到底部',
+    'chat.screenshot': '截图',
+    'chat.screenshotCapturing': '正在截图',
+    'chat.screenshotHint': '按住拖动，框选要截图的区域',
+    'chat.screenshotConfirm': '确认',
+    'chat.screenshotCancel': '取消',
+    'chat.screenshotFailed': '截图失败，请重试。',
+    'chat.screenshotNoImageInput': '提问模型未开启图片输入，无法附带截图',
+    'chat.screenshotLimit': '每个问题最多附带 {count} 张截图',
+    'chat.screenshotAlt': '截图 {index}',
+    'chat.removeScreenshot': '移除截图',
 
     // ── Markdown ────────────────────────────────────────────────────────
     'markdown.mathFailed': '公式未能显示',
@@ -191,6 +201,16 @@ export default {
     'chat.quoteSelection': 'Quote',
     'chat.draftQuote': 'Selected text: click "Quote" to add it',
     'chat.jumpToBottom': 'Back to bottom',
+    'chat.screenshot': 'Screenshot',
+    'chat.screenshotCapturing': 'Capturing',
+    'chat.screenshotHint': 'Drag to select the area to capture',
+    'chat.screenshotConfirm': 'Confirm',
+    'chat.screenshotCancel': 'Cancel',
+    'chat.screenshotFailed': 'The screenshot failed. Please try again.',
+    'chat.screenshotNoImageInput': 'The question model does not accept images, so screenshots cannot be attached',
+    'chat.screenshotLimit': 'Up to {count} screenshots per question',
+    'chat.screenshotAlt': 'Screenshot {index}',
+    'chat.removeScreenshot': 'Remove screenshot',
 
     // ── Markdown ────────────────────────────────────────────────────────
     'markdown.mathFailed': 'Formula could not be displayed',
