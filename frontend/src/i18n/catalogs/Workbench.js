@@ -8,6 +8,8 @@ export default {
     'upload.opening': '正在打开课件…',
     'upload.oneFile': '一次只能上传 1 个文件，已使用第一个文件。',
     'upload.tooLarge': '课件超过 100 MB，请选择较小的文件。',
+    'upload.updateAvailable': '新版本 v{version} 可用',
+    'upload.updateDismiss': '关闭新版本提示',
     'workbench.unsupportedFile': '仅支持 PDF、PPT（.pptx）和 Word（.docx）文件。',
     'workbench.legacyOffice': '暂不支持旧版 .ppt / .doc 文件，请另存为 .pptx / .docx 后再上传。',
 
@@ -123,6 +125,8 @@ export default {
     'upload.opening': 'Opening the courseware…',
     'upload.oneFile': 'Only one file can be uploaded at a time; the first file was used.',
     'upload.tooLarge': 'The courseware is larger than 100 MB. Choose a smaller file.',
+    'upload.updateAvailable': 'Version {version} is available',
+    'upload.updateDismiss': 'Dismiss the update notice',
     'workbench.unsupportedFile': 'Only PDF, PPT (.pptx) and Word (.docx) files are supported.',
     'workbench.legacyOffice': 'Legacy .ppt / .doc files are not supported. Save the file as .pptx / .docx and upload it again.',
 

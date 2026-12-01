@@ -34,8 +34,9 @@ export async function checkForUpdate(fetch: Fetch, currentVersion: string): Prom
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!response.ok) return null;
-    const body = await response.json() as { tag_name?: unknown };
-    const latest = parseVersion(body?.tag_name);
+    const body: unknown = await response.json();
+    const tag = body && typeof body === 'object' && 'tag_name' in body ? body.tag_name : null;
+    const latest = parseVersion(tag);
     if (!latest || !isNewer(latest, current)) return null;
     // 页面地址按版本号自行拼出，不采用响应里的链接。
     const version = latest.join('.');

@@ -5,6 +5,7 @@
 -->
 <template>
   <div class="upload-stage">
+    <UpdateNotice />
     <div class="upload-dialog">
       <div class="upload-heading">
         <h1 class="upload-page-title">{{ t('upload.quickRead') }}</h1>
@@ -53,6 +54,7 @@ import {
 } from 'naive-ui'
 import { CloudUploadOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
+import UpdateNotice from './UpdateNotice.vue'
 import { documentKind, isLegacyOffice, MAX_DOCUMENT_BYTES, UPLOAD_ACCEPT } from '@/lib/documents/kinds.js'
 
 const props = defineProps({
@@ -107,6 +109,7 @@ async function onFileList(next) {
 
 <style scoped>
 .upload-stage {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;

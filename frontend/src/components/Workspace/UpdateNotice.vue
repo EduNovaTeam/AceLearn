@@ -1,0 +1,72 @@
+<!--
+  New-version notice in the top right corner of the new-conversation page (`/`). Shown only in the desktop app when
+  the startup check found a newer release; the link opens its release page in the system browser, the close button
+  hides the notice until the next launch.
+-->
+<template>
+  <div v-if="update && !closed" class="update-notice" data-testid="update-notice" role="status">
+    <n-icon :size="16" :component="ArrowUpCircleOutline" class="update-icon" />
+    <a
+      class="update-link"
+      data-testid="update-link"
+      :href="update.url"
+      target="_blank"
+      rel="noopener noreferrer"
+    >{{ t('upload.updateAvailable', { version: update.version }) }}</a>
+    <n-button
+      quaternary
+      circle
+      size="tiny"
+      data-testid="update-close"
+      :aria-label="t('upload.updateDismiss')"
+      @click="close"
+    >
+      <template #icon><n-icon :size="14" :component="CloseOutline" /></template>
+    </n-button>
+  </div>
+</template>
+
+<script setup>
+import { onMounted, ref } from 'vue'
+import { NButton, NIcon } from 'naive-ui'
+import { ArrowUpCircleOutline, CloseOutline } from '@vicons/ionicons5'
+import { t } from '@/i18n/Index.js'
+import { availableUpdate, dismissUpdate, updateDismissed } from '@/lib/update.js'
+
+const update = ref(null)
+const closed = ref(updateDismissed())
+
+onMounted(async () => {
+  if (!closed.value) update.value = await availableUpdate()
+})
+
+function close() {
+  closed.value = true
+  dismissUpdate()
+}
+</script>
+
+<style scoped>
+.update-notice {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 12px;
+  border: 1px solid color-mix(in srgb, var(--nw-primary, #2563eb) 35%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--nw-primary, #2563eb) 10%, var(--nw-bg-elevated, #fff));
+  font-size: 13px;
+  line-height: 20px;
+}
+.update-icon { color: var(--nw-primary); }
+.update-link {
+  color: var(--nw-primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+.update-link:hover { text-decoration: underline; }
+</style>
