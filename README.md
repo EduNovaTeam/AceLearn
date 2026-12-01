@@ -104,6 +104,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 
 - Interface language: 中文 / English, or follow the system
 - 18 themes, Rosé Pine Dawn by default
+- **Settings → Personalization → Theme-coloured courseware** (BETA, off by default): PDF, PowerPoint and Word pages take the page and text colours of the current theme. Dark themes flip lightness but keep hues (red stays red). Pictures smaller than half a page keep their colours; larger pictures, backgrounds and charts follow the theme; in dark themes, pages that are already dark stay as designed. Page images sent to the model keep the original colours, while screenshots you attach show what is on screen. Markdown always uses the theme colours
 - External links open in the system browser
 
 ## Installation
