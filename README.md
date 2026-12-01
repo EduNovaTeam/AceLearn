@@ -58,7 +58,14 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - PDF, PPTX, DOCX and Markdown (`.md`) of any size, one file per session; PowerPoint, Word and Markdown files are rendered locally
 - The desktop app opens the file where it is and only remembers its location: nothing is copied into the data directory. If the file is moved, renamed or deleted, the session still opens with its explanations and chats, and the preview offers **Choose the file again**. Opening the same file again starts a new session
 - The whole document is laid out vertically; the page nearest the centre of the preview is the focused page, and clicking a page pins the focus
-- Markdown files have no pages: focus and explanations follow headings (down to level 3 by default, see **Settings → Reading**). Formulas, tables, code, raw HTML and images next to the file are rendered; the file is read-only
+- Markdown files have no pages: focus and explanations follow headings (down to level 3 by default, see **Settings → Reading**). The file is read-only and renders with:
+  - formulas (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`, `\ce{…}` chemistry), tables, task lists, footnotes and raw HTML
+  - code highlighting in every language highlight.js knows, and Mermaid diagrams drawn in the theme colours
+  - YAML front matter, `[TOC]`, heading links (`[…](#heading)`, `{#custom-id}`)
+  - GitHub / Obsidian callouts (`> [!NOTE]`, foldable `> [!tip]-`) and `::: tip` / `::: details` containers
+  - Obsidian links and embeds (`[[note|alias]]`, `![[image.png|200]]`), image sizes (`![alt|200](image.png)`)
+  - images, audio and video next to the file
+- Links to other local files are shown but cannot be opened from the preview; web links open in the system browser
 - Ctrl/⌘ + wheel or pinch zooms from 20% to 400% around the pointer; clicking the page number in the bottom-left corner jumps to a typed page
 - Both side columns can be dragged wider or narrower and collapsed; their widths and collapsed state are remembered. **Settings → Reading** can hide either column
 

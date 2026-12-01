@@ -329,6 +329,17 @@
 .markdown ins { text-decoration: underline; }
 .markdown s, .markdown del { color: var(--nw-text-secondary); }
 .markdown abbr[title] { text-decoration: underline dotted; cursor: help; }
+.markdown kbd {
+  display: inline-block;
+  padding: 0 0.4em;
+  border: 1px solid var(--nw-border-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--nw-bg-alt);
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 0.85em;
+  line-height: 1.5;
+}
 .markdown dl { margin: 0.6em 0; }
 .markdown dt { font-weight: 600; }
 .markdown dd { margin: 0 0 0.4em 1.2em; color: var(--nw-text-secondary); }

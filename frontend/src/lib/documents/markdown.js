@@ -4,7 +4,15 @@
 // 聚焦与讲解按「设置 → 阅读」的标题层级 N：落在更深标题里的位置归到它最近的、层级不超过 N 的上级标题（focusUnit），
 // 从该标题到下一个层级不超过 N 的标题之前是一个讲解单位（unitEnd）；提问时发送当前标题、它自己的内容与全部下层标题
 // （不含内容）。送给模型的是 Markdown 原文（公式、表格不失真），不附截图。
+// 语法在对话那套之上加了笔记软件常见的写法（lib/markdown/document-syntax.js）与 mermaid 图表（lib/markdown/diagrams.js）；
+// 代码块按 highlight.js 的全部语言着色。相对路径的图片、音频、视频由本地服务从课件所在目录读取。
+import { watch } from 'vue'
+import hljs from 'highlight.js'
+import { t } from '@/i18n/Index.js'
+import { useThemeRuntime } from '@/theme/ThemeRuntime.js'
 import { createMarkdown } from '../markdown/renderer.js'
+import { ANCHOR_PREFIX, slugify, useDocumentSyntax } from '../markdown/document-syntax.js'
+import { diagramBlocks, renderDiagrams } from '../markdown/diagrams.js'
 import './office.css'
 
 /** Code blocks of the courseware keep their copy button (the chat renderer handles it the same way). */
@@ -17,7 +25,40 @@ async function copyCode(event) {
   setTimeout(() => button.classList.remove('copied'), 1400)
 }
 
-const md = createMarkdown({ breaks: false })
+/** The heading (or footnote, or raw-HTML id / name) a `#fragment` link points at. */
+function anchorTarget(container, fragment) {
+  let id = fragment
+  try { id = decodeURIComponent(fragment) } catch { /* keep it as written */ }
+  if (!id) return null
+  const named = [...container.querySelectorAll('[id], a[name]')]
+  return named.find(element => element.id === ANCHOR_PREFIX + id)
+    ?? named.find(element => element.id === id || element.getAttribute('name') === id)
+    ?? named.find(element => element.id === ANCHOR_PREFIX + slugify(id))
+    ?? null
+}
+
+/**
+ * Links inside the courseware: `#anchors` scroll the preview (DocumentPreview listens for `deckrush-anchor`), links to
+ * local files stay inert (following them would replace the app page); web links open in the system browser.
+ */
+function onDocumentClick(container, event) {
+  const link = event.target.closest?.('a[href]')
+  if (!link || !container.contains(link)) {
+    void copyCode(event)
+    return
+  }
+  const href = link.getAttribute('href')
+  if (href.startsWith('#')) {
+    event.preventDefault()
+    const target = anchorTarget(container, href.slice(1))
+    if (target) container.dispatchEvent(new CustomEvent('deckrush-anchor', { bubbles: true, detail: { target } }))
+  } else if (link.hasAttribute('data-md-local')) {
+    event.preventDefault()
+  }
+}
+
+const md = useDocumentSyntax(createMarkdown({ breaks: false, highlighter: hljs }), { highlighter: hljs })
+const theme = useThemeRuntime()
 /** 预览里 Markdown 正文的自然宽度（CSS 像素，常见的阅读宽度），缩放 100% 时铺满预览区。 */
 const NATURAL_WIDTH = 640
 const HOST_ID = 'deckrush-markdown-host'
@@ -48,10 +89,16 @@ function inlineText(token) {
   return (parts.length ? parts.map(child => child.content).join('') : token?.content ?? '').trim()
 }
 
-/** 相对路径的图片（相对 Markdown 文件所在目录），由本地服务按会话读取。 */
+/** 相对路径的图片 / 音视频（相对 Markdown 文件所在目录），由本地服务按会话读取。 */
 function isRelative(src) {
   return !!src && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/|#)/i.test(src)
 }
+
+/** Media that loads from the Markdown file's folder: [element, attribute, dataset key]. */
+const LOCAL_MEDIA = [
+  ['img', 'src', 'mdSrc'], ['video', 'src', 'mdSrc'], ['audio', 'src', 'mdSrc'], ['source', 'src', 'mdSrc'],
+  ['video', 'poster', 'mdPoster'],
+]
 
 /**
  * 解析源文件：节列表与渲染好的 HTML（顶层标题带 data-md-unit）。
@@ -85,6 +132,9 @@ export class MarkdownDocument {
     this.units = units
     this.lines = lines
     this.host = container.parentElement
+    /** 图表的绘制轮次：主题又变或文档关闭时，进行中的一轮停下。 */
+    this.diagramRun = 0
+    this.stopTheme = null
   }
 
   /** @param {Blob} blob */
@@ -100,17 +150,31 @@ export class MarkdownDocument {
     let units = parsed.units
     const template = document.createElement('template')
     template.innerHTML = html
-    // Relative images load from the session's folder once the session is known (attach); until then nothing loads.
-    for (const image of template.content.querySelectorAll('img')) {
-      const src = image.getAttribute('src')
-      if (!isRelative(src)) continue
-      image.dataset.mdSrc = src
-      image.removeAttribute('src')
+    // Relative images, audio and video load from the session's folder once the session is known (attach); until then
+    // nothing loads.
+    for (const [tag, attribute, key] of LOCAL_MEDIA) {
+      for (const element of template.content.querySelectorAll(`${tag}[${attribute}]`)) {
+        const src = element.getAttribute(attribute)
+        if (!isRelative(src)) continue
+        element.dataset[key] = src
+        element.removeAttribute(attribute)
+      }
+    }
+    for (const link of template.content.querySelectorAll('a[href]')) {
+      const href = link.getAttribute('href')
+      if (href.startsWith('#')) continue
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) {
+        link.setAttribute('target', '_blank')
+        link.setAttribute('rel', 'noopener noreferrer')
+      } else {
+        link.dataset.mdLocal = ''
+        link.title = t('markdown.localLink', { path: href })
+      }
     }
     const container = document.createElement('div')
     container.className = 'office-document office-md markdown'
     container.style.width = `${NATURAL_WIDTH}px`
-    container.addEventListener('click', copyCode)
+    container.addEventListener('click', event => onDocumentClick(container, event))
     const nodes = [...template.content.childNodes]
     const sections = []
     let current = null
@@ -134,7 +198,18 @@ export class MarkdownDocument {
     }
     if (!units.length) throw new Error('Markdown 文件是空的。')
     offscreenHost().append(container)
-    return new MarkdownDocument(container, units, lines)
+    const doc = new MarkdownDocument(container, units, lines)
+    if (diagramBlocks(container).length) {
+      await doc.renderDiagrams()
+      doc.stopTheme = watch(() => theme.key, () => { void doc.renderDiagrams() })
+    }
+    return doc
+  }
+
+  /** Draw the diagrams in the colours of the current theme (again after the theme changes). */
+  async renderDiagrams() {
+    const run = ++this.diagramRun
+    await renderDiagrams(this.container, theme, () => run === this.diagramRun && this.container.isConnected)
   }
 
   get pages() { return this.pagesOf(this.container) }
@@ -241,18 +316,20 @@ export class MarkdownDocument {
 
   /**
    * 「课件使用主题配色」 does not apply: Markdown is always drawn with the theme's page and text colours
-   * (office.css / .markdown use the --nw-* tokens), whether the setting is on or off.
+   * (office.css / .markdown use the --nw-* tokens, diagrams follow the theme), whether the setting is on or off.
    */
   setTheme() {}
 
-  /** Relative images resolve against the Markdown file's folder through the session's asset route. */
+  /** Relative images, audio and video resolve against the Markdown file's folder through the session's asset route. */
   attach(sessionId) {
-    for (const image of this.container.querySelectorAll('img[data-md-src]')) {
-      image.src = `/api/learning/sessions/${encodeURIComponent(sessionId)}/asset?src=${encodeURIComponent(image.dataset.mdSrc)}`
-    }
+    const url = src => `/api/learning/sessions/${encodeURIComponent(sessionId)}/asset?src=${encodeURIComponent(src)}`
+    for (const element of this.container.querySelectorAll('[data-md-src]')) element.setAttribute('src', url(element.dataset.mdSrc))
+    for (const element of this.container.querySelectorAll('[data-md-poster]')) element.setAttribute('poster', url(element.dataset.mdPoster))
   }
 
   destroy() {
+    this.diagramRun += 1
+    this.stopTheme?.()
     this.container.remove()
   }
 }

@@ -130,6 +130,8 @@ export default {
     'markdown.mathFailed': '公式未能显示',
     'markdown.copyCode': '复制代码',
     'markdown.copied': '已复制',
+    'markdown.diagramFailed': '图表无法显示：{reason}',
+    'markdown.localLink': '本地文件：{path}（无法在这里打开）',
   },
   en: {
     // ── Upload page (/) ─────────────────────────────────────────────────
@@ -262,5 +264,7 @@ export default {
     'markdown.mathFailed': 'Formula could not be displayed',
     'markdown.copyCode': 'Copy code',
     'markdown.copied': 'Copied',
+    'markdown.diagramFailed': 'The diagram could not be drawn: {reason}',
+    'markdown.localLink': 'Local file: {path} (cannot be opened here)',
   },
 }

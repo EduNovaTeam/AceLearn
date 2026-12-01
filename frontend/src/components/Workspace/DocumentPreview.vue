@@ -36,6 +36,7 @@
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerleave="onPointerLeave"
+      @deckrush-anchor="onDocumentAnchor"
     >
       <div v-if="size.width" class="doc-preview-content" :style="contentStyle">
         <template v-if="document.kind === 'pdf'">
@@ -588,6 +589,16 @@ async function revealPage(page) {
   await animateScroll(scroll.value.left, revealTop(box, size.value.height))
   if (revealing.value === page) revealing.value = 0
   return true
+}
+
+/** Markdown `#anchor` links (MarkdownDocument dispatches their target): bring it near the top of the preview. */
+async function onDocumentAnchor(event) {
+  const target = event.detail?.target
+  if (!ready.value || !host.value || !target?.isConnected) return
+  // The click that followed the link pinned its own section; the reading position decides again.
+  focus.value = { mode: 'auto', page: 0 }
+  const dy = target.getBoundingClientRect().top - host.value.getBoundingClientRect().top - 24
+  await animateScroll(scroll.value.left, scroll.value.top + dy)
 }
 
 async function waitForQuote(quote, timeout = 2500) {

@@ -53,6 +53,7 @@ test.beforeEach(async ({ page }) => {
 
 test.afterEach(async ({ page }) => {
   await setDepth(page, 3);
+  await page.request.put('/api/settings', { data: { theme: 'rose-pine-dawn' }, headers: { Origin: E2E_BASE_URL } });
   rmSync(folder, { recursive: true, force: true });
 });
 
@@ -118,4 +119,55 @@ test('Markdown opens by headings: sections, focus and explanations follow the he
   await expect(page.getByTestId('explanation-title')).toHaveText('「Part A」讲解');
   await expect(panel(page).getByTestId('explanation-message')).toHaveAttribute('data-status', 'completed');
   await expect(page.getByTestId('focus-page-chip')).toContainText('Chapter');
+});
+
+const RICH = [
+  '---', 'title: 图表笔记', '---', '', '[TOC]', '',
+  '# 流程 {#flow}', '', '```mermaid', 'flowchart LR', '  A[开始] --> B{判断}', '  B -->|是| C[结束]', '```', '',
+  '> [!WARNING] 注意', '> 先看流程图。', '',
+  '# 链接', '', filler('Link body'), '',
+  '[回到流程](#flow) [另一篇](other.md) \\(a^2\\)', '',
+  '# 附录', '', filler('Appendix one'), '', filler('Appendix two'), '', filler('Appendix three'),
+].join('\n');
+
+test('Markdown draws mermaid diagrams in the theme colours, redraws them on a theme switch, and follows #anchors', async ({ page }) => {
+  writeFileSync(join(folder, '图表.md'), RICH);
+  await uploadInput(page).setInputFiles({ name: '图表.md', mimeType: 'text/markdown', buffer: Buffer.from(RICH) });
+  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
+  const diagram = page.locator('.md-diagram');
+  await expect(diagram).toHaveAttribute('data-state', 'rendered');
+  await expect(diagram).toHaveAttribute('data-theme', 'rose-pine-dawn');
+  await expect(diagram.locator('svg')).toContainText('判断');
+  await expect(diagram.locator('.md-diagram-source')).toBeHidden();
+  const nodeFill = () => diagram.locator('svg .node').first().locator('rect, polygon').first().evaluate(node => getComputedStyle(node).fill);
+  const lightFill = await nodeFill();
+  // The rest of the note syntax: front matter, table of contents, callout, \( \) math.
+  await expect(page.locator('.md-front-matter')).toContainText('title: 图表笔记');
+  await expect(page.locator('.md-toc a')).toHaveText(['流程', '链接', '附录']);
+  await expect(page.locator('.md-callout-warning .md-callout-title')).toHaveText('注意');
+  await expect(page.locator('section.md-unit', { has: page.locator('#md-链接') }).locator('.katex')).toHaveCount(1);
+
+  // Switching the theme in 「设置 → 个性化」 redraws the diagram in the new colours.
+  await page.getByRole('button', { name: '设置' }).click();
+  await page.getByTestId('settings-tab-personalization').click();
+  await page.locator('.theme-select').click();
+  await page.locator('.n-base-select-option', { hasText: 'Rosé Pine Moon' }).click();
+  await page.keyboard.press('Escape');
+  await expect(diagram).toHaveAttribute('data-theme', 'rose-pine-moon');
+  expect(await nodeFill()).not.toBe(lightFill);
+
+  // #anchors scroll the preview to the heading; a link to another local file stays on the page.
+  const preview = page.getByTestId('document-preview');
+  await page.locator('.md-toc a', { hasText: '链接' }).click();
+  const headingTop = (id: string) => page.locator(`#${id}`).evaluate((heading) => {
+    const host = document.querySelector('[data-testid="document-preview"]')!.getBoundingClientRect();
+    return heading.getBoundingClientRect().top - host.top;
+  });
+  await expect.poll(() => headingTop('md-链接')).toBeLessThan(120);
+  const url = page.url();
+  await page.locator('a[href="other.md"]').click();
+  await page.locator('a[href="#flow"]', { hasText: '回到流程' }).click();
+  await expect.poll(() => headingTop('md-flow')).toBeLessThan(120);
+  expect(page.url()).toBe(url);
+  await expect(preview).toHaveAttribute('data-ready', 'true');
 });

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { MarkdownDocument, parseMarkdown, prepareMarkdown } from '@/lib/documents/markdown.js'
+import { t } from '@/i18n/Index.js'
 
 const SOURCE = [
   'Intro line before any heading.', //            1: preamble
@@ -94,6 +95,102 @@ describe('Markdown courseware', () => {
     doc.attach('s-1')
     expect(local.getAttribute('src')).toBe('/api/learning/sessions/s-1/asset?src=images%2Fa%2520b.png')
     expect(raw.getAttribute('src')).toBe('/api/learning/sessions/s-1/asset?src=..%2Fup.svg')
+  })
+
+  it('renders the note-app syntax: front matter, callouts, containers, math delimiters, anchors and a table of contents', async () => {
+    const doc = await render([
+      '---', 'title: 笔记', 'tags: [a, b]', '---', '', '[TOC]', '',
+      '# 第一章 {#intro}', '',
+      '> [!NOTE]', '> GitHub 提示。', '',
+      '> [!tip]- 折叠的提示', '> 折叠内容。', '',
+      '::: details 展开看看', '细节。', ':::', '',
+      '::: warning 小心', '警告。', ':::', '',
+      '## 公式', '', '行内 \\(a^2+b^2=c^2\\)，化学 $\\ce{H2O}$。', '', '\\[', '\\int_0^1 x\\,dx', '\\]', '',
+      '**注意：**这里是粗体。[回到开头](#intro)、[到公式](#公式)、[另一篇](other.md)、[网页](https://example.com)',
+    ].join('\n'))
+    const root = doc.container
+    // Front matter stays a properties block in the opening section: no extra heading section.
+    expect(doc.units.map(unit => unit.title)).toEqual(['', '第一章', '公式'])
+    expect(root.querySelector('.md-front-matter code.language-yaml')?.textContent).toContain('title: 笔记')
+    expect(root.querySelector('hr')).toBeNull()
+    // Headings carry ids (custom or GitHub style), and [TOC] lists them.
+    expect(root.querySelector('h1').id).toBe('md-intro')
+    expect(root.querySelector('h1').textContent).toBe('第一章')
+    expect(root.querySelector('h2').id).toBe('md-公式')
+    expect([...root.querySelectorAll('.md-toc a')].map(link => [link.getAttribute('href'), link.textContent])).toEqual([['#intro', '第一章'], ['#公式', '公式']])
+    // GitHub alerts, Obsidian foldable callouts and titled containers.
+    const note = root.querySelector('div.md-callout[data-callout="note"]')
+    expect(note.querySelector('.md-callout-title').textContent).toBe('Note')
+    expect(note.textContent).toContain('GitHub 提示。')
+    expect(note.textContent).not.toContain('[!NOTE]')
+    const folded = root.querySelector('details.md-callout-tip')
+    expect(folded.hasAttribute('open')).toBe(false)
+    expect(folded.querySelector('summary').textContent).toBe('折叠的提示')
+    expect([...root.querySelectorAll('details.md-callout > summary')].map(node => node.textContent)).toEqual(['折叠的提示', '展开看看'])
+    expect(root.querySelector('.md-callout-warning .md-callout-title').textContent).toBe('小心')
+    // \( \), \[ \] and mhchem become formulas; bold next to Chinese punctuation works.
+    expect(root.querySelectorAll('section.md-unit')[2].querySelectorAll('.katex')).toHaveLength(3)
+    expect(root.querySelector('.katex-display')).toBeTruthy()
+    expect(root.querySelector('.katex-error')).toBeNull()
+    expect(root.querySelector('strong').textContent).toBe('注意：')
+
+    // #anchors ask the preview to scroll to the target; local files are inert; web links open outside.
+    const targets = []
+    root.addEventListener('deckrush-anchor', event => targets.push(event.detail.target))
+    const click = (link) => {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+      link.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    expect(click(root.querySelector('a[href="#intro"]:not(.md-toc a)'))).toBe(true)
+    expect(click(root.querySelector('.md-toc a[href="#公式"]'))).toBe(true)
+    expect(targets).toEqual([root.querySelector('h1'), root.querySelector('h2')])
+    const local = root.querySelector('a[href="other.md"]')
+    expect(click(local)).toBe(true)
+    expect(local.title).toContain('other.md')
+    const web = root.querySelector('a[href="https://example.com"]')
+    expect(web.getAttribute('target')).toBe('_blank')
+  })
+
+  it('renders Obsidian links and embeds, image sizes, local audio / video, every highlight.js language and mermaid placeholders', async () => {
+    const doc = await render([
+      '# 附件', '',
+      '[[其它笔记|别名]] [[其它笔记#小节]] [[#附件]]', '',
+      '![[images/图 1.png|120]] ![[chart.png]] ![[讲解.mp4]] ![[录音.m4a]] ![[另一篇]]', '',
+      '![示意图|80x40](images/b.png)', '',
+      '<video src="clips/a.webm" poster="clips/a.jpg" controls></video>', '',
+      '```matlab', 'x = linspace(0, 1, 10);', '```',
+    ].join('\n'))
+    const root = doc.container
+    const links = [...root.querySelectorAll('.md-wikilink')]
+    expect(links.map(link => link.textContent)).toEqual(['别名', '其它笔记 › 小节', '附件', '另一篇'])
+    expect(root.querySelector('a.md-wikilink').getAttribute('href')).toBe('#附件')
+    const [embedded, bare, sized] = root.querySelectorAll('img')
+    expect(embedded.dataset.mdSrc).toBe('images/图 1.png')
+    expect(embedded.getAttribute('width')).toBe('120')
+    expect(bare.dataset.mdSrc).toBe('chart.png')
+    expect(sized.getAttribute('alt')).toBe('示意图')
+    expect([sized.getAttribute('width'), sized.getAttribute('height')]).toEqual(['80', '40'])
+    doc.attach('s-1')
+    expect(root.querySelector('video[controls]').getAttribute('src')).toBe('/api/learning/sessions/s-1/asset?src=%E8%AE%B2%E8%A7%A3.mp4')
+    expect(root.querySelector('audio').getAttribute('src')).toBe('/api/learning/sessions/s-1/asset?src=%E5%BD%95%E9%9F%B3.m4a')
+    const raw = root.querySelectorAll('video')[1]
+    expect(raw.getAttribute('src')).toBe('/api/learning/sessions/s-1/asset?src=clips%2Fa.webm')
+    expect(raw.getAttribute('poster')).toBe('/api/learning/sessions/s-1/asset?src=clips%2Fa.jpg')
+    // MATLAB is outside highlight.js's common set; courseware colours it.
+    expect(root.querySelector('code.language-matlab .hljs-built_in, code.language-matlab .hljs-number')).toBeTruthy()
+    const parsed = parseMarkdown('```mermaid\nflowchart LR\n  A --> B\n```').html
+    expect(parsed).toContain('class="md-diagram" data-diagram="mermaid"')
+    expect(parsed).toContain('A --&gt; B')
+  })
+
+  it('shows why a diagram cannot be drawn, keeps its source and still opens the document', async () => {
+    const doc = await render('# 图\n\n```mermaid\nflowchart LR\n  A -->\n```\n\n后文。')
+    const block = doc.container.querySelector('.md-diagram')
+    expect(block.dataset.state).toBe('error')
+    expect(block.querySelector('.md-diagram-error').textContent.startsWith(t('markdown.diagramFailed', { reason: '' }))).toBe(true)
+    expect(block.querySelector('.md-diagram-source').textContent).toContain('A -->')
+    expect(doc.container.textContent).toContain('后文。')
   })
 
   it('refuses a file that is not UTF-8 text', async () => {

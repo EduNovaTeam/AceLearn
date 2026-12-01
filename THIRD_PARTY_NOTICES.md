@@ -22,8 +22,13 @@ DeckRush bundles the open-source components below. Exact versions are pinned by 
 | PDF.js (`pdfjs-dist`) | Apache-2.0 | https://github.com/mozilla/pdf.js |
 | vue-office (`@vue-office/pptx`, `@vue-office/docx`) | MIT | https://github.com/501351981/vue-office |
 | modern-screenshot | MIT | https://github.com/qq15725/modern-screenshot |
-| markdown-it and plugins (abbr, container, deflist, emoji, footnote, ins, mark, sub, sup, task-lists) | MIT | https://github.com/markdown-it/markdown-it |
-| KaTeX, @vscode/markdown-it-katex | MIT | https://github.com/KaTeX/KaTeX · https://github.com/microsoft/vscode-markdown-it-katex |
+| markdown-it and plugins (abbr, container, deflist, emoji, footnote, front-matter, ins, mark, sub, sup, task-lists), markdown-it-cjk-friendly | MIT | https://github.com/markdown-it/markdown-it · https://github.com/tats-u/markdown-cjk-friendly |
+| KaTeX (with the mhchem extension), @vscode/markdown-it-katex | MIT | https://github.com/KaTeX/KaTeX · https://github.com/microsoft/vscode-markdown-it-katex |
+| Mermaid | MIT | https://github.com/mermaid-js/mermaid |
+| Mermaid's dependencies: D3 modules, dagre, khroma, marked, roughjs, robust-predicates and others | MIT / ISC / BSD-3-Clause / Unlicense | see `frontend/package-lock.json` |
+| Chevrotain (used by Mermaid) | Apache-2.0 | https://github.com/Chevrotain/chevrotain |
+| Cytoscape.js and layouts (used by Mermaid) | MIT | https://github.com/cytoscape/cytoscape.js |
+| ELK.js (`elkjs`, used by Mermaid's elk layout; dual-licensed, used under GPL-3.0-or-later) | EPL-2.0 or GPL-3.0-or-later | https://github.com/kieler/elkjs |
 | highlight.js | BSD-3-Clause | https://github.com/highlightjs/highlight.js |
 | DOMPurify | MPL-2.0 or Apache-2.0 | https://github.com/cure53/DOMPurify |
 | axios | MIT | https://github.com/axios/axios |

@@ -42,3 +42,54 @@
 }
 .office-md > section.md-unit { display: flow-root; }
 .office-md img { max-width: 100%; }
+.office-md video { display: block; max-width: 100%; margin: 0.6em 0; border-radius: 6px; }
+.office-md audio { display: block; width: 100%; margin: 0.6em 0; }
+
+/* Markdown 课件的笔记写法（lib/markdown/document-syntax.js）。 */
+.office-md .md-front-matter { margin: 0 0 1em; }
+.office-md .md-front-matter .code-block pre { font-size: 12px; }
+.office-md .md-callout {
+  margin: 0.8em 0;
+  padding: 0.6em 0.9em;
+  border-left: 4px solid var(--nw-callout-info-border);
+  border-radius: 0 8px 8px 0;
+  background: var(--nw-callout-info-bg);
+}
+.office-md .md-callout > :first-child { margin-top: 0; }
+.office-md .md-callout > :last-child { margin-bottom: 0; }
+.office-md .md-callout-title { margin: 0 0 0.35em; font-weight: 600; }
+.office-md details.md-callout > summary { cursor: pointer; }
+.office-md details.md-callout:not([open]) > summary { margin-bottom: 0; }
+.office-md .md-callout-note { border-left-color: var(--nw-border-strong); background: var(--nw-bg-alt); }
+.office-md .md-callout-tip { border-left-color: var(--nw-callout-tip-border); background: var(--nw-callout-tip-bg); }
+.office-md .md-callout-important { border-left-color: var(--nw-special); background: color-mix(in srgb, var(--nw-special) 12%, transparent); }
+.office-md .md-callout-warning { border-left-color: var(--nw-callout-warning-border); background: var(--nw-callout-warning-bg); }
+.office-md .md-callout-danger { border-left-color: var(--nw-callout-danger-border); background: var(--nw-callout-danger-bg); }
+.office-md .md-toc { margin: 0.6em 0 1em; padding: 0.6em 0.9em; border: 1px solid var(--nw-border-soft); border-radius: 8px; }
+.office-md .md-toc ul { margin: 0; padding: 0; list-style: none; }
+.office-md .md-toc li { margin: 0.15em 0; }
+.office-md .md-toc-level-1 { padding-left: 1.2em; }
+.office-md .md-toc-level-2 { padding-left: 2.4em; }
+.office-md .md-toc-level-3 { padding-left: 3.6em; }
+.office-md .md-toc-level-4, .office-md .md-toc-level-5 { padding-left: 4.8em; }
+.office-md .md-wikilink { color: var(--nw-primary); border-bottom: 1px dashed currentColor; }
+.office-md span.md-wikilink { cursor: default; }
+.office-md a[data-md-local] { cursor: default; border-bottom: 1px dashed currentColor; }
+.office-md a[data-md-local]:hover { text-decoration: none; }
+
+/* mermaid 图表：画好之前与画不出来时显示源码。 */
+.office-md .md-diagram { margin: 0.8em 0; }
+.office-md .md-diagram-source {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--nw-radius-md, 8px);
+  background: var(--nw-inline-code-bg);
+  color: var(--nw-text-secondary);
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.office-md .md-diagram[data-state="rendered"] .md-diagram-source { display: none; }
+.office-md .md-diagram-view p { margin: 0; }
+.office-md .md-diagram-view > svg { margin: 0 auto; }
+.office-md .md-diagram-error { margin: 0 0 0.4em; color: var(--nw-danger); font-size: 0.9em; }
