@@ -151,7 +151,8 @@ it('renders the full Markdown syntax set', async () => {
     '脚注[^1]', '', '[^1]: 脚注内容', '',
     '::: warning', '注意事项', ':::', '',
     '```js', 'const answer = 42', '```', '',
-    '```math', 'x^2', '```',
+    '```math', 'x^2', '```', '',
+    '**注意：**中文标点旁的粗体，化学式 $\\ce{2H2 + O2 -> 2H2O}$',
   ].join('\n')
   const view = render({ content, streaming: false })
   await view.vm.$nextTick()
@@ -177,6 +178,12 @@ it('renders the full Markdown syntax set', async () => {
   expect(code?.querySelector('.hljs-keyword')).toBeTruthy()
   expect(root.querySelector('.code-copy-btn')?.getAttribute('aria-label')).toBe('复制代码')
   expect(root.querySelector('.katex-display')).toBeTruthy()
+  expect([...root.querySelectorAll('strong')].map(node => node.textContent)).toContain('注意：')
+  expect(text(root)).not.toContain('**')
+  // mhchem turns the reaction into math (the arrow is an SVG in the HTML, a → in the MathML); without it the
+  // formula fails and is replaced by 「公式未能显示」.
+  expect([...root.querySelectorAll('.katex-mathml')].some(node => node.textContent.includes('→'))).toBe(true)
+  expect(text(root)).not.toContain('公式未能显示')
 })
 
 it('keeps model HTML from phishing, restyling the page or impersonating board hooks', async () => {
