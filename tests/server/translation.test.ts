@@ -191,7 +191,7 @@ describe('translation settings and quotes', () => {
     const { meta } = await upload();
     const quote = { id: 'q1', text: '信号与系统', kind: 'page', page: 2, start: 0, length: 5, layer: 'translation' };
     const message = {
-      id: randomUUID(), documentId: meta.documentId, sequence: 0, role: 'user', pageNumber: 2, kind: 'question',
+      id: randomUUID(), documentId: meta.documentId, conversationId: meta.id, sequence: 0, role: 'user', pageNumber: 2, kind: 'question',
       content: '这是什么？', status: 'completed', requestId: randomUUID(), quotes: [quote],
     };
     const saved = await server.app.request(`/api/learning/sessions/${meta.id}/messages`, {

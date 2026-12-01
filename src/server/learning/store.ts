@@ -5,7 +5,9 @@
  * - 每个会话恰好一份课件原件（<dataDir>/documents/<id>.<pdf|pptx|docx>）；列表、搜索、打开会话都不读原件。
  * - last_used_at：创建、打开、改名、保存阅读位置或消息时刷新。
  * - 提问的界面消息按 id 引用随它发送的截图（见 attachments.ts），截图必须属于同一会话。
- * - 删除会话同时删除课件文件、截图文件、界面消息与模型上下文（外键级联）。
+ * - 一个会话有一个或多个对话（对话栏的标签页，id 由浏览器生成；会话的第一个对话沿用会话 id）。提问的界面消息属于
+ *   某个对话，讲解属于整个会话；关闭（删除）一个对话同时删除它的问答、模型上下文与这些问答发送过的截图。
+ * - 删除会话同时删除课件文件、截图文件、对话、界面消息与模型上下文（外键级联）。
  */
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -69,6 +71,8 @@ const Message = z.object({
   pageNumber: Page, kind: z.enum(['explain', 'question']), content: z.string().max(MAX_MESSAGE_LENGTH),
   status: z.enum(['pending', 'streaming', 'completed', 'stopped', 'error']), requestId: Uuid,
   error: z.string().max(2_000).optional(), quotes: z.array(Quote).max(CHAT_LIMITS.quotes.max).optional(), attachments: Attachments.optional(),
+  /** 提问所在的对话；讲解属于整个会话，不带。 */
+  conversationId: Uuid.optional(),
   reasoning: z.string().max(200_000).optional(),
 });
 
@@ -78,6 +82,7 @@ export type QuoteView = z.output<typeof Quote>;
 export type MessageView = z.output<typeof Message>;
 export type NewSessionInput = z.output<typeof NewSession>;
 export interface SessionView { id: string; title: string; customTitle: boolean; createdAt: number; updatedAt: number }
+export interface ConversationView { id: string; createdAt: number }
 export interface WorkspaceView {
   sessionId: string; documentId: string; fileName: string; fileType: DocumentType; fileSize: number;
   totalPages: number; currentPage: number;
@@ -90,6 +95,8 @@ export interface SessionSearchRow {
   id: string; title: string; fileName: string; fileType: DocumentType; updatedAt: number; messageCount: number;
   matchKind: 'title' | 'file' | 'message'; snippet: string;
 }
+
+export const CONVERSATION_MISSING = '对话不存在或已被关闭。';
 
 /** 校验失败统一报 400 文案。 */
 export function parse<T extends z.ZodType>(schema: T, value: unknown, message: string): z.output<T> {
@@ -174,11 +181,19 @@ function messageView(row: Record<string, unknown>, documentId: string): MessageV
     ...(typeof row['error'] === 'string' && row['error'] ? { error: row['error'] } : {}),
     ...(quotes?.length ? { quotes } : {}),
     ...(attachments?.length ? { attachments } : {}),
+    ...(typeof row['conversation_id'] === 'string' ? { conversationId: row['conversation_id'] } : {}),
     ...(typeof row['reasoning'] === 'string' && row['reasoning'] ? { reasoning: row['reasoning'] } : {}),
   };
 }
 
 const SESSION_COLUMNS = 'id, title, custom_title, created_at, updated_at';
+
+/** 一个会话的对话，从左到右。 */
+export function listConversations(db: Db, sessionId: string): ConversationView[] {
+  return db.all<{ id: string; created_at: number }>(
+    'SELECT id, created_at FROM conversations WHERE session_id = ? ORDER BY position ASC, id ASC', [sessionId],
+  ).map(row => ({ id: String(row.id), createdAt: Number(row.created_at) }));
+}
 
 /** 侧栏会话列表：最近更新在前。 */
 export function listSessions(db: Db): SessionView[] {
@@ -220,7 +235,7 @@ export function saveSettings(db: Db, patch: unknown, now = Date.now()): Learning
   });
 }
 
-/** 上传课件建会话：先原子写原件，再写元数据；元数据失败时清理文件。 */
+/** 上传课件建会话：先原子写原件，再写元数据与第一个对话（id 沿用会话 id）；元数据失败时清理文件。 */
 export function createSession(db: Db, dataDir: string, input: NewSessionInput, content: Uint8Array, now = Date.now()): SessionView {
   if (content.length === 0) throw new LearningInputError('课件文件为空。');
   if (content.length > MAX_DOCUMENT_BYTES) throw new LearningInputError('课件超过 100 MB，请选择较小的文件。');
@@ -230,12 +245,15 @@ export function createSession(db: Db, dataDir: string, input: NewSessionInput, c
   }
   writeDocument(dataDir, input.id, input.fileType, content);
   try {
-    db.run(
-      `INSERT INTO sessions (id, title, custom_title, document_id, file_name, file_type, file_size, total_pages,
-         current_page, created_at, updated_at, last_used_at)
-       VALUES (?, ?, 0, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-      [input.id, input.title, input.documentId, input.fileName, input.fileType, content.length, input.totalPages, now, now, now],
-    );
+    db.transaction(() => {
+      db.run(
+        `INSERT INTO sessions (id, title, custom_title, document_id, file_name, file_type, file_size, total_pages,
+           current_page, created_at, updated_at, last_used_at)
+         VALUES (?, ?, 0, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+        [input.id, input.title, input.documentId, input.fileName, input.fileType, content.length, input.totalPages, now, now, now],
+      );
+      db.run('INSERT INTO conversations (id, session_id, position, created_at) VALUES (?, ?, 0, ?)', [input.id, input.id, now]);
+    });
   } catch (cause) {
     removeDocument(dataDir, input.id, input.fileType);
     if (cause instanceof Error && /UNIQUE|constraint/i.test(cause.message)) throw new LearningConflictError('会话已存在。');
@@ -244,9 +262,9 @@ export function createSession(db: Db, dataDir: string, input: NewSessionInput, c
   return { id: input.id, title: input.title, customTitle: false, createdAt: now, updatedAt: now };
 }
 
-/** 打开会话：会话、课件信息（不含原件）与全部界面消息；同时刷新 last_used_at。 */
+/** 打开会话：会话、课件信息（不含原件）、对话与全部界面消息；同时刷新 last_used_at。 */
 export function openSession(db: Db, sessionId: string, now = Date.now()): {
-  session: SessionView; workspace: WorkspaceView; messages: MessageView[];
+  session: SessionView; workspace: WorkspaceView; conversations: ConversationView[]; messages: MessageView[];
 } | null {
   if (!isUuid(sessionId)) return null;
   return db.transaction(() => {
@@ -258,7 +276,8 @@ export function openSession(db: Db, sessionId: string, now = Date.now()): {
     if (!row) return null;
     const documentId = String(row.document_id);
     const messages = db.all(
-      `SELECT id, sequence, role, page_number, kind, content, quotes_json, attachments_json, reasoning, status, error, request_id
+      `SELECT id, conversation_id, sequence, role, page_number, kind, content, quotes_json, attachments_json, reasoning, status,
+         error, request_id
        FROM messages WHERE session_id = ? ORDER BY sequence ASC, id ASC`,
       [sessionId],
     );
@@ -268,6 +287,7 @@ export function openSession(db: Db, sessionId: string, now = Date.now()): {
         sessionId: String(row.id), documentId, fileName: String(row.file_name), fileType: row.file_type,
         fileSize: Number(row.file_size), totalPages: Number(row.total_pages), currentPage: Number(row.current_page),
       },
+      conversations: listConversations(db, sessionId),
       messages: messages.map(message => messageView(message, documentId)),
     };
   });
@@ -318,7 +338,10 @@ export function savePosition(db: Db, sessionId: string, documentId: unknown, pag
   });
 }
 
-/** 写入/覆盖一批界面消息；消息一经写入就固定归属于该会话，引用的截图也必须属于该会话。 */
+/**
+ * 写入/覆盖一批界面消息；消息一经写入就固定归属于该会话与对话，引用的截图也必须属于该会话。
+ * 提问必须属于本会话的某个对话，讲解不属于任何对话。
+ */
 export function saveMessages(db: Db, sessionId: string, values: unknown, now = Date.now()): number {
   const messages = parse(z.array(Message).max(MAX_MESSAGES_PER_WRITE), values, '消息内容无效。');
   return db.transaction(() => {
@@ -328,21 +351,26 @@ export function saveMessages(db: Db, sessionId: string, values: unknown, now = D
       if (message.pageNumber > session.totalPages) throw new LearningInputError('页码无效。');
       const attachments = message.attachments ?? [];
       if (attachments.length && (message.role !== 'user' || message.kind !== 'question')) throw new LearningInputError('消息内容无效。');
+      const conversationId = message.conversationId ?? null;
+      if ((message.kind === 'question') !== (conversationId !== null)) throw new LearningInputError('消息内容无效。');
+      if (conversationId && !db.get('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?', [conversationId, sessionId])) {
+        throw new LearningConflictError(CONVERSATION_MISSING);
+      }
       for (const id of attachments) {
         if (!db.get('SELECT 1 FROM attachments WHERE id = ? AND session_id = ?', [id, sessionId])) {
           throw new LearningConflictError('截图不属于当前会话。');
         }
       }
       const { changes } = db.run(
-        `INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, quotes_json, attachments_json, reasoning,
-           status, error, request_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO messages (id, session_id, conversation_id, sequence, role, page_number, kind, content, quotes_json,
+           attachments_json, reasoning, status, error, request_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET sequence = excluded.sequence, role = excluded.role, page_number = excluded.page_number,
            kind = excluded.kind, content = excluded.content, quotes_json = excluded.quotes_json,
            attachments_json = excluded.attachments_json, reasoning = excluded.reasoning, status = excluded.status,
            error = excluded.error, request_id = excluded.request_id, updated_at = excluded.updated_at
-         WHERE messages.session_id = excluded.session_id`,
-        [message.id, sessionId, message.sequence, message.role, message.pageNumber, message.kind, message.content,
+         WHERE messages.session_id = excluded.session_id AND messages.conversation_id IS excluded.conversation_id`,
+        [message.id, sessionId, conversationId, message.sequence, message.role, message.pageNumber, message.kind, message.content,
           message.quotes?.length ? JSON.stringify(message.quotes) : null, attachments.length ? JSON.stringify(attachments) : null,
           message.reasoning || null, message.status, message.error || null, message.requestId, now],
       );
@@ -362,6 +390,47 @@ export function deleteSession(db: Db, dataDir: string, sessionId: string): void 
   db.run('DELETE FROM sessions WHERE id = ?', [sessionId]);
   removeDocument(dataDir, sessionId, row.file_type);
   for (const attachment of attachments) rmSync(attachmentPath(dataDir, attachment.id, attachment.media_type), { force: true });
+}
+
+/** 新开一个对话（对话栏的「+」），排在最右边。 */
+export function createConversation(db: Db, sessionId: string, id: unknown, now = Date.now()): ConversationView {
+  const conversationId = parse(Uuid, id, '对话信息无效。');
+  return db.transaction(() => {
+    lockSession(db, sessionId);
+    if (db.get('SELECT 1 FROM conversations WHERE id = ?', [conversationId])) throw new LearningConflictError('对话已存在。');
+    db.run(
+      `INSERT INTO conversations (id, session_id, position, created_at)
+       VALUES (?, ?, (SELECT coalesce(max(position), -1) + 1 FROM conversations WHERE session_id = ?), ?)`,
+      [conversationId, sessionId, sessionId, now],
+    );
+    return { id: conversationId, createdAt: now };
+  });
+}
+
+/**
+ * 关闭一个对话：删除它的问答、模型上下文与检查点（外键级联），以及这些问答发送过的截图。
+ * 会话至少保留一个对话；还没发送的截图不属于任何对话，不受影响。
+ */
+export function deleteConversation(db: Db, dataDir: string, sessionId: string, conversationId: string): void {
+  const removed = db.transaction(() => {
+    lockSession(db, sessionId);
+    if (!isUuid(conversationId) || !db.get('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?', [conversationId, sessionId])) {
+      throw new LearningNotFoundError(CONVERSATION_MISSING);
+    }
+    if (Number(db.get<{ count: number }>('SELECT count(*) AS count FROM conversations WHERE session_id = ?', [sessionId])?.count) <= 1) {
+      throw new LearningConflictError('会话至少要保留一个对话。');
+    }
+    const attachments = db.all<{ id: string; media_type: ImageMediaType }>(
+      `SELECT attachments.id, attachments.media_type FROM attachments
+       WHERE attachments.session_id = ? AND attachments.id IN (
+         SELECT json_each.value FROM messages, json_each(messages.attachments_json) WHERE messages.conversation_id = ?)`,
+      [sessionId, conversationId],
+    );
+    db.run('DELETE FROM conversations WHERE id = ?', [conversationId]);
+    for (const attachment of attachments) db.run('DELETE FROM attachments WHERE id = ?', [attachment.id]);
+    return attachments;
+  });
+  for (const attachment of removed) rmSync(attachmentPath(dataDir, attachment.id, attachment.media_type), { force: true });
 }
 
 const SNIPPET_RADIUS = 40;

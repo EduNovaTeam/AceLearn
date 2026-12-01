@@ -53,12 +53,12 @@
       :width="layout.chat.width"
       :max="layout.chat.max"
       :on-change="coordinator.setChatPanel"
-      :generating="asking"
+      :generating="answering"
       @toggled="onChatToggled"
     >
       <LearningChat
         ref="chat"
-        :messages="snapshot.messages"
+        :messages="conversationMessages"
         :quotes="quotes"
         :draft-quote="draftQuote"
         :focused-page="workspace.currentPage"
@@ -134,9 +134,13 @@ const controller = props.app.controller
 const snapshot = useExternalStore(() => props.app.controller)
 const workspace = computed(() => snapshot.value.workspace)
 const disabled = computed(() => props.app.busy || !props.app.ready)
-/** 两条通道各自的生成状态：讲解只锁讲解入口，提问只锁右侧对话的发送。 */
+/** 各通道的生成状态：讲解只锁讲解入口；提问只锁打开的对话的发送，其它对话可以同时回答。 */
 const asking = computed(() => snapshot.value.phases.question !== 'idle')
+const answering = computed(() => Object.keys(snapshot.value.questionPhases).length > 0)
 const explaining = computed(() => snapshot.value.phases.explain !== 'idle')
+/** The open conversation's questions and answers (explanations live in the left column). */
+const conversationMessages = computed(() => snapshot.value.messages
+  .filter(message => message.kind === 'question' && message.conversationId === snapshot.value.conversationId))
 
 const root = ref(null)
 const preview = ref(null)

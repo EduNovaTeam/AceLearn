@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_MODEL, type ModelConfig } from '@/lib/settings';
 import { parseMessageContent } from '@/server/chat/store';
 import { saveAttachment } from '@/server/learning/attachments';
-import { createSession, newSessionInput } from '@/server/learning/store';
+import { createConversation, createSession, newSessionInput } from '@/server/learning/store';
 import { saveMemoryChunk, upsertProfileFact } from '@/server/memory/repository';
 import { createTestServer, DONE, chunk, pdfBytes, startModelStub, textChunk, toolCallChunk, writeSse, type ModelStub, type TestServer } from './helpers';
 
@@ -32,7 +32,7 @@ afterEach(async () => {
 
 function payload(overrides: Record<string, unknown> = {}) {
   return {
-    sessionId, sessionTitle: '课件', documentId, requestId: 'req', pageNumber: 2, totalPages: 3,
+    sessionId, conversationId: sessionId, sessionTitle: '课件', documentId, requestId: 'req', pageNumber: 2, totalPages: 3,
     kind: 'question', input: '本页是什么？', currentPage: { pageNumber: 2, text: '内容', image },
     nearbyPages: [{ pageNumber: 1, text: '第一页' }, { pageNumber: 3, text: '第三页' }], history: [],
     ...overrides,
@@ -107,6 +107,31 @@ describe('POST /api/chat', () => {
     const response = await chat(payload());
     expect(response.status).toBe(409);
     expect((await response.json() as { error: string }).error).toBe('尚未配置模型，请在「设置 → 模型」中填写接口地址、API Key 和模型。');
+  });
+
+  it('answers inside the conversation it was asked in: other conversations\' questions stay out, explanations are shared', async () => {
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('好的'), chunk({}, 'stop'), DONE]));
+    await configure(stub.url, { toolCalls: false });
+    const settled = () => vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({ role: 'assistant', status: 'done' }));
+    expect(await (await chat(payload({ kind: 'explain', input: '讲解本页', requestId: 'explain' }))).text()).toContain('好的');
+    await settled();
+    expect(await (await chat(payload({ input: '第一个对话的问题', requestId: 'first' }))).text()).toContain('好的');
+    await settled();
+    const second = createConversation(server.db, sessionId, randomUUID()).id;
+    expect(await (await chat(payload({ conversationId: second, input: '第二个对话的问题', requestId: 'second' }))).text()).toContain('好的');
+
+    const context = JSON.stringify(requestBody(2).messages);
+    expect(context).toContain('讲解本页');
+    expect(context).toContain('第二个对话的问题');
+    expect(context).not.toContain('第一个对话的问题');
+    const rows = server.db.all<{ conversation_id: string | null; content: string }>(
+      'SELECT conversation_id, content FROM chat_messages WHERE session_id = ? ORDER BY id', [sessionId],
+    ).map(row => [row.conversation_id, parseMessageContent(row.content).requestId]);
+    expect(rows).toEqual([[null, 'explain'], [null, 'explain'], [sessionId, 'first'], [sessionId, 'first'], [second, 'second'], [second, 'second']]);
+
+    const missing = await chat(payload({ conversationId: randomUUID() }));
+    expect(missing.status).toBe(404);
+    expect((await missing.json() as { error: string }).error).toBe('对话不存在或已被关闭。');
   });
 
   it('explains with one direct request without streaming its reasoning, sends the ±5 pages and persists the turn', async () => {

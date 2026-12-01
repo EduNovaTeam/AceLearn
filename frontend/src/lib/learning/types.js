@@ -9,10 +9,11 @@
 //   chatPanel: import('../layout/panels.js').PanelPreferences|null }} AppSettings
 // @typedef {{ id: string, documentId: string, sequence: number, role: 'user'|'assistant', pageNumber: number,
 //   kind: RequestKind, content: string, status: MessageStatus, requestId: string, error?: string,
-//   reasoning?: string, quotes?: import('./quotes.js').Quote[], attachments?: string[] }} LearningMessage
+//   reasoning?: string, quotes?: import('./quotes.js').Quote[], attachments?: string[], conversationId?: string }} LearningMessage
 //   `attachments`：随提问发送的截图 id（/api/learning/sessions/:id/attachments/:attachmentId）。
+//   `conversationId`：提问所在的对话（对话栏的标签页）；讲解属于整个会话，没有。
 // @typedef {{ pageNumber: number, text: string, image?: string }} PageMaterial
-// @typedef {{ sessionId: string, sessionTitle?: string, documentId: string, requestId: string,
+// @typedef {{ sessionId: string, conversationId: string, sessionTitle?: string, documentId: string, requestId: string,
 //   pageNumber: number, totalPages: number, kind: RequestKind, input: string,
 //   currentPage: PageMaterial & { image: string }, nearbyPages: PageMaterial[],
 //   history: LearningMessage[], attachments?: string[] }} ChatRequest

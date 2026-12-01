@@ -12,8 +12,8 @@ import {
 } from './attachments';
 import {
   DOCUMENT_MIME, LearningConflictError, LearningInputError, LearningNotFoundError, MAX_DOCUMENT_BYTES, SESSION_MISSING,
-  createSession, deleteSession, listSessions, newSessionInput, openSession, readDocument, readSettings, renameSession,
-  saveMessages, savePosition, saveSettings, searchSessions, sessionTitle, stopUnfinishedMessages,
+  createConversation, createSession, deleteConversation, deleteSession, listSessions, newSessionInput, openSession, readDocument,
+  readSettings, renameSession, saveMessages, savePosition, saveSettings, searchSessions, sessionTitle, stopUnfinishedMessages,
 } from './store';
 import { TRANSLATION_FAILURE, cachedTranslation, saveTranslation, translateBlocks, translationInput } from './translation';
 
@@ -117,6 +117,20 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
     const sessionId = c.req.param('sessionId');
     return guarded(() => ok({ saved: saveMessages(db, sessionId, data['messages']) }));
   });
+
+  /** POST /api/learning/sessions/:sessionId/conversations {id}：新开一个对话（对话栏的标签页），返回 {conversation}。 */
+  app.post('/api/learning/sessions/:sessionId/conversations', async (c) => {
+    const data = await readJsonObject(c.req.raw);
+    if (!data) return fail('请求格式错误', 400);
+    const sessionId = c.req.param('sessionId');
+    return guarded(() => ok({ conversation: createConversation(db, sessionId, data['id']) }));
+  });
+
+  /** 关闭一个对话：连同它的问答、模型上下文与这些问答发送过的截图一起删除；会话的最后一个对话不能关闭（409）。 */
+  app.delete('/api/learning/sessions/:sessionId/conversations/:conversationId', (c) => guarded(() => {
+    deleteConversation(db, dataDir, c.req.param('sessionId'), c.req.param('conversationId'));
+    return ok();
+  }));
 
   /** POST /api/learning/sessions/:sessionId/attachments（请求体为 PNG / JPEG 字节）：保存一张提问截图，返回 {attachment: {id, mediaType}}。 */
   app.post('/api/learning/sessions/:sessionId/attachments', async (c) => {

@@ -75,30 +75,35 @@ export function collectSessionLearningSource(
   const session = readSession(db, String(sourceSessionId));
   if (!session) throw new Error('Chat session not found.');
 
-  const checkpoint = db.get<Record<string, unknown>>(
-    `SELECT covered_through_message_id, checkpoint_text, source_hash, version, updated_at
-     FROM context_checkpoints WHERE session_id = ?`, [session.id]);
-  const covered = checkpoint ? Number(checkpoint['covered_through_message_id'] ?? 0) : 0;
-  const checkpointVersion = checkpoint ? Number(checkpoint['version'] ?? 0) : 0;
+  // 每个对话一个 checkpoint；讲解（conversation_id 为空）在所有对话的上下文里，被任一 checkpoint 覆盖即算已覆盖。
+  const checkpoints = db.all<Record<string, unknown>>(
+    `SELECT c.conversation_id, c.covered_through_message_id, c.checkpoint_text, c.source_hash, c.version, c.updated_at
+     FROM context_checkpoints c JOIN conversations v ON v.id = c.conversation_id
+     WHERE c.session_id = ? ORDER BY v.position ASC, v.id ASC`, [session.id]);
+  const coveredBy = new Map(checkpoints.map(row => [String(row['conversation_id']), Number(row['covered_through_message_id'] ?? 0)]));
+  const covered = Math.max(0, ...coveredBy.values());
+  const checkpointVersion = checkpoints.reduce((sum, row) => sum + Number(row['version'] ?? 0), 0);
 
   const messageLimit = Math.max(1, Math.trunc(options.messageLimit ?? 240));
   const messages = db.all<Record<string, unknown>>(
-    `SELECT id, role, content, created_at FROM chat_messages WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
+    `SELECT id, conversation_id, role, content, created_at FROM chat_messages WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
     [session.id, messageLimit],
   ).reverse().map(row => ({
     id: Number(row['id']), role: String(row['role'] ?? ''), content: String(row['content'] ?? ''),
     created_at: Number(row['created_at'] ?? 0),
+    coveredThrough: typeof row['conversation_id'] === 'string' ? coveredBy.get(row['conversation_id']) ?? 0 : covered,
   }));
 
   const evidence: LearningSourceEvidence[] = [];
   const evidenceIds = new Set<string>();
-  if (checkpoint && String(checkpoint['checkpoint_text'] ?? '').trim()) {
-    const evidenceId = `checkpoint:${session.id}:v${checkpointVersion}`;
+  for (const checkpoint of checkpoints) {
+    if (!String(checkpoint['checkpoint_text'] ?? '').trim()) continue;
+    const evidenceId = `checkpoint:${String(checkpoint['conversation_id'])}:v${Number(checkpoint['version'] ?? 0)}`;
     evidenceIds.add(evidenceId);
     evidence.push({
       source_id: evidenceId, kind: 'chat_context_checkpoint',
       text: redactUntrustedText(checkpoint['checkpoint_text'], 16_000),
-      covered_through_message_id: covered,
+      covered_through_message_id: Number(checkpoint['covered_through_message_id'] ?? 0),
       source_hash: checkpoint['source_hash'] === null ? null : String(checkpoint['source_hash']),
       updated_at: toIso(Number(checkpoint['updated_at'] ?? 0)),
     });
@@ -110,7 +115,7 @@ export function collectSessionLearningSource(
       source_id: evidenceId, kind: 'chat_message', role: message.role,
       text: redactUntrustedText(parseMessageContent(message.content).text, 8000),
       created_at: toIso(message.created_at),
-      covered_by_checkpoint: Boolean(covered && message.id <= covered),
+      covered_by_checkpoint: Boolean(message.coveredThrough && message.id <= message.coveredThrough),
     });
   }
 
@@ -161,7 +166,7 @@ export function collectSessionLearningSource(
     toIso(session.last_used_at || session.updated_at || session.created_at),
     ...messages.map(message => toIso(message.created_at)),
     ...learningEvents.map(event => String(event['created_at'] ?? '')),
-    toIso(Number(checkpoint?.['updated_at'] ?? 0)),
+    ...checkpoints.map(checkpoint => toIso(Number(checkpoint['updated_at'] ?? 0))),
   ].filter(Boolean);
   const sourceUpdatedAt = timestamps.length ? timestamps.slice().sort().pop() ?? '' : utcNowSeconds();
 

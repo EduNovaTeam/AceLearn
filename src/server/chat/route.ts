@@ -16,6 +16,7 @@ import type { AppBindings, AppContext } from '@/server/app';
 import { envInt } from '@/server/config';
 import { fail } from '@/server/http/respond';
 import { ATTACHMENT_MISSING, attachmentImages } from '@/server/learning/attachments';
+import { CONVERSATION_MISSING } from '@/server/learning/store';
 import { renderMemorySection } from '@/server/memory/inject';
 import { recordUserTurn } from '@/server/memory/record';
 import { createMemoryTools } from '@/server/memory/tools';
@@ -39,7 +40,7 @@ function promptLanguage(header: string | undefined): PromptLanguage {
   return (header ?? '').trim().toLowerCase().startsWith('en') ? 'en' : 'zh';
 }
 
-interface TurnRecord { sessionId: string; userMessageId: number; answerMessageId: number }
+interface TurnRecord { sessionId: string; conversationId: string; userMessageId: number; answerMessageId: number }
 
 interface SettleSource {
   text: PromiseLike<string>;
@@ -67,7 +68,7 @@ async function settleTurn(
   const promptTokens = usage?.inputTokens ?? 0;
   if (promptTokens > 0) {
     try {
-      recordProviderUsage(db, turn.sessionId, {
+      recordProviderUsage(db, turn.sessionId, turn.conversationId, {
         modelName: modelId,
         promptMessages: [{ role: 'system', content: prepared.system }, ...prepared.history, { role: 'user', content: prepared.current.text }],
         promptTokens,
@@ -94,6 +95,9 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     // resolve 已把未配置的功能模型回退到默认模型；默认模型也未填写时（提问另选了可用的模型），压缩沿用本轮模型。
     const compactionModel = context.settings.resolve('compaction') ?? model;
     if (!db.get('SELECT 1 FROM sessions WHERE id = ?', [payload.sessionId])) return fail(SESSION_MISSING, 404);
+    if (!db.get('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?', [payload.conversationId, payload.sessionId])) {
+      return fail(CONVERSATION_MISSING, 404);
+    }
     // 截图在提问前已上传到本会话；只随这一轮发送，模型上下文里的提问原文只留一句「附截图 n 张」。
     const screenshots = payload.attachments?.length
       ? attachmentImages(db, context.dataDir, payload.sessionId, payload.attachments)
@@ -109,13 +113,15 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     const signal = AbortSignal.any([clientAbort.signal, AbortSignal.timeout(configured.timeoutMs)]);
     const language = promptLanguage(c.req.header('accept-language'));
 
-    seedChatSessionFromClient(db, payload.sessionId, payload.history);
+    seedChatSessionFromClient(db, payload.sessionId, payload.conversationId, payload.history);
+    // 提问属于本对话；讲解属于整个会话，各对话共享。
+    const conversationId = payload.kind === 'question' ? payload.conversationId : null;
     const userMessageId = appendChatMessage(db, {
-      sessionId: payload.sessionId, role: 'user', kind: payload.kind, page: payload.pageNumber, requestId: payload.requestId,
+      sessionId: payload.sessionId, conversationId, role: 'user', kind: payload.kind, page: payload.pageNumber, requestId: payload.requestId,
       text: screenshots.length ? `${payload.input}\n${screenshotMarker(screenshots.length)}` : payload.input, status: 'done',
     });
     const answer = (status: ChatMessageStatus) => appendChatMessage(db, {
-      sessionId: payload.sessionId, role: 'assistant', text: '', kind: payload.kind,
+      sessionId: payload.sessionId, conversationId, role: 'assistant', text: '', kind: payload.kind,
       page: payload.pageNumber, requestId: payload.requestId, status,
     });
 
@@ -175,7 +181,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     }
 
     const answerMessageId = answer('streaming');
-    const turn: TurnRecord = { sessionId: payload.sessionId, userMessageId, answerMessageId };
+    const turn: TurnRecord = { sessionId: payload.sessionId, conversationId: payload.conversationId, userMessageId, answerMessageId };
     const { system, messages } = toModelMessages(prepared);
     const activeModel = createLanguageModel(model);
 

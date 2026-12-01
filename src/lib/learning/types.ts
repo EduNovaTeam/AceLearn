@@ -21,6 +21,11 @@ export interface PageMaterial {
 export interface ChatRequest {
   /** 客户端学习会话 id：模型上下文直接以它为主键落库，历史只在该会话首次出现时播种。 */
   sessionId: string;
+  /**
+   * 当前对话（对话栏的标签页）：提问的模型上下文只含本对话的问答与整个会话的讲解；
+   * 讲解请求带打开着的对话，讲解本身仍属于整个会话。
+   */
+  conversationId: string;
   sessionTitle?: string;
   documentId: string;
   requestId: string;

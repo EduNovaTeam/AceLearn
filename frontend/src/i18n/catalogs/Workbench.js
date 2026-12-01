@@ -102,6 +102,8 @@ export default {
     'chat.screenshotLimit': '每个问题最多附带 {count} 张截图',
     'chat.screenshotAlt': '截图 {index}',
     'chat.removeScreenshot': '移除截图',
+    'chat.conversationCreateFailed': '新对话创建失败，请重试。',
+    'chat.conversationCloseFailed': '对话关闭失败，请重试。',
 
     // ── Markdown ────────────────────────────────────────────────────────
     'markdown.mathFailed': '公式未能显示',
@@ -211,6 +213,8 @@ export default {
     'chat.screenshotLimit': 'Up to {count} screenshots per question',
     'chat.screenshotAlt': 'Screenshot {index}',
     'chat.removeScreenshot': 'Remove screenshot',
+    'chat.conversationCreateFailed': 'Could not open a new chat. Please try again.',
+    'chat.conversationCloseFailed': 'Could not close the chat. Please try again.',
 
     // ── Markdown ────────────────────────────────────────────────────────
     'markdown.mathFailed': 'Formula could not be displayed',

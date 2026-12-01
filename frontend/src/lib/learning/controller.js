@@ -5,14 +5,21 @@ import { validPage } from './types.js'
 import { composeInput, storedQuotes } from './quotes.js'
 
 /**
- * 讲解（explain，左侧讲解区显示聚焦页的讲解）与提问（question，右侧对话）是两条互不阻塞的生成通道：
- * 每条通道同一时间最多一个请求，讲解生成中仍可提问、发送与停止回答，反之亦然。
+ * 讲解（explain，左侧讲解区显示聚焦页的讲解）与提问（question，右侧对话）是互不阻塞的生成通道：
+ * 讲解一条通道，每个对话（对话栏的标签页）各一条提问通道。每条通道同一时间最多一个请求，
+ * 讲解生成中仍可提问，一个对话在回答时另一个对话也可以提问，停止只影响自己的通道。
+ *
+ * 提问属于发送时打开的对话（消息带 conversationId），模型只看到本对话的问答与整个会话的讲解；
+ * 讲解属于整个会话，各对话共享。
  *
  * @typedef {'idle'|'preparing'|'submitted'|'streaming'} Phase
- * @typedef {'explain'|'question'} Lane
+ * @typedef {{ id: string, createdAt: number }} Conversation
  * @typedef {{ workspace: import('./types.js').Workspace|null, messages: import('./types.js').LearningMessage[],
- *   phase: Phase, phases: Record<Lane, Phase>, explainPage: number|null, error: string, ready: boolean }} LearningSnapshot
- *   `phase` 是汇总（任一通道在忙即非 idle），各通道状态看 `phases`；`explainPage` 是正在讲解的页。
+ *   conversations: Conversation[], conversationId: string|null,
+ *   phase: Phase, phases: { explain: Phase, question: Phase }, questionPhases: Record<string, Phase>,
+ *   explainPage: number|null, error: string, ready: boolean }} LearningSnapshot
+ *   `phase` 是汇总（任一通道在忙即非 idle）；`phases.question` 是打开的对话的提问状态，
+ *   `questionPhases` 列出所有正在回答的对话；`explainPage` 是正在讲解的页。
  * @typedef {{ prepare(snapshot: Pick<import('./types.js').ChatRequest, 'documentId'|'pageNumber'|'totalPages'|'input'|'kind'>, signal: AbortSignal, range: { before: number, after: number }): Promise<Pick<import('./types.js').ChatRequest, 'currentPage'|'nearbyPages'>>,
  *   stream(request: import('./types.js').ChatRequest, signal: AbortSignal, text: (content: string) => void): Promise<void>,
  *   session?(): { id: string, title?: string }|null }} GenerationDependencies
@@ -25,25 +32,41 @@ export function modelContent(message) {
   return message.role === 'user' && message.quotes?.length ? composeInput(message.content, message.quotes) : message.content
 }
 
+/** The conversation a session opens on: the one asked in last, else the first. */
+function openingConversation(conversations, messages) {
+  const latest = messages.reduce((found, message) => (message.conversationId && (!found || message.sequence > found.sequence) ? message : found), null)
+  return conversations.find(item => item.id === latest?.conversationId)?.id ?? conversations[0]?.id ?? null
+}
+
+/** Phase fields for the open conversation, from the explanation phase and the busy conversations. */
+function phaseFields(explain, questionPhases, conversationId) {
+  const question = questionPhases[conversationId] ?? 'idle'
+  const busy = Object.values(questionPhases)[0]
+  return { phases: { explain, question }, questionPhases, phase: question !== 'idle' ? question : busy ?? explain }
+}
+
 export class LearningController {
   constructor(store, dependencies, initial) {
     this.store = store
     this.dependencies = dependencies
     this.session = initial?.session ?? null
     this.snapshot = {
-      workspace: null, messages: [], phase: 'idle', phases: { question: 'idle', explain: 'idle' }, explainPage: null, error: '', ready: false,
+      workspace: null, messages: [], conversations: [], conversationId: null, explainPage: null, error: '', ready: false,
+      ...phaseFields('idle', {}, null),
     }
     this.records = []
     this.listeners = new Set()
     this.writes = Promise.resolve()
-    /** @type {Record<Lane, any>} 每条通道在途的请求。 */
-    this.active = { question: null, explain: null }
+    /** @type {Map<string, any>} 每条通道在途的请求：键为 'explain' 或对话 id。 */
+    this.active = new Map()
     this.locked = false
     this.unsaved = false
     this.pendingPage = null
     if (initial) {
       this.records = initial.messages
-      this.snapshot = { ...this.snapshot, ...initial, ready: true }
+      this.snapshot = {
+        ...this.snapshot, ...initial, conversationId: openingConversation(initial.conversations, initial.messages), ready: true,
+      }
     }
     this.getSnapshot = () => this.snapshot
     this.subscribe = (callback) => {
@@ -70,15 +93,21 @@ export class LearningController {
         .catch(() => this.reportError(t('workbench.positionSaveFailed')))
         .then(() => undefined)
     }
-    /** 停止一条通道（默认右侧对话的提问）；不影响另一条。 */
-    this.stop = (kind = 'question') => {
-      const request = this.active[kind]
+    /** 停止一条通道：讲解，或某个对话（默认打开的对话）的提问；不影响其它通道。 */
+    this.stop = (kind = 'question', conversationId = this.snapshot.conversationId) => {
+      const request = this.active.get(kind === 'explain' ? 'explain' : conversationId)
       if (!request) return Promise.resolve()
       request.valid = false
       request.abort.abort()
       return this.finalize(request, 'stopped')
     }
-    this.stopAll = () => Promise.all([this.stop('question'), this.stop('explain')]).then(() => undefined)
+    this.stopAll = () => Promise.all([...this.active.values()].map(request => this.stop(request.kind, request.conversationId)))
+      .then(() => undefined)
+    /** 切换到另一个对话（标签页）；正在回答的对话在后台继续。 */
+    this.selectConversation = (conversationId) => {
+      if (conversationId === this.snapshot.conversationId || !this.snapshot.conversations.some(item => item.id === conversationId)) return
+      this.publish({ conversationId, ...phaseFields(this.snapshot.phases.explain, this.snapshot.questionPhases, conversationId) })
+    }
   }
 
   scheduleSave() {
@@ -91,11 +120,14 @@ export class LearningController {
     for (const listener of this.listeners) listener()
   }
 
-  /** 写一条通道的状态，同时更新汇总 phase。 */
-  publishLane(kind, phase, update = {}) {
-    const phases = { ...this.snapshot.phases, [kind]: phase }
-    const overall = phases.question !== 'idle' ? phases.question : phases.explain
-    this.publish({ ...update, phases, phase: overall })
+  /** 写一条通道的状态，同时更新打开的对话的状态与汇总 phase。 */
+  publishLane(request, phase, update = {}) {
+    let explain = this.snapshot.phases.explain
+    const questionPhases = { ...this.snapshot.questionPhases }
+    if (request.kind === 'explain') explain = phase
+    else if (phase === 'idle') delete questionPhases[request.conversationId]
+    else questionPhases[request.conversationId] = phase
+    this.publish({ ...update, ...phaseFields(explain, questionPhases, update.conversationId ?? this.snapshot.conversationId) })
   }
 
   enqueue(operation) {
@@ -103,6 +135,13 @@ export class LearningController {
     this.writes = next.catch(cause => {
       if (!(cause instanceof Error && cause.name === 'AbortError')) this.unsaved = true
     })
+    return next
+  }
+
+  /** Runs after the queued writes like enqueue, but a failure is the caller's to undo: it leaves nothing unsaved. */
+  sequence(operation) {
+    const next = this.writes.then(operation)
+    this.writes = next.catch(() => undefined)
     return next
   }
 
@@ -120,14 +159,55 @@ export class LearningController {
     try {
       const restored = await this.store.restore()
       this.records = restored.messages
-      this.publish({ ...restored, ready: true })
+      this.publish({ ...restored, conversationId: openingConversation(restored.conversations, restored.messages), ready: true })
     } catch {
       this.publish({ ready: true, error: t('workbench.restoreFailed') })
     }
   }
 
+  /** 新开一个对话，排在最右边并打开它。 */
+  async createConversation() {
+    if (this.locked || !this.snapshot.ready) return
+    const conversation = { id: crypto.randomUUID(), createdAt: Date.now() }
+    this.publish({ conversations: [...this.snapshot.conversations, conversation] })
+    this.selectConversation(conversation.id)
+    try {
+      await this.sequence(() => this.store.createConversation(conversation.id))
+    } catch {
+      const conversations = this.snapshot.conversations.filter(item => item.id !== conversation.id)
+      const conversationId = this.snapshot.conversationId === conversation.id ? conversations.at(-1)?.id ?? null : this.snapshot.conversationId
+      this.publish({ conversations, conversationId, ...phaseFields(this.snapshot.phases.explain, this.snapshot.questionPhases, conversationId) })
+      this.reportError(t('chat.conversationCreateFailed'))
+    }
+  }
+
+  /**
+   * 关闭一个对话：先停止它正在生成的回答，再删除它的问答；打开的对话被关闭时改开它右边的（没有就左边的）。
+   * 会话至少保留一个对话。
+   */
+  async closeConversation(conversationId) {
+    if (this.locked || this.snapshot.conversations.length <= 1 || !this.snapshot.conversations.some(item => item.id === conversationId)) return
+    await this.stop('question', conversationId)
+    try {
+      await this.sequence(() => this.store.deleteConversation(conversationId))
+    } catch (cause) {
+      this.reportError(cause instanceof Error && cause.message ? cause.message : t('chat.conversationCloseFailed'))
+      return
+    }
+    const index = this.snapshot.conversations.findIndex(item => item.id === conversationId)
+    const conversations = this.snapshot.conversations.filter(item => item.id !== conversationId)
+    const open = this.snapshot.conversationId === conversationId
+      ? (conversations[index] ?? conversations[index - 1]).id
+      : this.snapshot.conversationId
+    this.records = this.records.filter(message => message.conversationId !== conversationId)
+    this.publish({
+      conversations, conversationId: open, messages: [...this.records],
+      ...phaseFields(this.snapshot.phases.explain, this.snapshot.questionPhases, open),
+    })
+  }
+
   isCurrent(request) {
-    return request.valid && this.active[request.kind] === request && this.snapshot.workspace?.documentId === request.documentId
+    return request.valid && this.active.get(request.lane) === request && this.snapshot.workspace?.documentId === request.documentId
   }
 
   replaceAnswer(request, status, error) {
@@ -157,7 +237,7 @@ export class LearningController {
     const answer = this.replaceAnswer(request, 'streaming')
     try {
       await this.enqueue(() => this.store.messages([answer]))
-      if (this.isCurrent(request)) this.publishLane(request.kind, 'streaming', { messages: [...this.records] })
+      if (this.isCurrent(request)) this.publishLane(request, 'streaming', { messages: [...this.records] })
     } catch {
       if (this.isCurrent(request)) {
         request.abort.abort()
@@ -180,9 +260,9 @@ export class LearningController {
       this.reportError(t('workbench.answerSaveFinalFailed'))
     }).then(() => {
       // 通道在最终保存完成后才释放：保存期间不能在同一通道再发起请求。
-      if (this.active[request.kind] === request) {
-        this.active[request.kind] = null
-        this.publishLane(request.kind, 'idle', {
+      if (this.active.get(request.lane) === request) {
+        this.active.delete(request.lane)
+        this.publishLane(request, 'idle', {
           messages: [...this.records], ...(request.kind === 'explain' ? { explainPage: null } : {}),
         })
       }
@@ -197,10 +277,13 @@ export class LearningController {
    *   page defaults to the focused page; quotes are stored with the question and prepended to its model input;
    *   attachments are the ids of uploaded screenshots, stored with the question and sent to the model with it;
    *   range is how many pages before / after the page go along with a question (「设置 → 对话」; explanations use 5 / 5).
+   *   A question goes to the open conversation.
    */
   async send(text, kind = 'question', options = {}) {
     const workspace = this.snapshot.workspace
-    if (this.locked || !workspace || this.active[kind] || !this.snapshot.ready) return
+    const conversationId = this.snapshot.conversationId
+    const lane = kind === 'explain' ? 'explain' : conversationId
+    if (this.locked || !workspace || !conversationId || this.active.has(lane) || !this.snapshot.ready) return
     const page = options.page ?? workspace.currentPage
     if (validPage(page, workspace.totalPages) === null) return
     text = text.trim()
@@ -214,10 +297,13 @@ export class LearningController {
     }
     const id = crypto.randomUUID()
     const request = {
-      id, kind, documentId: workspace.documentId, answerId: crypto.randomUUID(), valid: true, abort: new AbortController(), content: '', reasoning: '',
+      id, kind, lane, conversationId, documentId: workspace.documentId, answerId: crypto.randomUUID(), valid: true,
+      abort: new AbortController(), content: '', reasoning: '',
     }
-    this.active[kind] = request
-    const history = candidateHistory(this.records, page, workspace.documentId).map(message => ({
+    this.active.set(lane, request)
+    // The model sees this conversation's questions and the session's explanations.
+    const thread = this.records.filter(message => message.kind === 'explain' || message.conversationId === conversationId)
+    const history = candidateHistory(thread, page, workspace.documentId).map(message => ({
       id: message.id,
       documentId: message.documentId,
       sequence: message.sequence,
@@ -230,14 +316,16 @@ export class LearningController {
       ...(message.error ? { error: message.error } : {}),
     }))
     const sequence = this.records.reduce((max, message) => Math.max(max, message.sequence), -1) + 1
-    const common = { documentId: workspace.documentId, pageNumber: page, kind, requestId: id }
+    const common = {
+      documentId: workspace.documentId, pageNumber: page, kind, requestId: id, ...(kind === 'question' ? { conversationId } : {}),
+    }
     const user = {
       ...common, id: crypto.randomUUID(), sequence, role: 'user', content: text, status: 'completed',
       ...(quotes.length ? { quotes } : {}), ...(attachments.length ? { attachments } : {}),
     }
     const answer = { ...common, id: request.answerId, sequence: sequence + 1, role: 'assistant', content: '', status: 'pending' }
     this.records = [...this.records, user, answer]
-    this.publishLane(kind, 'preparing', { error: '', ...(kind === 'explain' ? { explainPage: page } : {}) })
+    this.publishLane(request, 'preparing', { error: '', ...(kind === 'explain' ? { explainPage: page } : {}) })
     try {
       await this.enqueue(() => this.store.messages([user, answer]))
       if (!this.isCurrent(request)) return
@@ -245,10 +333,10 @@ export class LearningController {
       const snapshot = { documentId: workspace.documentId, pageNumber: page, totalPages: workspace.totalPages, input, kind }
       const material = await this.dependencies.prepare(snapshot, request.abort.signal, kind === 'explain' ? EXPLAIN_CONTEXT_PAGES : options.range)
       if (!this.isCurrent(request)) return
-      this.publishLane(kind, 'submitted')
+      this.publishLane(request, 'submitted')
       const session = this.dependencies.session?.() ?? this.session
       await this.dependencies.stream({
-        sessionId: session?.id ?? '', ...(session?.title ? { sessionTitle: session.title } : {}),
+        sessionId: session?.id ?? '', conversationId, ...(session?.title ? { sessionTitle: session.title } : {}),
         ...snapshot, requestId: id, ...material, history, ...(attachments.length ? { attachments } : {}),
       }, request.abort.signal, content => {
         if (!this.isCurrent(request)) return

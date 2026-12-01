@@ -1,6 +1,8 @@
 /**
  * 模型上下文持久化：每个学习会话一个 chat_messages 序列（以学习会话 id 为外键），
  * 原文始终保留，checkpoint 只替换前缀，任何时刻都能从原文重建。
+ * 提问的行属于某个对话（conversation_id），讲解的行属于整个会话（conversation_id 为空）：
+ * 一个对话的模型上下文 = 整个会话的讲解 + 本对话的问答（见 compaction.ts 的 THREAD_ROWS）。
  */
 import type { LearningMessage, RequestKind } from '@/lib/learning/types';
 import type { Db, DbRow } from '@/server/db';
@@ -23,6 +25,8 @@ export interface ParsedChatMessage {
 
 export interface AppendChatMessageInput extends ChatMessageMeta {
   sessionId: string;
+  /** 提问所在的对话；讲解为 null（各对话共享）。 */
+  conversationId: string | null;
   role: ChatMessageRole;
   text: string;
   status?: ChatMessageStatus;
@@ -64,9 +68,10 @@ export function parseMessageContent(content: string): ParsedChatMessage {
 
 export function appendChatMessage(db: Db, input: AppendChatMessageInput): number {
   const { lastInsertRowid } = db.run(
-    'INSERT INTO chat_messages (session_id, role, content, status, created_at) VALUES (?, ?, ?, ?, ?)',
+    'INSERT INTO chat_messages (session_id, conversation_id, role, content, status, created_at) VALUES (?, ?, ?, ?, ?, ?)',
     [
       input.sessionId,
+      input.conversationId,
       input.role,
       composeChatContent(input.text, { kind: input.kind, page: input.page, requestId: input.requestId }),
       input.status ?? 'done',
@@ -95,8 +100,11 @@ function clientStatus(status: LearningMessage['status']): ChatMessageStatus | nu
   return null;
 }
 
-/** 客户端本地历史只在服务端会话还是空的时候播种一次；未结束的生成不播种。返回播种条数。 */
-export function seedChatSessionFromClient(db: Db, sessionId: string, history: LearningMessage[]): number {
+/**
+ * 客户端本地历史只在服务端会话还是空的时候播种一次；未结束的生成不播种。返回播种条数。
+ * 客户端只发本对话的问答与讲解：问答归入本对话，讲解归整个会话。
+ */
+export function seedChatSessionFromClient(db: Db, sessionId: string, conversationId: string, history: LearningMessage[]): number {
   if (db.get('SELECT 1 FROM chat_messages WHERE session_id = ? LIMIT 1', [sessionId])) return 0;
   const pending = [...history]
     .sort((left, right) => left.sequence - right.sequence)
@@ -110,6 +118,7 @@ export function seedChatSessionFromClient(db: Db, sessionId: string, history: Le
     for (const { message, status } of pending) {
       appendChatMessage(db, {
         sessionId,
+        conversationId: message.kind === 'question' ? conversationId : null,
         role: message.role,
         text: message.content,
         kind: message.kind,

@@ -24,9 +24,10 @@ function newSession(): { sessionId: string; documentId: string } {
   return { sessionId: id, documentId };
 }
 
+/** The session's first conversation shares its id. */
 function request(sessionId: string, documentId: string, overrides: Partial<ChatRequest> = {}): ChatRequest {
   return {
-    sessionId, documentId, requestId: 'req-current', pageNumber: 8, totalPages: 12,
+    sessionId, conversationId: sessionId, documentId, requestId: 'req-current', pageNumber: 8, totalPages: 12,
     kind: 'explain', input: '请讲解本页。',
     currentPage: { pageNumber: 8, text: '当前页文字', image: png },
     nearbyPages: [
@@ -46,8 +47,8 @@ const capabilities = (overrides: Partial<ChatCapabilities> = {}): ChatCapabiliti
 
 async function prepare(payload: ChatRequest, capabilityOverrides: Partial<ChatCapabilities> = {}): Promise<PreparedContext> {
   const currentUserMessageId = appendChatMessage(server.db, {
-    sessionId: payload.sessionId, role: 'user', text: payload.input, kind: payload.kind,
-    page: payload.pageNumber, requestId: payload.requestId, status: 'done',
+    sessionId: payload.sessionId, conversationId: payload.kind === 'question' ? payload.conversationId : null,
+    role: 'user', text: payload.input, kind: payload.kind, page: payload.pageNumber, requestId: payload.requestId, status: 'done',
   });
   return prepareChatContext(server.db, {
     db: server.db,
@@ -68,8 +69,9 @@ async function prepare(payload: ChatRequest, capabilityOverrides: Partial<ChatCa
 
 function addTurn(sessionId: string, page: number, userText: string, answerText: string) {
   const requestId = `turn-${randomUUID()}`;
-  const user = appendChatMessage(server.db, { sessionId, role: 'user', text: userText, kind: 'question', page, requestId, status: 'done' });
-  const answer = appendChatMessage(server.db, { sessionId, role: 'assistant', text: answerText, kind: 'question', page, requestId, status: 'done' });
+  const common = { sessionId, conversationId: sessionId, kind: 'question' as const, page, requestId, status: 'done' as const };
+  const user = appendChatMessage(server.db, { ...common, role: 'user', text: userText });
+  const answer = appendChatMessage(server.db, { ...common, role: 'assistant', text: answerText });
   return { user, answer };
 }
 
@@ -208,11 +210,11 @@ describe('nearby page reference deduplication', () => {
     const { sessionId, documentId } = newSession();
     const first = addTurn(sessionId, 8, '旧问题一', '旧回答一');
     addTurn(sessionId, 8, '旧问题二', '旧回答二');
-    ensureCheckpointRow(server.db, sessionId);
+    ensureCheckpointRow(server.db, sessionId, sessionId);
     server.db.run(
       `UPDATE context_checkpoints SET checkpoint_text = '早前对话已压缩', covered_from_message_id = ?,
          covered_through_message_id = ?, source_message_count = 2, source_hash = 'hash', format_version = 2
-       WHERE session_id = ?`,
+       WHERE conversation_id = ?`,
       [first.user, first.answer, sessionId],
     );
     const payload = request(sessionId, documentId, { kind: 'question', input: '继续问第八页。' });
@@ -228,8 +230,8 @@ describe('history visible to the model', () => {
   it('drops replaced explanations and turns about later pages', async () => {
     const { sessionId, documentId } = newSession();
     const explain = (requestId: string, text: string, status: 'done' | 'failed') => {
-      appendChatMessage(server.db, { sessionId, role: 'user', text: '讲解本页', kind: 'explain', page: 8, requestId, status: 'done' });
-      appendChatMessage(server.db, { sessionId, role: 'assistant', text, kind: 'explain', page: 8, requestId, status });
+      appendChatMessage(server.db, { sessionId, conversationId: null, role: 'user', text: '讲解本页', kind: 'explain', page: 8, requestId, status: 'done' });
+      appendChatMessage(server.db, { sessionId, conversationId: null, role: 'assistant', text, kind: 'explain', page: 8, requestId, status });
     };
     explain('old', '旧讲解', 'done');
     explain('new', '新讲解', 'done');

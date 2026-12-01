@@ -222,7 +222,9 @@ export class SessionCoordinator {
           currentPage: 1,
         }
         await this.database.create(session, workspace, fileBlob)
-        const controller = this.controller(session.id, { session, workspace, messages: [] }, loaded.materials)
+        // The server opens every new session with one conversation that shares the session id.
+        const conversations = [{ id: session.id, createdAt: session.createdAt }]
+        const controller = this.controller(session.id, { session, workspace, conversations, messages: [] }, loaded.materials)
         await this.install({ session, controller, materials: loaded.materials }, version)
         installed = this.snapshot.controller === controller
         await this.refresh()

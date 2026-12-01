@@ -57,13 +57,50 @@ const MESSAGES_TABLE = `
   );
 `;
 
-/** 旧库逐版本升级到当前结构（v5）：补列、补表且保留已有数据。 */
+/** 模型上下文在 v1～v5 的结构：每个会话一个 chat_messages 序列与一个以会话 id 为主键的 checkpoint。 */
+const MODEL_CONTEXT_TABLES = `
+  CREATE TABLE chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE context_checkpoints (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL DEFAULT 0,
+    format_version INTEGER NOT NULL DEFAULT 2,
+    checkpoint_text TEXT NOT NULL DEFAULT '',
+    covered_from_message_id INTEGER,
+    covered_through_message_id INTEGER,
+    source_message_count INTEGER NOT NULL DEFAULT 0,
+    source_hash TEXT,
+    compaction_model TEXT,
+    last_prompt_hash TEXT,
+    last_prompt_model TEXT,
+    last_prompt_estimated_tokens INTEGER,
+    last_prompt_reported_tokens INTEGER,
+    last_prompt_through_message_id INTEGER,
+    token_estimator_version TEXT NOT NULL,
+    target_model TEXT,
+    target_context_limit INTEGER,
+    compaction_input_tokens INTEGER,
+    checkpoint_tokens INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+`;
+
+/** 旧库逐版本升级到当前结构（v6）：补列、补表且保留已有数据。 */
 describe('database migration', () => {
   it('upgrades a v1 database to the current schema without touching existing rows', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'deckrush-migration-'));
     try {
       const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
       legacy.exec(`
+        ${SESSIONS_TABLE}
+        ${MODEL_CONTEXT_TABLES}
         CREATE TABLE messages (
           id TEXT PRIMARY KEY,
           session_id TEXT NOT NULL,
@@ -81,13 +118,13 @@ describe('database migration', () => {
         ${LEGACY_SETTINGS_TABLE}
         PRAGMA user_version = 1;
         INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, status, request_id, updated_at)
-        VALUES ('old-message', 'old-session', 0, 'user', 1, 'question', '旧消息', 'completed', 'old-request', 1);
+        VALUES ('old-message', 'session-1', 0, 'user', 1, 'question', '旧消息', 'completed', 'old-request', 1);
       `);
       legacy.close();
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(5);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(6);
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'profile_facts'")?.name)
           .toBe('profile_facts');
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'translations'")?.name)
@@ -115,6 +152,7 @@ describe('database migration', () => {
       legacy.exec(`
         ${SESSIONS_TABLE}
         ${MESSAGES_TABLE}
+        ${MODEL_CONTEXT_TABLES}
         ${LEGACY_SETTINGS_TABLE}
         PRAGMA user_version = 3;
       `);
@@ -122,7 +160,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(5);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(6);
         expect(db.get<{ title: string }>("SELECT title FROM sessions WHERE id = 'session-1'")?.title).toBe('旧会话');
         expect(db.get<{ sidebar_pinned: number; chat_panel_json: string; translation_json: string | null }>(
           'SELECT sidebar_pinned, chat_panel_json, translation_json FROM learning_settings WHERE id = 1',
@@ -150,6 +188,7 @@ describe('database migration', () => {
       legacy.exec(`
         ${SESSIONS_TABLE}
         ${MESSAGES_TABLE}
+        ${MODEL_CONTEXT_TABLES}
         INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, status, request_id, updated_at)
         VALUES ('message-1', 'session-1', 0, 'user', 1, 'question', '旧问题', 'completed', 'request-1', 1);
         PRAGMA user_version = 4;
@@ -158,12 +197,64 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(5);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(6);
         expect(db.get<{ content: string; attachments_json: string | null }>("SELECT content, attachments_json FROM messages WHERE id = 'message-1'"))
           .toEqual({ content: '旧问题', attachments_json: null });
         db.run("INSERT INTO attachments (id, session_id, media_type, byte_size, created_at) VALUES ('shot-1', 'session-1', 'image/png', 10, 5)");
         db.run("DELETE FROM sessions WHERE id = 'session-1'");
         expect(db.get<{ count: number }>('SELECT COUNT(*) AS count FROM attachments')?.count).toBe(0);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('moves a v5 session\'s questions, model context and checkpoint into its first conversation; explanations stay shared', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'deckrush-migration-'));
+    try {
+      const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
+      legacy.exec(`
+        ${SESSIONS_TABLE}
+        ${MESSAGES_TABLE}
+        ALTER TABLE messages ADD COLUMN attachments_json TEXT;
+        ${MODEL_CONTEXT_TABLES}
+        INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, status, request_id, updated_at)
+        VALUES ('question-1', 'session-1', 0, 'user', 1, 'question', '旧问题', 'completed', 'request-1', 1),
+               ('explain-1', 'session-1', 1, 'assistant', 1, 'explain', '旧讲解', 'completed', 'request-2', 1);
+        INSERT INTO chat_messages (session_id, role, content, status, created_at)
+        VALUES ('session-1', 'user', '{"text":"旧问题","kind":"question","page":1,"request_id":"request-1"}', 'done', 1),
+               ('session-1', 'assistant', '{"text":"旧讲解","kind":"explain","page":1,"request_id":"request-2"}', 'done', 1),
+               ('session-1', 'user', '纯文本老数据', 'done', 1);
+        INSERT INTO context_checkpoints (session_id, version, checkpoint_text, covered_from_message_id, covered_through_message_id,
+          source_message_count, source_hash, token_estimator_version, created_at, updated_at)
+        VALUES ('session-1', 3, '旧检查点', 1, 2, 2, 'hash', 'utf8-v1', 1, 2);
+        PRAGMA user_version = 5;
+      `);
+      legacy.close();
+
+      const db = openDatabase(dataDir);
+      try {
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(6);
+        expect(db.all('SELECT id, session_id, position, created_at FROM conversations')).toEqual([
+          { id: 'session-1', session_id: 'session-1', position: 0, created_at: 1 },
+        ]);
+        expect(db.all('SELECT id, conversation_id FROM messages ORDER BY sequence')).toEqual([
+          { id: 'question-1', conversation_id: 'session-1' }, { id: 'explain-1', conversation_id: null },
+        ]);
+        expect(db.all<{ conversation_id: string | null }>('SELECT conversation_id FROM chat_messages ORDER BY id').map(row => row.conversation_id))
+          .toEqual(['session-1', null, 'session-1']);
+        expect(db.get('SELECT conversation_id, session_id, version, checkpoint_text, covered_through_message_id, source_hash FROM context_checkpoints'))
+          .toEqual({
+            conversation_id: 'session-1', session_id: 'session-1', version: 3, checkpoint_text: '旧检查点',
+            covered_through_message_id: 2, source_hash: 'hash',
+          });
+
+        db.run("DELETE FROM sessions WHERE id = 'session-1'");
+        for (const table of ['conversations', 'messages', 'chat_messages', 'context_checkpoints']) {
+          expect(db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM ${table}`)?.count).toBe(0);
+        }
       } finally {
         db.close();
       }

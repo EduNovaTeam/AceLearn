@@ -29,8 +29,9 @@ const quote = { id: 'q1', text: '引用原文', kind: 'page', page: 2, start: 3,
 function memoryStore(initial = workspace) {
   let stored = { ...initial }
   const records = new Map()
+  let conversations = [{ id: 'c1', createdAt: 1 }]
   const store = {
-    restore: vi.fn(async () => ({ workspace: stored, messages: [...records.values()] })),
+    restore: vi.fn(async () => ({ workspace: stored, conversations, messages: [...records.values()] })),
     position: vi.fn(async (documentId, page) => {
       if (stored.documentId === documentId) stored = { ...stored, currentPage: page }
       else throw new Error('foreign document')
@@ -38,8 +39,13 @@ function memoryStore(initial = workspace) {
     messages: vi.fn(async (messages) => {
       for (const message of messages) records.set(message.id, { ...message })
     }),
+    createConversation: vi.fn(async (id) => { conversations = [...conversations, { id, createdAt: 2 }] }),
+    deleteConversation: vi.fn(async (id) => {
+      conversations = conversations.filter(item => item.id !== id)
+      for (const [key, message] of records) if (message.conversationId === id) records.delete(key)
+    }),
   }
-  return { store, records, workspace: () => stored }
+  return { store, records, workspace: () => stored, conversations: () => conversations }
 }
 
 function dependencies(overrides = {}) {
@@ -482,5 +488,122 @@ describe('generation lifecycle', () => {
     expect(controller.getSnapshot()).toMatchObject({
       ready: true, error: '无法读取学习记录，请检查网络后刷新。', messages: [],
     })
+  })
+})
+
+describe('conversations (chat tabs)', () => {
+  const asked = (controller, conversationId) => controller.getSnapshot().messages
+    .filter(message => message.conversationId === conversationId).map(message => message.content)
+
+  it('files each question under the open conversation; the model sees that conversation and every explanation', async () => {
+    const { controller, dependencies: deps } = await setup()
+    expect(controller.getSnapshot()).toMatchObject({ conversations: [{ id: 'c1' }], conversationId: 'c1' })
+    await controller.explainPage(1)
+    await controller.send('第一个对话的问题')
+    await controller.createConversation()
+    const second = controller.getSnapshot().conversationId
+    expect(controller.getSnapshot().conversations.map(item => item.id)).toEqual(['c1', second])
+    await controller.send('第二个对话的问题')
+
+    expect(asked(controller, 'c1')).toEqual(['第一个对话的问题', '完成的回答'])
+    expect(asked(controller, second)).toEqual(['第二个对话的问题', '完成的回答'])
+    expect(controller.getSnapshot().messages.filter(message => message.kind === 'explain').every(message => !('conversationId' in message))).toBe(true)
+    const request = vi.mocked(deps.stream).mock.calls[2][0]
+    expect(request.conversationId).toBe(second)
+    expect(request.history.map(message => message.content)).toEqual(['讲解本页', '完成的回答'])
+    expect(vi.mocked(deps.stream).mock.calls[0][0].conversationId).toBe('c1')
+  })
+
+  it('reopens on the conversation asked in last', async () => {
+    const memory = memoryStore()
+    const first = new LearningController(memory.store, dependencies())
+    await first.restore()
+    await first.createConversation()
+    const second = first.getSnapshot().conversationId
+    await first.send('问题')
+    first.selectConversation('c1')
+
+    const reopened = new LearningController(memory.store, dependencies())
+    await reopened.restore()
+    expect(reopened.getSnapshot().conversationId).toBe(second)
+  })
+
+  it('answers in two conversations at once; stopping only stops the open one', async () => {
+    const gates = new Map()
+    const { controller } = await setup({
+      stream: vi.fn(async (request, signal) => {
+        const gate = deferred()
+        gates.set(request.conversationId, gate)
+        signal.addEventListener('abort', () => gate.reject(new DOMException('stopped', 'AbortError')))
+        await gate.promise
+      }),
+    })
+    const first = controller.send('第一个')
+    await vi.waitFor(() => expect(gates.has('c1')).toBe(true))
+    await controller.createConversation()
+    const second = controller.getSnapshot().conversationId
+    // The new conversation is idle and can ask while the first one is still answering.
+    expect(controller.getSnapshot().phases.question).toBe('idle')
+    const answering = controller.send('第二个')
+    await vi.waitFor(() => expect(gates.has(second)).toBe(true))
+    expect(Object.keys(controller.getSnapshot().questionPhases).sort()).toEqual(['c1', second].sort())
+
+    await controller.stop('question')
+    await answering
+    expect(controller.getSnapshot().messages.find(message => message.conversationId === second && message.role === 'assistant').status).toBe('stopped')
+    expect(Object.keys(controller.getSnapshot().questionPhases)).toEqual(['c1'])
+    controller.selectConversation('c1')
+    expect(controller.getSnapshot()).toMatchObject({ phases: { question: 'submitted' }, phase: 'submitted' })
+    gates.get('c1').resolve()
+    await first
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', questionPhases: {} })
+  })
+
+  it('undoes a conversation the server could not create', async () => {
+    const { controller, store } = await setup()
+    vi.mocked(store.createConversation).mockRejectedValueOnce(new Error('offline'))
+    await controller.createConversation()
+    expect(controller.getSnapshot()).toMatchObject({ conversations: [{ id: 'c1' }], conversationId: 'c1', error: '新对话创建失败，请重试。' })
+  })
+
+  it('closes a conversation: stops its answer, drops its messages and opens its right neighbour, or the left one', async () => {
+    const gate = deferred()
+    const { controller, store, conversations, dependencies: deps } = await setup({
+      stream: vi.fn(async (_request, signal) => {
+        signal.addEventListener('abort', () => gate.reject(new DOMException('stopped', 'AbortError')))
+        await gate.promise
+      }),
+    })
+    await controller.createConversation()
+    const second = controller.getSnapshot().conversationId
+    await controller.createConversation()
+    const third = controller.getSnapshot().conversationId
+    controller.selectConversation(second)
+    const answering = controller.send('慢')
+    await vi.waitFor(() => expect(deps.stream).toHaveBeenCalledTimes(1))
+
+    await controller.closeConversation(second)
+    await answering
+    expect(store.deleteConversation).toHaveBeenCalledWith(second)
+    // The stopped answer was saved before the conversation was deleted.
+    expect(vi.mocked(store.messages).mock.invocationCallOrder.at(-1)).toBeLessThan(vi.mocked(store.deleteConversation).mock.invocationCallOrder[0])
+    expect(controller.getSnapshot()).toMatchObject({ conversationId: third, questionPhases: {}, phase: 'idle' })
+    expect(controller.getSnapshot().messages).toEqual([])
+    expect(conversations().map(item => item.id)).toEqual(['c1', third])
+
+    await controller.closeConversation(third)
+    expect(controller.getSnapshot()).toMatchObject({ conversations: [{ id: 'c1' }], conversationId: 'c1' })
+    await controller.closeConversation('c1')
+    expect(store.deleteConversation).toHaveBeenCalledTimes(2)
+    expect(controller.getSnapshot().conversations).toHaveLength(1)
+  })
+
+  it('keeps a conversation the server refused to close', async () => {
+    const { controller, store } = await setup()
+    await controller.createConversation()
+    vi.mocked(store.deleteConversation).mockRejectedValueOnce(new Error('对话不存在或已被关闭。'))
+    await controller.closeConversation('c1')
+    expect(controller.getSnapshot().conversations).toHaveLength(2)
+    expect(controller.getSnapshot().error).toBe('对话不存在或已被关闭。')
   })
 })

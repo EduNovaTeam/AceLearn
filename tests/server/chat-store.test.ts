@@ -23,14 +23,14 @@ afterEach(() => server.cleanup());
 describe('chat session store', () => {
   it('stores message text plus metadata and preserves it when finishing an answer', () => {
     const question = appendChatMessage(server.db, {
-      sessionId, role: 'user', text: '为什么？', kind: 'question', page: 3, requestId: 'req-1',
+      sessionId, conversationId: sessionId, role: 'user', text: '为什么？', kind: 'question', page: 3, requestId: 'req-1',
     });
     const stored = server.db.get<{ content: string; status: string }>('SELECT content, status FROM chat_messages WHERE id = ?', [question]);
     expect(stored?.status).toBe('done');
     expect(parseMessageContent(String(stored?.content))).toEqual({ text: '为什么？', kind: 'question', page: 3, requestId: 'req-1' });
 
     const answer = appendChatMessage(server.db, {
-      sessionId, role: 'assistant', text: '', kind: 'question', page: 3, requestId: 'req-1', status: 'streaming',
+      sessionId, conversationId: sessionId, role: 'assistant', text: '', kind: 'question', page: 3, requestId: 'req-1', status: 'streaming',
     });
     finishChatMessage(server.db, answer, { text: '因为推导成立。', status: 'done' });
     const finished = server.db.get<{ content: string; status: string }>('SELECT content, status FROM chat_messages WHERE id = ?', [answer]);
@@ -49,14 +49,19 @@ describe('chat session store', () => {
       message(2, 'assistant', 'stopped', '半截回答', 'r2'),
       message(4, 'assistant', 'pending', '还没开始', 'r4'),
       message(5, 'assistant', 'streaming', '正在写', 'r5'),
+      { ...message(6, 'assistant', 'completed', '讲解', 'r6'), kind: 'explain' },
     ];
-    expect(seedChatSessionFromClient(server.db, sessionId, history)).toBe(4);
-    const rows = server.db.all<{ status: string; content: string }>('SELECT status, content FROM chat_messages WHERE session_id = ? ORDER BY id', [sessionId]);
-    expect(rows.map(row => row.status)).toEqual(['done', 'done', 'stopped', 'failed']);
+    expect(seedChatSessionFromClient(server.db, sessionId, sessionId, history)).toBe(5);
+    const rows = server.db.all<{ status: string; content: string; conversation_id: string | null }>(
+      'SELECT status, content, conversation_id FROM chat_messages WHERE session_id = ? ORDER BY id', [sessionId],
+    );
+    expect(rows.map(row => row.status)).toEqual(['done', 'done', 'stopped', 'failed', 'done']);
     expect(rows.slice(0, 2).map(row => parseMessageContent(row.content).text)).toEqual(['问题一', '回答一']);
+    // Questions belong to the conversation, explanations to the whole session.
+    expect(rows.map(row => row.conversation_id)).toEqual([sessionId, sessionId, sessionId, sessionId, null]);
 
-    expect(seedChatSessionFromClient(server.db, sessionId, history)).toBe(0);
-    expect(server.db.get<{ count: number }>('SELECT count(*) AS count FROM chat_messages WHERE session_id = ?', [sessionId])?.count).toBe(4);
+    expect(seedChatSessionFromClient(server.db, sessionId, sessionId, history)).toBe(0);
+    expect(server.db.get<{ count: number }>('SELECT count(*) AS count FROM chat_messages WHERE session_id = ?', [sessionId])?.count).toBe(5);
   });
 
   it('parses legacy plain-text content without inventing metadata', () => {

@@ -1,6 +1,8 @@
 // 测试用的内存学习存储：接口与 src/lib/storage/learning-store.js 的 LearningStore 一致，
-// 行为对齐服务端 /api/learning/**（归属校验、改名校验、启动时把未完成的生成标为已停止、错误文案）。
+// 行为对齐服务端 /api/learning/**（归属校验、改名校验、启动时把未完成的生成标为已停止、错误文案；
+// 新会话自带一个与会话同 id 的对话，关闭对话删除它的问答，最后一个对话不能关闭）。
 const MISSING = '会话不存在或已被删除。'
+const CONVERSATION_MISSING = '对话不存在或已被关闭。'
 
 const clone = value => structuredClone(value)
 
@@ -10,6 +12,8 @@ export class MemoryLearningStore {
     this.workspaces = new Map()
     this.files = new Map()
     this.records = new Map()
+    /** sessionId → [{ id, createdAt }] */
+    this.conversations = new Map()
     this.settings = { sidebarPinned: true, explanationPanel: null, chatPanel: null, translation: null }
   }
 
@@ -36,7 +40,10 @@ export class MemoryLearningStore {
     const workspace = this.workspaces.get(sessionId)
     const messages = [...this.records.values()].filter(message => message.documentId === workspace.documentId)
       .sort((a, b) => a.sequence - b.sequence)
-    return { session: clone(session), workspace: clone(workspace), messages: messages.map(clone) }
+    return {
+      session: clone(session), workspace: clone(workspace), conversations: clone(this.conversations.get(sessionId)),
+      messages: messages.map(clone),
+    }
   }
 
   async readDocument(sessionId) {
@@ -48,6 +55,7 @@ export class MemoryLearningStore {
     this.sessions.set(session.id, clone(session))
     this.workspaces.set(session.id, { ...clone(workspace), sessionId: session.id })
     this.files.set(session.id, fileBlob)
+    this.conversations.set(session.id, [{ id: session.id, createdAt: session.createdAt }])
     return clone(session)
   }
 
@@ -78,6 +86,7 @@ export class MemoryLearningStore {
     this.sessions.delete(sessionId)
     this.workspaces.delete(sessionId)
     this.files.delete(sessionId)
+    this.conversations.delete(sessionId)
   }
 
   scoped(sessionId) {
@@ -94,9 +103,23 @@ export class MemoryLearningStore {
       messages: async (messages) => {
         for (const message of messages) {
           owned(message.documentId)
+          if (message.conversationId && !this.conversations.get(sessionId).some(item => item.id === message.conversationId)) {
+            throw new Error(CONVERSATION_MISSING)
+          }
           this.records.set(message.id, clone(message))
         }
         if (messages.length) this.sessions.set(sessionId, { ...this.sessions.get(sessionId), updatedAt: Date.now() })
+      },
+      createConversation: async (id) => {
+        if (!this.sessions.has(sessionId)) throw new Error(MISSING)
+        this.conversations.set(sessionId, [...this.conversations.get(sessionId), { id, createdAt: Date.now() }])
+      },
+      deleteConversation: async (id) => {
+        const conversations = this.conversations.get(sessionId) ?? []
+        if (!conversations.some(item => item.id === id)) throw new Error(CONVERSATION_MISSING)
+        if (conversations.length <= 1) throw new Error('会话至少要保留一个对话。')
+        this.conversations.set(sessionId, conversations.filter(item => item.id !== id))
+        for (const [messageId, message] of this.records) if (message.conversationId === id) this.records.delete(messageId)
       },
     }
   }

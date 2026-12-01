@@ -7,7 +7,7 @@ import {
 } from '@/server/chat/compaction';
 import { prepareChatContext } from '@/server/chat/context';
 import { appendChatMessage } from '@/server/chat/store';
-import { createSession, newSessionInput } from '@/server/learning/store';
+import { createConversation, createSession, newSessionInput } from '@/server/learning/store';
 import { createTestServer, pdfBytes, type TestServer } from './helpers';
 
 const CHECKPOINT = '压缩后的检查点';
@@ -31,26 +31,28 @@ afterEach(() => {
   server.cleanup();
 });
 
-function request(pageNumber = 7): ChatRequest {
+/** The session's first conversation shares its id. */
+function request(pageNumber = 7, conversationId = sessionId): ChatRequest {
   return {
-    sessionId, documentId, requestId: `req-${pageNumber}`, pageNumber, totalPages: 12,
+    sessionId, conversationId, documentId, requestId: `req-${pageNumber}`, pageNumber, totalPages: 12,
     kind: 'question', input: '继续提问。',
     currentPage: { pageNumber, text: '当前页文字', image: 'data:image/png;base64,iVBORw0KGgo=' },
     nearbyPages: [], history: [],
   };
 }
 
-function addTurn(page: number, userText: string, answerText: string) {
+function addTurn(page: number, userText: string, answerText: string, conversationId: string | null = sessionId, kind: 'question' | 'explain' = 'question') {
   const requestId = `turn-${page}-${randomUUID()}`;
-  const user = appendChatMessage(server.db, { sessionId, role: 'user', text: userText, kind: 'question', page, requestId, status: 'done' });
-  const answer = appendChatMessage(server.db, { sessionId, role: 'assistant', text: answerText, kind: 'question', page, requestId, status: 'done' });
+  const common = { sessionId, conversationId, kind, page, requestId, status: 'done' as const };
+  const user = appendChatMessage(server.db, { ...common, role: 'user', text: userText });
+  const answer = appendChatMessage(server.db, { ...common, role: 'assistant', text: answerText });
   return { user, answer };
 }
 
-async function prepare(pageNumber: number) {
-  const payload = request(pageNumber);
+async function prepare(pageNumber: number, conversationId = sessionId) {
+  const payload = request(pageNumber, conversationId);
   const currentUserMessageId = appendChatMessage(server.db, {
-    sessionId, role: 'user', text: payload.input, kind: payload.kind, page: payload.pageNumber, requestId: payload.requestId,
+    sessionId, conversationId, role: 'user', text: payload.input, kind: payload.kind, page: payload.pageNumber, requestId: payload.requestId,
   });
   const prepared = await prepareChatContext(server.db, {
     db: server.db, sessionId, currentUserMessageId, request: payload, modelId: 'question-model',
@@ -124,7 +126,7 @@ describe('history compaction', () => {
 
   it('records provider usage on the checkpoint row without touching the checkpoint text', () => {
     const pair = addTurn(1, '问题', '回答');
-    recordProviderUsage(server.db, sessionId, {
+    recordProviderUsage(server.db, sessionId, sessionId, {
       modelName: 'question-model', promptMessages: [{ role: 'user', content: '你好' }],
       promptTokens: 123, throughMessageId: pair.answer,
     });
@@ -138,15 +140,41 @@ describe('history compaction', () => {
     });
     expect(row?.last_prompt_estimated_tokens).toBeGreaterThan(0);
     expect(row?.last_prompt_hash).toHaveLength(64);
-    const current = appendChatMessage(server.db, { sessionId, role: 'user', text: '下一条', kind: 'question', page: 1, requestId: 'next' });
-    expect(loadCheckpointSnapshot(server.db, sessionId, current).checkpoint.version).toBe(0);
+    const current = appendChatMessage(server.db, { sessionId, conversationId: sessionId, role: 'user', text: '下一条', kind: 'question', page: 1, requestId: 'next' });
+    expect(loadCheckpointSnapshot(server.db, sessionId, sessionId, current).checkpoint.version).toBe(0);
+  });
+
+  it('keeps each conversation\'s questions and checkpoint apart while explanations are shared', async () => {
+    const second = createConversation(server.db, sessionId, randomUUID()).id;
+    addTurn(1, '讲解本页', '第一页的讲解', null, 'explain');
+    for (let turn = 2; turn <= 4; turn += 1) addTurn(turn, `第一个对话的问题 ${turn}${'x'.repeat(300)}`, 'y'.repeat(300));
+    for (let turn = 5; turn <= 7; turn += 1) addTurn(turn, '短问题', '短回答');
+    addTurn(2, '第二个对话的问题', '第二个对话的回答', second);
+
+    await prepare(8);
+    expect(runner).toHaveBeenCalledTimes(1);
+    const firstCompaction = runner.mock.calls[0][0].messages.map(message => String(message.content)).join('\n');
+    expect(firstCompaction).toContain('第一页的讲解');
+    expect(firstCompaction).not.toContain('第二个对话');
+
+    const { prepared } = await prepare(8, second);
+    expect(runner).toHaveBeenCalledTimes(1);
+    const history = prepared.history.map(entry => entry.text).join('\n');
+    expect(history).toContain('第一页的讲解');
+    expect(history).toContain('第二个对话的回答');
+    expect(history).not.toContain('第一个对话的问题');
+    expect(history).not.toContain(CHECKPOINT);
+    const versions = server.db.all<{ conversation_id: string; version: number }>(
+      'SELECT conversation_id, version FROM context_checkpoints WHERE session_id = ? ORDER BY version', [sessionId],
+    );
+    expect(versions).toEqual([{ conversation_id: second, version: 0 }, { conversation_id: sessionId, version: 1 }]);
   });
 
   it('never compacts when context compaction is disabled', async () => {
     for (let turn = 1; turn <= 3; turn += 1) addTurn(turn, 'x'.repeat(300), 'y'.repeat(300));
     const payload = request(7);
     const currentUserMessageId = appendChatMessage(server.db, {
-      sessionId, role: 'user', text: payload.input, kind: payload.kind, page: payload.pageNumber, requestId: payload.requestId,
+      sessionId, conversationId: sessionId, role: 'user', text: payload.input, kind: payload.kind, page: payload.pageNumber, requestId: payload.requestId,
     });
     const prepared = await prepareChatContext(server.db, {
       db: server.db, sessionId, currentUserMessageId, request: payload, modelId: 'question-model',

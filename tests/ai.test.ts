@@ -7,7 +7,7 @@ import type { ChatRequest, LearningMessage } from '@/lib/learning/types';
 const png = 'data:image/png;base64,iVBORw0KGgo=';
 function request(): ChatRequest {
   return {
-    sessionId: 'session-1', sessionTitle: '第三页推导', documentId: 'doc', requestId: 'r',
+    sessionId: 'session-1', conversationId: 'conversation-1', sessionTitle: '第三页推导', documentId: 'doc', requestId: 'r',
     pageNumber: 3, totalPages: 12, kind: 'question', input: '为什么这样推导？',
     currentPage: { pageNumber: 3, text: '公式', image: png },
     nearbyPages: [{ pageNumber: 1, text: '基础定义' }, { pageNumber: 2, text: '推导过程' }, { pageNumber: 8, text: '后页预览' }],

@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { appendChatMessage } from '@/server/chat/store';
+import { saveAttachment } from '@/server/learning/attachments';
 import { createTestServer, documentFile, pdfBytes, type TestServer } from './helpers';
 
 let server: TestServer;
@@ -21,18 +23,31 @@ async function upload(overrides: Record<string, unknown> = {}, content: Uint8Arr
   return { response, meta };
 }
 
-interface OpenedBody { workspace: Record<string, unknown>; messages: unknown[] }
+interface OpenedBody { workspace: Record<string, unknown>; conversations: Array<{ id: string; createdAt: number }>; messages: unknown[] }
 
 async function opened(sessionId: string): Promise<OpenedBody> {
   const response = await server.app.request(`/api/learning/sessions/${sessionId}`);
   return response.json() as Promise<OpenedBody>;
 }
 
-function message(documentId: string, overrides: Record<string, unknown> = {}) {
+/** A question in the session's first conversation (it shares the session id); explanations belong to no conversation. */
+function message(meta: { id: unknown; documentId: unknown }, overrides: Record<string, unknown> = {}) {
   return {
-    id: randomUUID(), documentId, sequence: 0, role: 'user', pageNumber: 1, kind: 'question', content: '本页讲什么？',
-    status: 'completed', requestId: randomUUID(), ...overrides,
+    id: randomUUID(), documentId: String(meta.documentId), sequence: 0, role: 'user', pageNumber: 1, kind: 'question', content: '本页讲什么？',
+    status: 'completed', requestId: randomUUID(), ...(overrides['kind'] === 'explain' ? {} : { conversationId: String(meta.id) }), ...overrides,
   };
+}
+
+function putMessages(sessionId: unknown, messages: unknown[]) {
+  return server.app.request(`/api/learning/sessions/${String(sessionId)}/messages`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages }),
+  });
+}
+
+function newConversation(sessionId: unknown, id: unknown = randomUUID()) {
+  return server.app.request(`/api/learning/sessions/${String(sessionId)}/conversations`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }),
+  });
 }
 
 describe('learning storage routes', () => {
@@ -70,14 +85,14 @@ describe('learning storage routes', () => {
   it('saves messages with quotes and stops unfinished ones on start-up', async () => {
     const { meta } = await upload();
     const quote = { id: 'q1', text: '定义', kind: 'page', page: 2, start: 3, length: 2 };
-    const question = message(String(meta.documentId), { quotes: [quote] });
-    const answer = message(String(meta.documentId), { role: 'assistant', sequence: 1, content: '', status: 'pending', requestId: question.requestId });
+    const question = message(meta, { quotes: [quote] });
+    const answer = message(meta, { role: 'assistant', sequence: 1, content: '', status: 'pending', requestId: question.requestId });
     const put = (messages: unknown[]) => server.app.request(`/api/learning/sessions/${meta.id}/messages`, {
       method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages }),
     });
     expect((await put([question, answer])).status).toBe(200);
     expect((await put([{ ...answer, content: '回答进行中', status: 'streaming' }])).status).toBe(200);
-    expect((await put([message(String(meta.documentId), { pageNumber: 4 })])).status).toBe(400);
+    expect((await put([message(meta, { pageNumber: 4 })])).status).toBe(400);
 
     const state = await (await server.app.request('/api/learning/state')).json() as { sessions: Array<{ id: string }> };
     expect(state.sessions.map(session => session.id)).toEqual([meta.id]);
@@ -127,8 +142,8 @@ describe('learning storage routes', () => {
       method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages }),
     });
     await put(String(other.id), [
-      message(String(other.documentId), { content: '傅里叶变换把信号分解为 100% 的正弦分量' }),
-      message(String(other.documentId), { sequence: 1, kind: 'explain', content: '讲解' }),
+      message(other, { content: '傅里叶变换把信号分解为 100% 的正弦分量' }),
+      message(other, { sequence: 1, kind: 'explain', content: '讲解' }),
     ]);
     const search = async (q: string) => (await (await server.app.request(`/api/learning/sessions/search?q=${encodeURIComponent(q)}`)).json() as { rows: Array<Record<string, unknown>> }).rows;
     expect((await search('信号')).map(row => [row['id'], row['matchKind']])).toEqual([[other.id, 'message'], [signals.id, 'title']]);
@@ -140,8 +155,8 @@ describe('learning storage routes', () => {
 
   it('round-trips reasoning text on UI messages', async () => {
     const { meta } = await upload();
-    const question = message(String(meta.documentId), { reasoning: '先看定义，再套公式。' });
-    const answer = message(String(meta.documentId), {
+    const question = message(meta, { reasoning: '先看定义，再套公式。' });
+    const answer = message(meta, {
       role: 'assistant', sequence: 1, content: '因为推导成立。', reasoning: '检查边界条件。',
     });
     const put = (messages: unknown[]) => server.app.request(`/api/learning/sessions/${meta.id}/messages`, {
@@ -155,7 +170,7 @@ describe('learning storage routes', () => {
     ]);
 
     // 未提供 reasoning 的消息不返回该字段。
-    const plain = message(String(meta.documentId), { sequence: 2 });
+    const plain = message(meta, { sequence: 2 });
     expect((await put([plain])).status).toBe(200);
     expect((await opened(String(meta.id))).messages.at(-1)).not.toHaveProperty('reasoning');
   });
@@ -164,7 +179,7 @@ describe('learning storage routes', () => {
     const { meta: kept } = await upload();
     const { meta: removed } = await upload();
     for (const meta of [kept, removed]) {
-      appendChatMessage(server.db, { sessionId: String(meta.id), role: 'user', text: '问题' });
+      appendChatMessage(server.db, { sessionId: String(meta.id), conversationId: String(meta.id), role: 'user', text: '问题' });
     }
     const response = await server.app.request(`/api/learning/sessions/${removed.id}`, { method: 'DELETE' });
     expect(response.status).toBe(200);
@@ -174,5 +189,75 @@ describe('learning storage routes', () => {
     expect(count('SELECT count(*) AS count FROM chat_messages')).toBe(1);
     expect(existsSync(documentFile(server.dataDir, String(removed.id)))).toBe(false);
     expect(existsSync(documentFile(server.dataDir, String(kept.id)))).toBe(true);
+  });
+
+  it('opens a session with its first conversation and adds conversations to the right', async () => {
+    const { meta } = await upload();
+    expect((await opened(String(meta.id))).conversations).toEqual([{ id: meta.id, createdAt: expect.any(Number) }]);
+    const second = randomUUID(), third = randomUUID();
+    const created = await newConversation(meta.id, second);
+    expect(created.status).toBe(200);
+    expect((await created.json() as { conversation: unknown }).conversation).toEqual({ id: second, createdAt: expect.any(Number) });
+    expect((await newConversation(meta.id, third)).status).toBe(200);
+    expect((await opened(String(meta.id))).conversations.map(item => item.id)).toEqual([meta.id, second, third]);
+
+    expect((await newConversation(meta.id, second)).status).toBe(409);
+    expect((await newConversation(meta.id, 'not-a-uuid')).status).toBe(400);
+    expect((await newConversation(randomUUID())).status).toBe(404);
+  });
+
+  it('keeps every question in a conversation of its own session, and explanations in none', async () => {
+    const { meta } = await upload();
+    const { meta: other } = await upload();
+    expect((await putMessages(meta.id, [message(meta, { conversationId: undefined })])).status).toBe(400);
+    expect((await putMessages(meta.id, [message(meta, { kind: 'explain', conversationId: meta.id })])).status).toBe(400);
+    const foreign = await putMessages(meta.id, [message(meta, { conversationId: other.id })]);
+    expect(foreign.status).toBe(409);
+    expect((await foreign.json() as { error: string }).error).toBe('对话不存在或已被关闭。');
+
+    const question = message(meta);
+    expect((await putMessages(meta.id, [question])).status).toBe(200);
+    const second = randomUUID();
+    await newConversation(meta.id, second);
+    // A saved question cannot move to another conversation.
+    expect((await putMessages(meta.id, [{ ...question, conversationId: second }])).status).toBe(409);
+    expect((await opened(String(meta.id))).messages).toEqual([question]);
+  });
+
+  it('closing a conversation deletes its questions, model context and sent screenshots; the last one stays', async () => {
+    const { meta } = await upload();
+    const second = randomUUID();
+    await newConversation(meta.id, second);
+    const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    const sent = saveAttachment(server.db, server.dataDir, String(meta.id), png);
+    const unsent = saveAttachment(server.db, server.dataDir, String(meta.id), png);
+    const kept = message(meta, { content: '第一个对话' });
+    const explanation = message(meta, { kind: 'explain', sequence: 1, content: '讲解' });
+    const closed = message(meta, { conversationId: second, sequence: 2, content: '第二个对话', attachments: [sent.id] });
+    expect((await putMessages(meta.id, [kept, explanation, closed])).status).toBe(200);
+    for (const conversationId of [String(meta.id), second, null]) {
+      appendChatMessage(server.db, { sessionId: String(meta.id), conversationId, role: 'user', text: '上下文' });
+    }
+    server.db.run(
+      "INSERT INTO context_checkpoints (conversation_id, session_id, token_estimator_version, created_at, updated_at) VALUES (?, ?, 'utf8-v1', 1, 1)",
+      [second, meta.id],
+    );
+
+    const close = (conversationId: unknown) => server.app.request(`/api/learning/sessions/${meta.id}/conversations/${String(conversationId)}`, { method: 'DELETE' });
+    expect((await close(randomUUID())).status).toBe(404);
+    expect((await close(second)).status).toBe(200);
+    const body = await opened(String(meta.id));
+    expect(body.conversations.map(item => item.id)).toEqual([meta.id]);
+    expect(body.messages).toEqual([kept, explanation]);
+    const count = (sql: string) => Number(server.db.get<{ count: number }>(sql)?.count ?? 0);
+    expect(count('SELECT count(*) AS count FROM chat_messages')).toBe(2);
+    expect(count('SELECT count(*) AS count FROM context_checkpoints')).toBe(0);
+    expect(server.db.all('SELECT id FROM attachments')).toEqual([{ id: unsent.id }]);
+    expect(existsSync(join(server.dataDir, 'attachments', `${sent.id}.png`))).toBe(false);
+    expect(existsSync(join(server.dataDir, 'attachments', `${unsent.id}.png`))).toBe(true);
+
+    const last = await close(meta.id);
+    expect(last.status).toBe(409);
+    expect((await last.json() as { error: string }).error).toBe('会话至少要保留一个对话。');
   });
 });

@@ -24,7 +24,7 @@ const message = z.object({
   requestId: identifier, error: z.string().max(500).optional(),
 }).strict();
 const schema = z.object({
-  sessionId: identifier,
+  sessionId: identifier, conversationId: identifier,
   // 新会话标题是原始文件名（可能很长）：截断而不是拒绝整次请求。
   sessionTitle: z.string().trim().transform(value => value.slice(0, 200)).optional(),
   documentId: identifier, requestId: identifier, pageNumber, totalPages: pageNumber,

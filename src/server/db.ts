@@ -2,6 +2,8 @@
  * 本地存储：node:sqlite 的单文件数据库。所有表以学习会话 id 为业务主键，没有用户概念；
  * 课件原件放在 <dataDir>/documents/，提问附带的截图放在 <dataDir>/attachments/，模型上下文
  * （chat_messages / context_checkpoints）、译文缓存（translations）与截图记录（attachments）通过外键随会话级联删除。
+ * 一个会话有一个或多个对话（conversations，对话栏顶部的标签页）：提问的界面消息、提问的模型上下文与 checkpoint
+ * 属于某个对话并随它级联删除；讲解属于整个会话（conversation_id 为空），各对话共享。
  */
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,7 +13,7 @@ import type { ImageMediaType } from '@/lib/images';
 export type DbValue = string | number | bigint | null | Uint8Array;
 export type DbRow = Record<string, unknown>;
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -32,6 +34,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,
   sequence INTEGER NOT NULL,
   role TEXT NOT NULL,
   page_number INTEGER NOT NULL,
@@ -46,6 +49,7 @@ CREATE TABLE IF NOT EXISTS messages (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_session_sequence ON messages (session_id, sequence);
+CREATE INDEX IF NOT EXISTS messages_conversation ON messages (conversation_id);
 
 CREATE TABLE IF NOT EXISTS learning_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -65,15 +69,32 @@ CREATE TABLE IF NOT EXISTS app_settings (
 CREATE TABLE IF NOT EXISTS chat_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,
   role TEXT NOT NULL,
   content TEXT NOT NULL,
   status TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chat_messages_session ON chat_messages (session_id, id);
+CREATE INDEX IF NOT EXISTS chat_messages_conversation ON chat_messages (conversation_id);
+`;
 
+/** 对话（v6）：一个会话的对话栏标签页，按 position 从左到右排列。 */
+const CONVERSATIONS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS conversations_session ON conversations (session_id, position);
+`;
+
+/** 模型上下文检查点：每个对话一个（v6 起；之前每个会话一个）。 */
+const CHECKPOINTS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS context_checkpoints (
-  session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+  conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   version INTEGER NOT NULL DEFAULT 0,
   format_version INTEGER NOT NULL DEFAULT 2,
   checkpoint_text TEXT NOT NULL DEFAULT '',
@@ -95,7 +116,13 @@ CREATE TABLE IF NOT EXISTS context_checkpoints (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS context_checkpoints_session ON context_checkpoints (session_id);
 `;
+
+const CHECKPOINT_COLUMNS = `version, format_version, checkpoint_text, covered_from_message_id, covered_through_message_id,
+  source_message_count, source_hash, compaction_model, last_prompt_hash, last_prompt_model, last_prompt_estimated_tokens,
+  last_prompt_reported_tokens, last_prompt_through_message_id, token_estimator_version, target_model, target_context_limit,
+  compaction_input_tokens, checkpoint_tokens, created_at, updated_at`;
 
 /** 学习记忆 / 画像存储（v3）：单用户，命名空间仍沿用 nw-user-1 / -sess-<id>。 */
 const MEMORY_SCHEMA = `
@@ -291,13 +318,30 @@ CREATE INDEX IF NOT EXISTS attachments_session ON attachments (session_id);
 
 /**
  * 逐版本迁移：从 v1 起补 reasoning 列，从 v2 起补学习记忆/画像表，从 v3 起补翻译设置与译文缓存，
- * 从 v4 起补消息的截图引用与截图表。
+ * 从 v4 起补消息的截图引用与截图表，从 v5 起补对话（每个会话原有的问答归入第一个对话，它的 id 沿用会话 id，
+ * 检查点改为按对话存）。
  */
 const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   2: ['ALTER TABLE messages ADD COLUMN reasoning TEXT'],
   3: [MEMORY_SCHEMA],
   4: ['ALTER TABLE learning_settings ADD COLUMN translation_json TEXT', TRANSLATIONS_SCHEMA],
   5: ['ALTER TABLE messages ADD COLUMN attachments_json TEXT', ATTACHMENTS_SCHEMA],
+  6: [
+    `${CONVERSATIONS_SCHEMA}
+    INSERT INTO conversations (id, session_id, position, created_at) SELECT id, id, 0, created_at FROM sessions;`,
+    `ALTER TABLE messages ADD COLUMN conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE;
+    UPDATE messages SET conversation_id = session_id WHERE kind = 'question';
+    CREATE INDEX messages_conversation ON messages (conversation_id);`,
+    `ALTER TABLE chat_messages ADD COLUMN conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE;
+    UPDATE chat_messages SET conversation_id = session_id
+      WHERE (CASE WHEN json_valid(content) THEN json_extract(content, '$.kind') END) IS NOT 'explain';
+    CREATE INDEX chat_messages_conversation ON chat_messages (conversation_id);`,
+    `ALTER TABLE context_checkpoints RENAME TO context_checkpoints_v5;
+    ${CHECKPOINTS_SCHEMA}
+    INSERT INTO context_checkpoints (conversation_id, session_id, ${CHECKPOINT_COLUMNS})
+      SELECT session_id, session_id, ${CHECKPOINT_COLUMNS} FROM context_checkpoints_v5;
+    DROP TABLE context_checkpoints_v5;`,
+  ],
 };
 
 export interface RunResult { changes: number; lastInsertRowid: number }
@@ -395,6 +439,8 @@ export function openDatabase(dataDir: string): Db {
       db.transaction(() => {
         if (version === 0) {
           db.exec(SCHEMA);
+          db.exec(CONVERSATIONS_SCHEMA);
+          db.exec(CHECKPOINTS_SCHEMA);
           db.exec(MEMORY_SCHEMA);
           db.exec(TRANSLATIONS_SCHEMA);
           db.exec(ATTACHMENTS_SCHEMA);

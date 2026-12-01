@@ -47,7 +47,7 @@ const errorOf = async (response: Response) => (await response.json() as { error:
 
 function question(overrides: Record<string, unknown> = {}) {
   return {
-    id: randomUUID(), documentId, sequence: 0, role: 'user', pageNumber: 1, kind: 'question', content: '截图里是什么？',
+    id: randomUUID(), documentId, conversationId: sessionId, sequence: 0, role: 'user', pageNumber: 1, kind: 'question', content: '截图里是什么？',
     status: 'completed', requestId: randomUUID(), ...overrides,
   };
 }

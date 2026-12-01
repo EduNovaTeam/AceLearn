@@ -38,9 +38,10 @@ export class LearningStore {
     return (await call('get', '/api/learning/sessions/search', { params: { q: String(query ?? '') } })).rows
   }
 
+  /** 打开会话：会话、课件信息、对话（对话栏的标签页，从左到右）与全部消息。 */
   async readSession(sessionId) {
-    const { session, workspace, messages } = await call('get', sessionPath(sessionId))
-    return { session, workspace, messages }
+    const { session, workspace, conversations, messages } = await call('get', sessionPath(sessionId))
+    return { session, workspace, conversations, messages }
   }
 
   /** 课件原件。 */
@@ -86,7 +87,7 @@ export class LearningStore {
     await call('delete', sessionPath(sessionId))
   }
 
-  /** One session's controller store: restore, reading position and message writes. */
+  /** One session's controller store: restore, reading position, message writes and conversations (chat tabs). */
   scoped(sessionId) {
     let lastStreamingSave = 0
     return {
@@ -99,6 +100,9 @@ export class LearningStore {
         await call('put', `${sessionPath(sessionId)}/messages`, { data: { messages } })
         if (streaming) lastStreamingSave = Date.now()
       },
+      createConversation: (id) => call('post', `${sessionPath(sessionId)}/conversations`, { data: { id } }),
+      /** 关闭对话：服务端一并删除它的问答与模型上下文。 */
+      deleteConversation: (id) => call('delete', `${sessionPath(sessionId)}/conversations/${encodeURIComponent(id)}`),
     }
   }
 }

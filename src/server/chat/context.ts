@@ -510,7 +510,7 @@ export async function prepareChatContext(db: Db, options: PrepareChatContextOpti
 
   // 关闭压缩：只用原文裁剪；checkpoint 若已存在也一并使用（历史内容不丢）。
   if (!capabilities.contextCompaction) {
-    const loaded = loadCheckpointSnapshot(db, options.sessionId, options.currentUserMessageId);
+    const loaded = loadCheckpointSnapshot(db, options.sessionId, request.conversationId, options.currentUserMessageId);
     let checkpoint = loaded.checkpoint;
     let visible = visibleRows(loaded.rows, request.pageNumber);
     let prepared = assemble(checkpoint, visible, request, assembleOptions, inputBudget);
@@ -541,7 +541,7 @@ export async function prepareChatContext(db: Db, options: PrepareChatContextOpti
   let lastConflict: unknown;
 
   for (let attempt = 0; attempt < maxCompactionAttempts(); attempt += 1) {
-    const loaded = loadCheckpointSnapshot(db, options.sessionId, options.currentUserMessageId);
+    const loaded = loadCheckpointSnapshot(db, options.sessionId, request.conversationId, options.currentUserMessageId);
     try {
       if (!loaded.checkpoint.canUpdate) {
         const trimmed = await compactInMemory(trim, request.pageNumber, loaded);
@@ -565,6 +565,6 @@ export async function prepareChatContext(db: Db, options: PrepareChatContextOpti
       ? `对话检查点反复变化，无法组装上下文：${lastConflict.message}`
       : '对话检查点反复变化，无法组装上下文。');
   }
-  const loaded = loadCheckpointSnapshot(db, options.sessionId, options.currentUserMessageId);
+  const loaded = loadCheckpointSnapshot(db, options.sessionId, request.conversationId, options.currentUserMessageId);
   return finish(loaded.checkpoint, loaded.rows);
 }

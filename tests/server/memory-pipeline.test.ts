@@ -98,7 +98,7 @@ describe('Phase-1 extraction', () => {
   it('collects bounded evidence with checkpoint + messages', () => {
     const sessionId = createChatSession();
     const first = addMessage(sessionId, '我希望用中文讲解。');
-    ensureCheckpointRow(server.db, sessionId);
+    ensureCheckpointRow(server.db, sessionId, sessionId);
     server.db.run(
       'UPDATE context_checkpoints SET checkpoint_text = ?, covered_through_message_id = ?, version = 1 WHERE session_id = ?',
       ['用户希望用中文。', first, sessionId],

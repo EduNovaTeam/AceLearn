@@ -60,6 +60,8 @@ export interface StoredMessage {
 
 export interface CheckpointSnapshot {
   sessionId: string;
+  /** checkpoint 所属的对话：它覆盖的原文是整个会话的讲解 + 本对话的问答（THREAD_ROWS）。 */
+  conversationId: string;
   version: number;
   formatVersion: number;
   checkpointText: string;
@@ -119,17 +121,23 @@ function extendSourceHash(previousHash: string | null, rows: readonly StoredMess
   }), 'utf8').digest('hex');
 }
 
-/** 幂等建 checkpoint 行；会话不存在时抛错。 */
-export function ensureCheckpointRow(db: Db, sessionId: string): void {
-  if (db.get('SELECT 1 FROM context_checkpoints WHERE session_id = ?', [sessionId])) return;
-  if (!db.get('SELECT 1 FROM sessions WHERE id = ?', [sessionId])) throw new ChatContextError(`对话会话不存在：${sessionId}`);
+/** 一个对话的模型上下文原文：整个会话的讲解（conversation_id 为空）+ 本对话的问答；参数为 [会话 id, 对话 id]。 */
+const THREAD_ROWS = 'session_id = ? AND (conversation_id IS NULL OR conversation_id = ?)';
+
+/** 幂等建 checkpoint 行；对话不属于该会话时抛错。 */
+export function ensureCheckpointRow(db: Db, sessionId: string, conversationId: string): void {
+  if (db.get('SELECT 1 FROM context_checkpoints WHERE conversation_id = ?', [conversationId])) return;
+  if (!db.get('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?', [conversationId, sessionId])) {
+    throw new ChatContextError(`对话会话不存在：${sessionId}`);
+  }
   const now = Date.now();
   db.run(
     `INSERT INTO context_checkpoints
-       (session_id, version, format_version, checkpoint_text, source_message_count, token_estimator_version, created_at, updated_at)
-     VALUES (?, 0, 2, '', 0, ?, ?, ?)
-     ON CONFLICT (session_id) DO NOTHING`,
-    [sessionId, TOKEN_ESTIMATOR_VERSION, now, now],
+       (conversation_id, session_id, version, format_version, checkpoint_text, source_message_count, token_estimator_version,
+        created_at, updated_at)
+     VALUES (?, ?, 0, 2, '', 0, ?, ?, ?)
+     ON CONFLICT (conversation_id) DO NOTHING`,
+    [conversationId, sessionId, TOKEN_ESTIMATOR_VERSION, now, now],
   );
 }
 
@@ -138,8 +146,8 @@ function sourceMetadataValid(db: Db, checkpoint: CheckpointSnapshot): boolean {
   if (through === null) return !checkpoint.checkpointText && checkpoint.sourceMessageCount === 0;
   if (!checkpoint.sourceHash) return false;
   const row = db.get<{ count: number; first_id: number | null; last_id: number | null }>(
-    'SELECT count(*) AS count, min(id) AS first_id, max(id) AS last_id FROM chat_messages WHERE session_id = ? AND id <= ?',
-    [checkpoint.sessionId, through],
+    `SELECT count(*) AS count, min(id) AS first_id, max(id) AS last_id FROM chat_messages WHERE ${THREAD_ROWS} AND id <= ?`,
+    [checkpoint.sessionId, checkpoint.conversationId, through],
   );
   return Number(row?.count ?? 0) === checkpoint.sourceMessageCount
     && (row?.first_id ?? null) === checkpoint.coveredFromMessageId
@@ -167,13 +175,17 @@ export interface LoadedCheckpoint {
 }
 
 /**
- * 载入 checkpoint 快照与未覆盖的原文行：`id < 当前消息` 且 `id > covered_through`。
+ * 载入一个对话的 checkpoint 快照与未覆盖的原文行：`id < 当前消息` 且 `id > covered_through`。
  * 源元数据与 chat_messages 对不上（并发/手工改动）时退回「从头重建」。
  */
-export function loadCheckpointSnapshot(db: Db, sessionId: string, currentUserMessageId: number): LoadedCheckpoint {
-  ensureCheckpointRow(db, sessionId);
-  const owner = db.get<{ session_id: string }>('SELECT session_id FROM chat_messages WHERE id = ?', [currentUserMessageId]);
-  if ((owner?.session_id ?? null) !== sessionId) throw new ChatContextError('当前用户消息不属于该对话会话。');
+export function loadCheckpointSnapshot(db: Db, sessionId: string, conversationId: string, currentUserMessageId: number): LoadedCheckpoint {
+  ensureCheckpointRow(db, sessionId, conversationId);
+  const owner = db.get<{ session_id: string; conversation_id: string | null }>(
+    'SELECT session_id, conversation_id FROM chat_messages WHERE id = ?', [currentUserMessageId],
+  );
+  if (!owner || owner.session_id !== sessionId || (owner.conversation_id !== null && owner.conversation_id !== conversationId)) {
+    throw new ChatContextError('当前用户消息不属于该对话会话。');
+  }
   const row = db.get<{
     version: number; format_version: number; checkpoint_text: string;
     covered_from_message_id: number | null; covered_through_message_id: number | null;
@@ -183,12 +195,13 @@ export function loadCheckpointSnapshot(db: Db, sessionId: string, currentUserMes
     `SELECT version, format_version, checkpoint_text, covered_from_message_id, covered_through_message_id,
             source_message_count, source_hash, compaction_model,
             last_prompt_model, last_prompt_estimated_tokens, last_prompt_reported_tokens
-     FROM context_checkpoints WHERE session_id = ?`,
-    [sessionId],
+     FROM context_checkpoints WHERE conversation_id = ?`,
+    [conversationId],
   );
   if (!row) throw new ChatContextConflictError('重建期间对话检查点被移除。');
   let checkpoint: CheckpointSnapshot = {
     sessionId,
+    conversationId,
     version: Number(row.version ?? 0),
     formatVersion: Number(row.format_version ?? 0),
     checkpointText: String(row.checkpoint_text ?? ''),
@@ -209,12 +222,12 @@ export function loadCheckpointSnapshot(db: Db, sessionId: string, currentUserMes
   }
   const active = checkpoint.coveredThroughMessageId === null
     ? db.all<{ id: number; role: string; content: string; status: string }>(
-      'SELECT id, role, content, status FROM chat_messages WHERE session_id = ? AND id < ? ORDER BY id ASC',
-      [sessionId, currentUserMessageId],
+      `SELECT id, role, content, status FROM chat_messages WHERE ${THREAD_ROWS} AND id < ? ORDER BY id ASC`,
+      [sessionId, conversationId, currentUserMessageId],
     )
     : db.all<{ id: number; role: string; content: string; status: string }>(
-      'SELECT id, role, content, status FROM chat_messages WHERE session_id = ? AND id < ? AND id > ? ORDER BY id ASC',
-      [sessionId, currentUserMessageId, checkpoint.coveredThroughMessageId],
+      `SELECT id, role, content, status FROM chat_messages WHERE ${THREAD_ROWS} AND id < ? AND id > ? ORDER BY id ASC`,
+      [sessionId, conversationId, currentUserMessageId, checkpoint.coveredThroughMessageId],
     );
   return {
     checkpoint,
@@ -240,12 +253,12 @@ export function commitCheckpoint(db: Db, input: CommitCheckpointInput): void {
   const previousThrough = checkpoint.coveredThroughMessageId;
   const current = previousThrough === null
     ? db.all<{ id: number; role: string; content: string }>(
-      'SELECT id, role, content FROM chat_messages WHERE session_id = ? AND id <= ? ORDER BY id ASC',
-      [checkpoint.sessionId, targetThrough],
+      `SELECT id, role, content FROM chat_messages WHERE ${THREAD_ROWS} AND id <= ? ORDER BY id ASC`,
+      [checkpoint.sessionId, checkpoint.conversationId, targetThrough],
     )
     : db.all<{ id: number; role: string; content: string }>(
-      'SELECT id, role, content FROM chat_messages WHERE session_id = ? AND id <= ? AND id > ? ORDER BY id ASC',
-      [checkpoint.sessionId, targetThrough, previousThrough],
+      `SELECT id, role, content FROM chat_messages WHERE ${THREAD_ROWS} AND id <= ? AND id > ? ORDER BY id ASC`,
+      [checkpoint.sessionId, checkpoint.conversationId, targetThrough, previousThrough],
     );
   const currentRows: StoredMessage[] = current.map(item => ({
     id: Number(item.id), role: String(item.role), content: String(item.content),
@@ -272,15 +285,15 @@ export function commitCheckpoint(db: Db, input: CommitCheckpointInput): void {
        checkpoint_tokens = ?,
        token_estimator_version = ?,
        updated_at = ?
-     WHERE session_id = ? AND version = ?`,
+     WHERE conversation_id = ? AND version = ?`,
     [generated.text, coveredFrom, targetThrough, sourceMessageCount, sourceHash, input.targetModel,
       input.targetContextLimit, generated.modelName, generated.inputTokens, generated.checkpointTokens,
-      TOKEN_ESTIMATOR_VERSION, Date.now(), checkpoint.sessionId, checkpoint.version],
+      TOKEN_ESTIMATOR_VERSION, Date.now(), checkpoint.conversationId, checkpoint.version],
   );
   if (changes === 1) return;
   const after = db.get<{ covered_through_message_id: number | null; source_hash: string | null }>(
-    'SELECT covered_through_message_id, source_hash FROM context_checkpoints WHERE session_id = ?',
-    [checkpoint.sessionId],
+    'SELECT covered_through_message_id, source_hash FROM context_checkpoints WHERE conversation_id = ?',
+    [checkpoint.conversationId],
   );
   if (!after) throw new ChatContextConflictError('压缩期间对话检查点被移除。');
   if (Number(after.covered_through_message_id) === targetThrough && after.source_hash === sourceHash) return;
@@ -452,13 +465,13 @@ export interface ProviderUsageInput {
 }
 
 /**
- * 把本轮 provider 实测输入用量写回 checkpoint 行（用于保守校准估算）。
+ * 把本轮 provider 实测输入用量写回对话的 checkpoint 行（用于保守校准估算）。
  * 只接受比已记录更靠后的消息边界，避免旧回合覆盖新回合。
  */
-export function recordProviderUsage(db: Db, sessionId: string, input: ProviderUsageInput): void {
+export function recordProviderUsage(db: Db, sessionId: string, conversationId: string, input: ProviderUsageInput): void {
   const reported = Math.max(0, Math.trunc(input.promptTokens));
   if (reported <= 0) return;
-  ensureCheckpointRow(db, sessionId);
+  ensureCheckpointRow(db, sessionId, conversationId);
   const through = input.throughMessageId === undefined || input.throughMessageId === null
     ? null : Math.trunc(input.throughMessageId);
   const now = Date.now();
@@ -470,8 +483,8 @@ export function recordProviderUsage(db: Db, sessionId: string, input: ProviderUs
        last_prompt_reported_tokens = ?,
        last_prompt_through_message_id = ?,
        updated_at = ?
-     WHERE session_id = ? ${through === null ? '' : 'AND (last_prompt_through_message_id IS NULL OR last_prompt_through_message_id <= ?)'}`,
+     WHERE conversation_id = ? ${through === null ? '' : 'AND (last_prompt_through_message_id IS NULL OR last_prompt_through_message_id <= ?)'}`,
     [promptHash(input.promptMessages), input.modelName, estimateMessages(input.promptMessages), reported,
-      through, now, sessionId, ...(through === null ? [] : [through])],
+      through, now, conversationId, ...(through === null ? [] : [through])],
   );
 }
