@@ -205,6 +205,8 @@ onBeforeUnmount(() => dockObserver?.disconnect())
   flex-direction: column;
   min-height: 0;
 }
+/* Under the tab bar the conversation is the colour of the open tab, so the tab runs down into it. */
+.chat-area.has-header .history { background: var(--nw-bg-base); }
 .history {
   flex: 1 1 auto;
   display: flex;

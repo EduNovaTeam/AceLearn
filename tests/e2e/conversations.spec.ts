@@ -47,14 +47,16 @@ test.afterEach(async ({ page }) => {
 test('each tab is its own conversation: 「+」 opens one, the model sees only that tab, tabs survive a reload and close on a second click', async ({ page }) => {
   await uploadDocument(page, { name: '标签页.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Tabs') });
 
-  // The tab bar shares the collapse button's row, with a divider between them.
+  // The tab bar shares the collapse button's row, with a divider between them; the tabs stand on the bar's
+  // bottom edge (browser style), so the open tab runs into the conversation below.
   const collapse = (await page.getByTestId('chat-collapse').boundingBox())!;
+  const bar = (await page.getByTestId('chat-tabs').boundingBox())!;
   const divider = (await page.getByTestId('chat-tabs').locator('.chat-tabs-divider').boundingBox())!;
   const firstTab = (await tabs(page).first().boundingBox())!;
   const plus = (await page.getByTestId('chat-tab-new').boundingBox())!;
   const middle = (box: { y: number; height: number }) => box.y + box.height / 2;
   expect(Math.abs(middle(divider) - middle(collapse))).toBeLessThan(2);
-  expect(Math.abs(middle(firstTab) - middle(collapse))).toBeLessThan(2);
+  expect(Math.abs(firstTab.y + firstTab.height - (bar.y + bar.height))).toBeLessThan(1);
   expect(divider.x).toBeGreaterThan(collapse.x + collapse.width);
   expect(firstTab.x).toBeGreaterThan(divider.x);
   // 「+」 follows the last tab while the tabs fit.

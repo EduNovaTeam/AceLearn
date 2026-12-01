@@ -1,10 +1,12 @@
 <!--
   Tab bar at the top of the chat column, on the row of the column's collapse button (a 1px divider
   separates them): one tab per conversation of the session, titled by its first question, then 「+」
-  for a new conversation. Tabs that do not fit scroll sideways (wheel or trackpad) and fade out on the
-  side that has more; 「+」 sits right after the last tab and stays pinned at the right edge once the
-  tabs overflow. Closing a tab that has questions takes a second click (its questions are deleted);
-  the last tab cannot be closed. A dot marks tabs whose answer is still being generated.
+  for a new conversation. Browser-style: the tabs stand on the bar's bottom line and the open tab is
+  the colour of the conversation below, running down into it without a line between them. Tabs that do
+  not fit scroll sideways (wheel or trackpad) and fade out on the side that has more; 「+」 sits right
+  after the last tab and stays pinned at the right edge once the tabs overflow. Closing a tab that has
+  questions takes a second click (its questions are deleted); the last tab cannot be closed. A dot
+  marks tabs whose answer is still being generated.
 -->
 <template>
   <div class="chat-tabs" data-testid="chat-tabs">
@@ -156,19 +158,31 @@ onBeforeUnmount(() => observer?.disconnect())
 </script>
 
 <style scoped>
-/* Same height as the explanation column's header; the collapse button (10px + 28px) sits in the left gap. */
+/* Same height as the explanation column's header; the collapse button (10px + 28px) sits in the left gap.
+   The bottom line is drawn under the tabs, so the open tab covers it and runs into the conversation. */
 .chat-tabs {
+  position: relative;
   display: flex;
   flex: 0 0 48px;
-  align-items: center;
+  align-items: flex-end;
   gap: 4px;
   height: 48px;
   min-width: 0;
   padding: 0 10px 0 46px;
-  border-bottom: 1px solid var(--nw-border-soft);
+  background: color-mix(in srgb, var(--nw-text-primary) 5%, var(--nw-bg-base));
+}
+.chat-tabs::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 1px;
+  background: var(--nw-border-soft);
 }
 .chat-tabs-divider {
   flex: 0 0 auto;
+  align-self: center;
   width: 1px;
   height: 20px;
   margin-right: 4px;
@@ -179,10 +193,11 @@ onBeforeUnmount(() => observer?.disconnect())
   --fade-start: 0px;
   --fade-end: 0px;
   position: relative;
+  z-index: 1;
   display: flex;
   flex: 0 1 auto;
-  align-items: center;
-  gap: 2px;
+  align-items: flex-end;
+  gap: 0;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -198,15 +213,31 @@ onBeforeUnmount(() => observer?.disconnect())
   flex: 0 0 auto;
   align-items: center;
   max-width: 168px;
-  height: 30px;
-  border-radius: 8px;
+  height: 36px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 10px 10px 0 0;
   color: var(--nw-text-secondary);
   transition: background 150ms, color 150ms;
 }
-.chat-tab:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); color: var(--nw-text-primary); }
+/* Thin separators between neighbouring background tabs, as in a browser. */
+.chat-tab:not(.active) + .chat-tab:not(.active)::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: -1px;
+  width: 1px;
+  background: var(--nw-border);
+}
+.chat-tab:not(.active):hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); color: var(--nw-text-primary); }
+.chat-tab:hover::before,
+.chat-tab:hover + .chat-tab::before { opacity: 0; }
 .chat-tab.active {
-  background: var(--nw-glass-active-bg, rgba(47, 107, 255, 0.12));
-  color: var(--nw-primary);
+  z-index: 1;
+  border-color: var(--nw-border-soft);
+  background: var(--nw-bg-base);
+  color: var(--nw-text-primary);
 }
 .chat-tab-main {
   display: flex;
@@ -265,7 +296,7 @@ onBeforeUnmount(() => observer?.disconnect())
 .chat-tab.confirming .chat-tab-close { color: var(--nw-danger); }
 .chat-tab-new {
   flex: 0 0 auto;
-  color: var(--nw-text-tertiary);
+  align-self: center;
 }
 @keyframes chat-tab-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) {
