@@ -7,15 +7,18 @@
   translation: the block's surroundings give the backdrop and text colours, and
   the text shrinks until it fits the original's height. The overlay is laid out
   in a fixed 1000px-wide space scaled to the page, so zooming never refits it.
+  With 「课件使用主题配色」 the rendered bitmap is recoloured to the theme (lib/pdf/theme.js) before
+  the translation colours are sampled, so translations follow it.
 -->
 <template>
   <div
     ref="root"
     class="doc-page pdf-page"
     :data-page-number="pageNumber"
+    :data-courseware-theme="themeState || null"
     :style="{ left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` }"
   >
-    <canvas ref="canvas" class="pdf-page-canvas" data-testid="pdf-page-canvas" />
+    <canvas ref="canvas" class="pdf-page-canvas" :class="{ 'is-painting': painting }" data-testid="pdf-page-canvas" />
     <div
       v-if="textLayer"
       ref="textLayerElement"
@@ -55,6 +58,8 @@ import * as pdfjs from 'pdfjs-dist'
 import { t } from '@/i18n/Index.js'
 import { shrinkToFit } from '@/lib/translation/fit.js'
 import { blockPaint } from '@/lib/translation/paint.js'
+import { themePdfCanvas } from '@/lib/pdf/theme.js'
+import { useCoursewarePalette } from '@/composables/useCoursewarePalette.js'
 
 const props = defineProps({
   pdf: { type: Object, required: true },
@@ -75,6 +80,11 @@ const canvas = ref(null)
 const textLayerElement = ref(null)
 const overlayElement = ref(null)
 const error = ref('')
+/** 「课件使用主题配色」：'themed' 已换色，'original' 深色页保持原样，'' 未开启。 */
+const themeState = ref('')
+const palette = useCoursewarePalette()
+/** pdf.js paints over several frames: with the theme on, the canvas stays hidden until it is recoloured. */
+const painting = ref(false)
 let visible = false
 let renderedKey = ''
 let renderTask = null
@@ -96,6 +106,7 @@ function release() {
   token++
   cancel()
   renderedKey = ''
+  painting.value = false
   if (canvas.value) {
     canvas.value.width = 0
     canvas.value.height = 0
@@ -104,7 +115,8 @@ function release() {
 }
 
 async function render() {
-  const key = `${props.box.width}:${props.density}`
+  const theme = palette.value
+  const key = `${props.box.width}:${props.density}:${theme?.key ?? ''}`
   if (disposed || !visible || key === renderedKey) return
   const current = ++token
   cancel()
@@ -124,17 +136,24 @@ async function render() {
   const element = canvas.value
   element.width = Math.ceil(viewport.width)
   element.height = Math.ceil(viewport.height)
-  renderTask = page.render({ canvas: element, viewport })
+  painting.value = Boolean(theme)
+  const task = page.render({ canvas: element, viewport, recordImages: Boolean(theme) })
+  renderTask = task
   try {
-    await renderTask.promise
+    await task.promise
   } catch (cause) {
-    if (cause?.name !== 'RenderingCancelledException' && current === token) error.value = t('preview.pageRenderError')
+    if (cause?.name !== 'RenderingCancelledException' && current === token) {
+      error.value = t('preview.pageRenderError')
+      painting.value = false
+    }
     return
   } finally {
     renderTask = null
   }
   if (current !== token) return
   error.value = ''
+  themeState.value = theme ? themePdfCanvas(element, theme, task.imageCoordinates ?? page.imageCoordinates) : ''
+  painting.value = false
   renderedKey = key
   samplePaints()
   const layer = textLayerElement.value
@@ -252,6 +271,9 @@ watch(() => [props.density, props.box.width], () => {
   clearTimeout(resizeTimer)
   resizeTimer = setTimeout(() => { void render() }, 150)
 })
+
+// Switching the setting or the theme redraws the rendered page at once.
+watch(() => palette.value?.key, () => { void render() })
 
 onBeforeUnmount(() => {
   clearTimeout(resizeTimer)
