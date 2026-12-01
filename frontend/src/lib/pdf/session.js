@@ -3,11 +3,9 @@ import { LearningStore } from '../storage/learning-store.js'
 import { loadPdf, PdfMaterials } from './document.js'
 import { prepareMaterials } from './prepare.js'
 import { SessionCoordinator } from '../learning/sessions.js'
-import { MAX_DOCUMENT_BYTES } from '../documents/kinds.js'
 
 /** 渲染一份 PPT / Word 课件。 */
 export async function loadOffice(blob, kind) {
-  if (blob.size > MAX_DOCUMENT_BYTES) throw new Error('课件超过 100 MB，请选择较小的文件。')
   if (blob.size === 0) throw new Error('课件文件为空。')
   // @vue-office（含 echarts / d3）体积较大，只在打开 PPT / Word 时加载。
   const { OfficeDocument, OfficeMaterials } = await import('../documents/office.js')

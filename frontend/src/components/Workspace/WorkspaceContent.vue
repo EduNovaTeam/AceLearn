@@ -9,7 +9,7 @@
     <n-alert v-if="alert" type="warning" class="workspace-alert" :bordered="false">{{ alert }}</n-alert>
     <LearningArea
       v-if="routeSessionId && app.activeSessionId === routeSessionId && app.controller && app.document"
-      :key="app.activeSessionId"
+      :key="`${app.activeSessionId}:${app.installs}`"
       :coordinator="coordinator"
       :app="app"
     />

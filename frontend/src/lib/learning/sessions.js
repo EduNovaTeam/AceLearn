@@ -3,6 +3,7 @@ import { LearningController } from './controller.js'
 import { newSession } from '../storage/learning-store.js'
 import { CHAT_PANEL, EXPLANATION_PANEL, panelPreferences } from '../layout/panels.js'
 import { documentKind, isLegacyOffice, DOCUMENT_MIME } from '../documents/kinds.js'
+import { documentSource } from '../documents/source.js'
 import { translationSettings } from '../translation/languages.js'
 
 /**
@@ -11,8 +12,10 @@ import { translationSettings } from '../translation/languages.js'
  */
 
 /**
- * Sessions are created only by uploading a document; the route decides which one is open.
+ * Sessions are created only by opening a document; the route decides which one is open.
  * A transition commits storage before publishing a new session. Only one document is live.
+ * In the desktop app a session records where its document is on disk; when that file is gone the session still
+ * opens (its explanations and chat stay readable), the preview reports the missing file and `relink` takes another.
  */
 export class SessionCoordinator {
   constructor(database, dependencies) {
@@ -32,6 +35,8 @@ export class SessionCoordinator {
       error: '',
       controller: null,
       document: null,
+      /** Counts installed documents: the learning area remounts when a session gets its document again (relink). */
+      installs: 0,
     }
     this.listeners = new Set()
     this.materials = null
@@ -93,9 +98,28 @@ export class SessionCoordinator {
     }, { ...initial, session })
   }
 
+  /**
+   * Load a session and its document. A document file that is gone yields materials that only report it
+   * (view.missing); a document whose page count changed since it was opened (edited) updates the stored count.
+   */
   async prepare(sessionId) {
-    const [data, fileBlob] = await Promise.all([this.database.readSession(sessionId), this.database.readDocument(sessionId)])
-    const loaded = await this.dependencies.load(fileBlob, data.workspace.fileType)
+    const data = await this.database.readSession(sessionId)
+    if (data.workspace.fileMissing) {
+      const materials = missingMaterials(data.workspace)
+      return { session: data.session, controller: this.controller(sessionId, data, materials), materials }
+    }
+    const loaded = await this.dependencies.load(await this.database.readDocument(sessionId), data.workspace.fileType)
+    if (loaded.totalPages !== data.workspace.totalPages) {
+      try {
+        await this.database.pages(sessionId, loaded.totalPages)
+        data.workspace = {
+          ...data.workspace, totalPages: loaded.totalPages, currentPage: Math.min(data.workspace.currentPage, loaded.totalPages),
+        }
+      } catch (cause) {
+        await loaded.materials.destroy()
+        throw cause
+      }
+    }
     return { session: data.session, controller: this.controller(sessionId, data, loaded.materials), materials: loaded.materials }
   }
 
@@ -111,6 +135,7 @@ export class SessionCoordinator {
       activeSessionId: prepared?.session.id ?? null,
       controller: prepared?.controller ?? null,
       document: prepared?.materials.view ?? null,
+      installs: this.snapshot.installs + 1,
     })
     if (prepared) {
       let previousSnapshot = prepared.controller.getSnapshot()
@@ -211,6 +236,34 @@ export class SessionCoordinator {
   }
 
   /**
+   * The open session's document file is gone: take another file of the same type for it and reopen the session.
+   * @returns {Promise<boolean>} whether the session got its document again.
+   */
+  async relink(file) {
+    const sessionId = this.snapshot.activeSessionId
+    const kind = this.snapshot.document?.kind
+    if (!sessionId || !this.snapshot.document?.missing) return false
+    if (documentKind(file) !== kind) {
+      this.publish({ error: t('workbench.relinkWrongType') })
+      return false
+    }
+    const relinked = await this.transition(async (version) => {
+      await this.snapshot.controller?.checkpoint()
+      const source = documentSource(file)
+      await this.database.relink(sessionId, source.path ? source : { blob: new Blob([await file.arrayBuffer()], { type: DOCUMENT_MIME[kind] }) })
+      const prepared = await this.prepare(sessionId)
+      try {
+        if (this.closed || version !== this.version) return false
+        await this.install(prepared, version)
+      } finally {
+        if (this.snapshot.controller !== prepared.controller) await prepared.materials.destroy()
+      }
+      return !prepared.materials.view.missing
+    })
+    return relinked === true
+  }
+
+  /**
    * Create a session from one uploaded document and open it.
    * @returns {Promise<string|null>} the new session id.
    */
@@ -229,6 +282,7 @@ export class SessionCoordinator {
         await this.snapshot.controller?.checkpoint()
         if (this.closed || version !== this.version) return null
         const session = newSession(file.name)
+        const source = documentSource(file)
         const workspace = {
           sessionId: session.id,
           documentId: crypto.randomUUID(),
@@ -237,8 +291,11 @@ export class SessionCoordinator {
           fileSize: fileBlob.size,
           totalPages: loaded.totalPages,
           currentPage: 1,
+          filePath: source.path ?? null,
+          fileMissing: false,
         }
-        await this.database.create(session, workspace, fileBlob)
+        // Desktop: only the file's location is stored; the browser has no path and uploads a copy.
+        await this.database.create(session, workspace, source.path ? source : { blob: fileBlob })
         // The server opens every new session with one conversation that shares the session id.
         const conversations = [{ id: session.id, createdAt: session.createdAt }]
         const controller = this.controller(session.id, { session, workspace, conversations, messages: [] }, loaded.materials)
@@ -291,5 +348,14 @@ export class SessionCoordinator {
     void this.materials?.destroy()
     this.materials = null
     this.snapshot = { ...this.snapshot, busy: false }
+  }
+}
+
+/** Materials of a session whose document file is gone: the preview reports it, generating explains why it cannot run. */
+function missingMaterials(workspace) {
+  return {
+    prepare: () => Promise.reject(new Error(t('workbench.documentMissing'))),
+    destroy: () => {},
+    view: { kind: workspace.fileType, missing: true, fileName: workspace.fileName, filePath: workspace.filePath },
   }
 }

@@ -16,7 +16,7 @@ beforeEach(() => {
   sessionId = randomUUID();
   createSession(server.db, server.dataDir, newSessionInput({
     id: sessionId, documentId: randomUUID(), title: '课件', fileName: 'lesson.pdf', fileType: 'pdf', totalPages: 10,
-  }), pdfBytes());
+  }), { content: pdfBytes() });
 });
 afterEach(() => server.cleanup());
 

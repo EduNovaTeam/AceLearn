@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { appendChatMessage } from '@/server/chat/store';
@@ -51,7 +52,7 @@ function newConversation(sessionId: unknown, id: unknown = randomUUID()) {
 }
 
 describe('learning storage routes', () => {
-  it('stores the uploaded courseware on disk and returns it with workspace metadata', async () => {
+  it('stores courseware uploaded without a path (browser) as a copy and returns it with workspace metadata', async () => {
     const { response, meta } = await upload();
     expect(response.status).toBe(200);
     expect((await response.json() as { session: unknown }).session).toMatchObject({ id: meta.id, title: '第一课.pdf', customTitle: false });
@@ -64,10 +65,70 @@ describe('learning storage routes', () => {
     const body = await opened(String(meta.id));
     expect(body.workspace).toEqual({
       sessionId: meta.id, documentId: meta.documentId, fileName: '第一课.pdf', fileType: 'pdf',
-      fileSize: pdfBytes().length, totalPages: 3, currentPage: 1,
+      fileSize: pdfBytes().length, totalPages: 3, currentPage: 1, filePath: null, fileMissing: false,
     });
     expect(body.messages).toEqual([]);
     expect((await (await server.app.request('/api/learning/sessions')).json() as { sessions: unknown[] }).sessions).toHaveLength(1);
+  });
+
+  it('records the courseware path without copying it; a missing file keeps the session and can be chosen again', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'deckrush-courseware-'));
+    const json = { 'content-type': 'application/json' };
+    const create = (body: unknown) => server.app.request('/api/learning/sessions', { method: 'POST', headers: json, body: JSON.stringify(body) });
+    const relink = (sessionId: unknown, body: unknown) => server.app.request(`/api/learning/sessions/${String(sessionId)}/file`, {
+      method: 'PUT', headers: json, body: JSON.stringify(body),
+    });
+    const fresh = () => ({ id: randomUUID(), documentId: randomUUID(), title: '讲义.pdf', fileName: '讲义.pdf', fileType: 'pdf', totalPages: 3 });
+    try {
+      const original = join(folder, '讲义.pdf');
+      writeFileSync(original, pdfBytes('original'));
+      const meta = fresh();
+      expect((await create({ session: meta, filePath: original })).status).toBe(200);
+      expect(existsSync(documentFile(server.dataDir, meta.id))).toBe(false);
+      expect((await opened(meta.id)).workspace).toMatchObject({ filePath: original, fileMissing: false, fileSize: pdfBytes('original').length });
+      const file = await server.app.request(`/api/learning/sessions/${meta.id}/file`);
+      expect(new Uint8Array(await file.arrayBuffer())).toEqual(pdfBytes('original'));
+      // The same file opens as another session.
+      expect((await create({ session: fresh(), filePath: original })).status).toBe(200);
+
+      // A relative path, a path that does not exist and a file of another type are refused.
+      expect((await create({ session: fresh(), filePath: '讲义.pdf' })).status).toBe(400);
+      const gone = await create({ session: fresh(), filePath: join(folder, 'none.pdf') });
+      expect(gone.status).toBe(400);
+      expect((await gone.json() as { error: string }).error).toBe('找不到课件文件，它可能已被移动、改名或删除。');
+      writeFileSync(join(folder, 'notes.pdf'), 'plain text');
+      expect((await create({ session: fresh(), filePath: join(folder, 'notes.pdf') })).status).toBe(400);
+
+      // The file moves away: the session still opens, the file reports 410 until another file is chosen.
+      const moved = join(folder, '改名.pdf');
+      writeFileSync(moved, pdfBytes('moved'));
+      rmSync(original);
+      expect((await opened(meta.id)).workspace).toMatchObject({ filePath: original, fileMissing: true });
+      const missing = await server.app.request(`/api/learning/sessions/${meta.id}/file`);
+      expect(missing.status).toBe(410);
+      expect((await relink(meta.id, { filePath: join(folder, 'notes.pdf') })).status).toBe(400);
+      const relinked = await relink(meta.id, { filePath: moved });
+      expect(relinked.status).toBe(200);
+      expect((await relinked.json() as { workspace: unknown }).workspace).toMatchObject({ filePath: moved, fileMissing: false });
+      expect(new Uint8Array(await (await server.app.request(`/api/learning/sessions/${meta.id}/file`)).arrayBuffer())).toEqual(pdfBytes('moved'));
+
+      // A changed page count is stored; the reading position stays within it.
+      await server.app.request(`/api/learning/sessions/${meta.id}/position`, {
+        method: 'PUT', headers: json, body: JSON.stringify({ documentId: meta.documentId, currentPage: 3 }),
+      });
+      const pages = (totalPages: unknown) => server.app.request(`/api/learning/sessions/${meta.id}/pages`, {
+        method: 'PUT', headers: json, body: JSON.stringify({ totalPages }),
+      });
+      expect((await pages(0)).status).toBe(400);
+      expect((await pages(2)).status).toBe(200);
+      expect((await opened(meta.id)).workspace).toMatchObject({ totalPages: 2, currentPage: 2 });
+
+      // Deleting the session never touches the user's file.
+      expect((await server.app.request(`/api/learning/sessions/${meta.id}`, { method: 'DELETE' })).status).toBe(200);
+      expect(readFileSync(moved)).toEqual(Buffer.from(pdfBytes('moved')));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it('rejects content that does not match the declared type, invalid metadata and a reused session id', async () => {

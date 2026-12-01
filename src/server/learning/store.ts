@@ -1,17 +1,19 @@
 /**
- * 学习数据落库：会话、课件原件（磁盘文件）、界面消息与侧栏/分栏偏好。
+ * 学习数据落库：会话、课件原件的位置、界面消息与侧栏/分栏偏好。
  *
  * - 会话 id、课件 documentId、消息 id 都由浏览器生成（crypto.randomUUID），服务端只校验格式。
- * - 每个会话恰好一份课件原件（<dataDir>/documents/<id>.<pdf|pptx|docx>）；列表、搜索、打开会话都不读原件。
+ * - 每个会话恰好一份课件。桌面版只记课件在用户磁盘上的路径（sessions.file_path），不复制；没有路径时（浏览器开发
+ *   模式、0.1.2 之前的会话）课件存在 <dataDir>/documents/<id>.<pdf|pptx|docx>。列表、搜索、打开会话都不读原件。
+ *   路径上的文件不见了时打开会话照常，workspace.fileMissing 为 true，可以重新选择文件（relinkDocument）。
  * - last_used_at：创建、打开、改名、保存阅读位置或消息时刷新。
  * - 提问的界面消息按 id 引用随它发送的截图（见 attachments.ts），截图必须属于同一会话。
  * - 一个会话有一个或多个对话（对话栏的标签页，id 由浏览器生成；会话的第一个对话沿用会话 id）。提问的界面消息属于
  *   某个对话，讲解属于整个会话；关闭（删除）一个对话同时删除它的问答、模型上下文与这些问答发送过的截图。
- * - 删除会话同时删除课件文件、截图文件、对话、界面消息与模型上下文（外键级联）。
+ * - 删除会话同时删除数据目录里的课件副本、截图文件、对话、界面消息与模型上下文（外键级联）；用户磁盘上的课件不动。
  */
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import type { ImageMediaType } from '@/lib/images';
 import { CHAT_LIMITS } from '@/lib/settings';
@@ -24,8 +26,7 @@ export const DOCUMENT_MIME = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 } as const;
 export type DocumentType = keyof typeof DOCUMENT_MIME;
-/** 同前端 MAX_DOCUMENT_BYTES。 */
-export const MAX_DOCUMENT_BYTES = 100 * 1024 * 1024;
+export const DOCUMENT_MISSING = '找不到课件文件，它可能已被移动、改名或删除。';
 const MAX_PAGES = 10_000;
 const MAX_MESSAGE_LENGTH = 200_000;
 export const MAX_MESSAGES_PER_WRITE = 200;
@@ -85,9 +86,10 @@ export type MessageView = z.output<typeof Message>;
 export type NewSessionInput = z.output<typeof NewSession>;
 export interface SessionView { id: string; title: string; customTitle: boolean; createdAt: number; updatedAt: number }
 export interface ConversationView { id: string; createdAt: number }
+/** `filePath`：课件在用户磁盘上的位置（null = 数据目录里的副本）；`fileMissing`：打开时找不到课件文件。 */
 export interface WorkspaceView {
   sessionId: string; documentId: string; fileName: string; fileType: DocumentType; fileSize: number;
-  totalPages: number; currentPage: number;
+  totalPages: number; currentPage: number; filePath: string | null; fileMissing: boolean;
 }
 export interface LearningSettings {
   sidebarPinned: boolean; explanationPanel: PanelPreferences | null; chatPanel: PanelPreferences | null;
@@ -133,6 +135,33 @@ export function documentPath(dataDir: string, sessionId: string, fileType: Docum
   return join(documentsDir(dataDir), `${sessionId}.${fileType}`);
 }
 
+/** 课件来源：桌面版给出用户磁盘上的路径（只记录，不复制）；浏览器里没有路径，上传的内容存一份到数据目录。 */
+export type DocumentSource = { path: string } | { content: Uint8Array };
+
+/** 用户给出的课件路径：绝对路径、是普通文件、开头与声明的类型一致。返回文件大小。 */
+export function checkDocumentPath(path: unknown, type: DocumentType): { path: string; size: number } {
+  if (typeof path !== 'string' || !path || !isAbsolute(path)) throw new LearningInputError('课件路径无效。');
+  let size: number;
+  let head = new Uint8Array(8);
+  try {
+    const stats = statSync(path);
+    if (!stats.isFile()) throw new Error('not a file');
+    size = stats.size;
+    const fd = openSync(path, 'r');
+    try { head = head.subarray(0, readSync(fd, head, 0, head.length, 0)); } finally { closeSync(fd); }
+  } catch {
+    throw new LearningInputError(DOCUMENT_MISSING);
+  }
+  if (size === 0) throw new LearningInputError('课件文件为空。');
+  if (!matchesDocumentType(head, type)) throw new LearningInputError('课件内容与文件类型不符。');
+  return { path, size };
+}
+
+function checkDocumentContent(content: Uint8Array, type: DocumentType): void {
+  if (content.length === 0) throw new LearningInputError('课件文件为空。');
+  if (!matchesDocumentType(content, type)) throw new LearningInputError('课件内容与文件类型不符。');
+}
+
 function writeDocument(dataDir: string, sessionId: string, fileType: DocumentType, content: Uint8Array): void {
   mkdirSync(documentsDir(dataDir), { recursive: true });
   const target = documentPath(dataDir, sessionId, fileType);
@@ -143,6 +172,10 @@ function writeDocument(dataDir: string, sessionId: string, fileType: DocumentTyp
 
 function removeDocument(dataDir: string, sessionId: string, fileType: DocumentType): void {
   rmSync(documentPath(dataDir, sessionId, fileType), { force: true });
+}
+
+function isFile(path: string): boolean {
+  try { return statSync(path).isFile(); } catch { return false; }
 }
 
 function storedJson<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> | null {
@@ -157,7 +190,8 @@ interface SessionRow {
   id: string; title: string; custom_title: number; created_at: number; updated_at: number;
 }
 interface WorkspaceRow extends SessionRow {
-  document_id: string; file_name: string; file_type: DocumentType; file_size: number; total_pages: number; current_page: number;
+  document_id: string; file_name: string; file_type: DocumentType; file_size: number; file_path: string | null;
+  total_pages: number; current_page: number;
 }
 
 function sessionView(row: SessionRow): SessionView {
@@ -241,42 +275,50 @@ export function saveSettings(db: Db, patch: unknown, now = Date.now()): Learning
   });
 }
 
-/** 上传课件建会话：先原子写原件，再写元数据与第一个对话（id 沿用会话 id）；元数据失败时清理文件。 */
-export function createSession(db: Db, dataDir: string, input: NewSessionInput, content: Uint8Array, now = Date.now()): SessionView {
-  if (content.length === 0) throw new LearningInputError('课件文件为空。');
-  if (content.length > MAX_DOCUMENT_BYTES) throw new LearningInputError('课件超过 100 MB，请选择较小的文件。');
-  if (!matchesDocumentType(content, input.fileType)) throw new LearningInputError('课件内容与文件类型不符。');
+/**
+ * 建会话：路径来源只记录位置；内容来源先原子写副本。再写元数据与第一个对话（id 沿用会话 id）；元数据失败时清理副本。
+ * 同一个文件可以建多个会话。
+ */
+export function createSession(db: Db, dataDir: string, input: NewSessionInput, source: DocumentSource, now = Date.now()): SessionView {
+  const linked = 'path' in source ? checkDocumentPath(source.path, input.fileType) : null;
+  if (!('path' in source)) checkDocumentContent(source.content, input.fileType);
   if (db.get('SELECT 1 FROM sessions WHERE id = ? OR document_id = ?', [input.id, input.documentId])) {
     throw new LearningConflictError('会话已存在。');
   }
-  writeDocument(dataDir, input.id, input.fileType, content);
+  if (!('path' in source)) writeDocument(dataDir, input.id, input.fileType, source.content);
   try {
     db.transaction(() => {
       db.run(
-        `INSERT INTO sessions (id, title, custom_title, document_id, file_name, file_type, file_size, total_pages,
+        `INSERT INTO sessions (id, title, custom_title, document_id, file_name, file_type, file_size, file_path, total_pages,
            current_page, created_at, updated_at, last_used_at)
-         VALUES (?, ?, 0, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-        [input.id, input.title, input.documentId, input.fileName, input.fileType, content.length, input.totalPages, now, now, now],
+         VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+        [input.id, input.title, input.documentId, input.fileName, input.fileType,
+          linked ? linked.size : 'content' in source ? source.content.length : 0, linked?.path ?? null, input.totalPages, now, now, now],
       );
       db.run('INSERT INTO conversations (id, session_id, position, created_at) VALUES (?, ?, 0, ?)', [input.id, input.id, now]);
     });
   } catch (cause) {
-    removeDocument(dataDir, input.id, input.fileType);
+    if (!linked) removeDocument(dataDir, input.id, input.fileType);
     if (cause instanceof Error && /UNIQUE|constraint/i.test(cause.message)) throw new LearningConflictError('会话已存在。');
     throw cause;
   }
   return { id: input.id, title: input.title, customTitle: false, createdAt: now, updatedAt: now };
 }
 
-/** 打开会话：会话、课件信息（不含原件）、对话与全部界面消息；同时刷新 last_used_at。 */
-export function openSession(db: Db, sessionId: string, now = Date.now()): {
+/** 课件文件在哪：用户磁盘上的路径，或数据目录里的副本。 */
+function documentLocation(dataDir: string, sessionId: string, row: { file_type: DocumentType; file_path: string | null }): string {
+  return row.file_path ?? documentPath(dataDir, sessionId, row.file_type);
+}
+
+/** 打开会话：会话、课件信息（不含原件，标出课件文件是否还在）、对话与全部界面消息；同时刷新 last_used_at。 */
+export function openSession(db: Db, dataDir: string, sessionId: string, now = Date.now()): {
   session: SessionView; workspace: WorkspaceView; conversations: ConversationView[]; messages: MessageView[];
 } | null {
   if (!isUuid(sessionId)) return null;
   return db.transaction(() => {
     const row = db.get<WorkspaceRow>(
       `UPDATE sessions SET last_used_at = ? WHERE id = ?
-       RETURNING ${SESSION_COLUMNS}, document_id, file_name, file_type, file_size, total_pages, current_page`,
+       RETURNING ${SESSION_COLUMNS}, document_id, file_name, file_type, file_size, file_path, total_pages, current_page`,
       [now, sessionId],
     );
     if (!row) return null;
@@ -292,6 +334,7 @@ export function openSession(db: Db, sessionId: string, now = Date.now()): {
       workspace: {
         sessionId: String(row.id), documentId, fileName: String(row.file_name), fileType: row.file_type,
         fileSize: Number(row.file_size), totalPages: Number(row.total_pages), currentPage: Number(row.current_page),
+        filePath: row.file_path ?? null, fileMissing: !isFile(documentLocation(dataDir, sessionId, row)),
       },
       conversations: listConversations(db, sessionId),
       messages: messages.map(message => messageView(message, documentId)),
@@ -299,16 +342,51 @@ export function openSession(db: Db, sessionId: string, now = Date.now()): {
   });
 }
 
-/** 课件原件（打开会话时下载）。 */
-export function readDocument(db: Db, dataDir: string, sessionId: string): { content: Uint8Array; fileType: DocumentType } | null {
+/** 课件原件在磁盘上的位置与大小（打开会话时按流读取，不整份读进内存）；会话不存在为 null，课件文件找不到为 'missing'。 */
+export function documentFile(db: Db, dataDir: string, sessionId: string): { path: string; size: number; fileType: DocumentType } | 'missing' | null {
   if (!isUuid(sessionId)) return null;
-  const row = db.get<{ file_type: DocumentType }>('SELECT file_type FROM sessions WHERE id = ?', [sessionId]);
+  const row = db.get<{ file_type: DocumentType; file_path: string | null }>('SELECT file_type, file_path FROM sessions WHERE id = ?', [sessionId]);
   if (!row) return null;
+  const path = documentLocation(dataDir, sessionId, row);
   try {
-    return { content: readFileSync(documentPath(dataDir, sessionId, row.file_type)), fileType: row.file_type };
+    const stats = statSync(path);
+    return stats.isFile() ? { path, size: stats.size, fileType: row.file_type } : 'missing';
   } catch {
-    return null;
+    return 'missing';
   }
+}
+
+/**
+ * 重新选择课件文件（找不到原来的文件时）：必须与会话的课件类型相同。改为记录新路径（或存新的副本）；
+ * 原来在数据目录里的副本随之删除。
+ */
+export function relinkDocument(db: Db, dataDir: string, sessionId: string, source: DocumentSource, now = Date.now()): void {
+  const row = isUuid(sessionId)
+    ? db.get<{ file_type: DocumentType; file_path: string | null }>('SELECT file_type, file_path FROM sessions WHERE id = ?', [sessionId])
+    : undefined;
+  if (!row) throw new LearningNotFoundError(SESSION_MISSING);
+  if ('path' in source) {
+    const linked = checkDocumentPath(source.path, row.file_type);
+    db.run('UPDATE sessions SET file_path = ?, file_size = ?, last_used_at = ? WHERE id = ?', [linked.path, linked.size, now, sessionId]);
+    if (row.file_path === null) removeDocument(dataDir, sessionId, row.file_type);
+    return;
+  }
+  checkDocumentContent(source.content, row.file_type);
+  writeDocument(dataDir, sessionId, row.file_type, source.content);
+  db.run('UPDATE sessions SET file_path = NULL, file_size = ?, last_used_at = ? WHERE id = ?', [source.content.length, now, sessionId]);
+}
+
+/** 课件页数变了（文件被修改、重新选择了文件）：按新页数更新，阅读位置收到范围内；超出的页上的讲解与问答保留。 */
+export function setTotalPages(db: Db, sessionId: string, value: unknown): number {
+  const totalPages = parse(Page, value, '课件页数无效。');
+  const row = isUuid(sessionId)
+    ? db.get<{ total_pages: number }>(
+      'UPDATE sessions SET total_pages = ?, current_page = MIN(current_page, ?) WHERE id = ? RETURNING total_pages',
+      [totalPages, totalPages, sessionId],
+    )
+    : undefined;
+  if (!row) throw new LearningNotFoundError(SESSION_MISSING);
+  return Number(row.total_pages);
 }
 
 export function renameSession(db: Db, sessionId: string, title: string, now = Date.now()): SessionView {
@@ -387,14 +465,14 @@ export function saveMessages(db: Db, sessionId: string, values: unknown, now = D
   });
 }
 
-/** 删除会话、课件原件、截图、界面消息与模型上下文（外键级联）。 */
+/** 删除会话、数据目录里的课件副本、截图、界面消息与模型上下文（外键级联）；用户磁盘上的课件不动。 */
 export function deleteSession(db: Db, dataDir: string, sessionId: string): void {
   if (!isUuid(sessionId)) throw new LearningNotFoundError('会话不存在。');
-  const row = db.get<{ file_type: DocumentType }>('SELECT file_type FROM sessions WHERE id = ?', [sessionId]);
+  const row = db.get<{ file_type: DocumentType; file_path: string | null }>('SELECT file_type, file_path FROM sessions WHERE id = ?', [sessionId]);
   if (!row) throw new LearningNotFoundError('会话不存在。');
   const attachments = db.all<{ id: string; media_type: ImageMediaType }>('SELECT id, media_type FROM attachments WHERE session_id = ?', [sessionId]);
   db.run('DELETE FROM sessions WHERE id = ?', [sessionId]);
-  removeDocument(dataDir, sessionId, row.file_type);
+  if (row.file_path === null) removeDocument(dataDir, sessionId, row.file_type);
   for (const attachment of attachments) rmSync(attachmentPath(dataDir, attachment.id, attachment.media_type), { force: true });
 }
 

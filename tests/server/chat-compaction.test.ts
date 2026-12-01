@@ -22,7 +22,7 @@ beforeEach(() => {
   documentId = randomUUID();
   createSession(server.db, server.dataDir, newSessionInput({
     id: sessionId, documentId, title: '课件', fileName: 'lesson.pdf', fileType: 'pdf', totalPages: 12,
-  }), pdfBytes());
+  }), { content: pdfBytes() });
   vi.stubEnv('CHAT_HISTORY_TOKEN_BUDGET', '830');
   runner = vi.fn(async () => ({ text: CHECKPOINT, reportedInputTokens: 100 }));
 });

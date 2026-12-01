@@ -1,6 +1,7 @@
 // 测试用的内存学习存储：接口与 src/lib/storage/learning-store.js 的 LearningStore 一致，
 // 行为对齐服务端 /api/learning/**（归属校验、改名校验、启动时把未完成的生成标为已停止、错误文案；
-// 新会话自带一个与会话同 id 的对话，关闭对话删除它的问答，最后一个对话不能关闭）。
+// 新会话自带一个与会话同 id 的对话，关闭对话删除它的问答，最后一个对话不能关闭；
+// 课件来源 `{ path }` 只记路径、`{ blob }` 存副本，loseFile 模拟磁盘上的课件被移走）。
 const MISSING = '会话不存在或已被删除。'
 const CONVERSATION_MISSING = '对话不存在或已被关闭。'
 
@@ -11,6 +12,8 @@ export class MemoryLearningStore {
     this.sessions = new Map()
     this.workspaces = new Map()
     this.files = new Map()
+    /** Sessions whose document file is gone (loseFile). */
+    this.missing = new Set()
     this.records = new Map()
     /** sessionId → [{ id, createdAt }] */
     this.conversations = new Map()
@@ -41,22 +44,43 @@ export class MemoryLearningStore {
     const messages = [...this.records.values()].filter(message => message.documentId === workspace.documentId)
       .sort((a, b) => a.sequence - b.sequence)
     return {
-      session: clone(session), workspace: clone(workspace), conversations: clone(this.conversations.get(sessionId)),
-      messages: messages.map(clone),
+      session: clone(session), workspace: { ...clone(workspace), fileMissing: this.missing.has(sessionId) },
+      conversations: clone(this.conversations.get(sessionId)), messages: messages.map(clone),
     }
   }
 
   async readDocument(sessionId) {
     if (!this.files.has(sessionId)) throw new Error(MISSING)
+    if (this.missing.has(sessionId)) throw new Error('找不到课件文件，它可能已被移动、改名或删除。')
     return this.files.get(sessionId)
   }
 
-  async create(session, workspace, fileBlob) {
+  async create(session, workspace, source) {
     this.sessions.set(session.id, clone(session))
-    this.workspaces.set(session.id, { ...clone(workspace), sessionId: session.id })
-    this.files.set(session.id, fileBlob)
+    this.workspaces.set(session.id, { ...clone(workspace), sessionId: session.id, filePath: source.path ?? null })
+    this.files.set(session.id, source.blob ?? new Blob([`file at ${source.path}`]))
     this.conversations.set(session.id, [{ id: session.id, createdAt: session.createdAt }])
     return clone(session)
+  }
+
+  /** Test helper: the document file of a session is moved away on disk. */
+  loseFile(sessionId) {
+    this.missing.add(sessionId)
+  }
+
+  async relink(sessionId, source) {
+    const workspace = this.workspaces.get(sessionId)
+    if (!workspace) throw new Error(MISSING)
+    this.workspaces.set(sessionId, { ...workspace, filePath: source.path ?? null })
+    this.files.set(sessionId, source.blob ?? new Blob([`file at ${source.path}`]))
+    this.missing.delete(sessionId)
+    return { ...clone(this.workspaces.get(sessionId)), fileMissing: false }
+  }
+
+  async pages(sessionId, totalPages) {
+    const workspace = this.workspaces.get(sessionId)
+    if (!workspace) throw new Error(MISSING)
+    this.workspaces.set(sessionId, { ...workspace, totalPages, currentPage: Math.min(workspace.currentPage, totalPages) })
   }
 
   async rename(sessionId, title) {

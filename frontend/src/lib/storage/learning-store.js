@@ -7,7 +7,7 @@ import { CHAT_PANEL, EXPLANATION_PANEL, panelPreferences } from '../layout/panel
 const PANELS = { chatPanel: CHAT_PANEL, explanationPanel: EXPLANATION_PANEL }
 /** 生成中的回答每 60ms 刷新一次界面；落库最多每秒一次，最终状态总是立即写入。 */
 export const STREAMING_SAVE_INTERVAL = 1000
-/** 课件最大 100 MB：上传与下载不套用默认的 30 秒请求超时。 */
+/** 课件不限大小：读取与上传不套用默认的 30 秒请求超时。 */
 const FILE_TRANSFER = { timeout: 0 }
 
 export function newSession(title) {
@@ -44,23 +44,41 @@ export class LearningStore {
     return { session, workspace, conversations, messages }
   }
 
-  /** 课件原件。 */
+  /** 课件原件（会话记录的磁盘路径上的文件，或数据目录里的副本）。 */
   async readDocument(sessionId) {
     return call('get', `${sessionPath(sessionId)}/file`, { responseType: 'blob', ...FILE_TRANSFER })
   }
 
-  async create(session, workspace, fileBlob) {
-    const form = new FormData()
-    form.append('session', JSON.stringify({
+  /**
+   * 新建会话。`source` 为 `{ path }`（桌面版：只记录课件在磁盘上的路径）或 `{ blob }`（浏览器：上传一份副本）。
+   */
+  async create(session, workspace, source) {
+    const meta = {
       id: session.id,
       title: session.title,
       documentId: workspace.documentId,
       fileName: workspace.fileName,
       fileType: workspace.fileType,
       totalPages: workspace.totalPages,
-    }))
-    form.append('file', fileBlob, workspace.fileName)
+    }
+    if (source.path) return (await call('post', '/api/learning/sessions', { data: { session: meta, filePath: source.path } })).session
+    const form = new FormData()
+    form.append('session', JSON.stringify(meta))
+    form.append('file', source.blob, workspace.fileName)
     return (await call('post', '/api/learning/sessions', { data: form, ...FILE_TRANSFER })).session
+  }
+
+  /** 找不到课件文件时重新选择（同一种类型）。 */
+  async relink(sessionId, source) {
+    if (source.path) return (await call('put', `${sessionPath(sessionId)}/file`, { data: { filePath: source.path } })).workspace
+    const form = new FormData()
+    form.append('file', source.blob)
+    return (await call('put', `${sessionPath(sessionId)}/file`, { data: form, ...FILE_TRANSFER })).workspace
+  }
+
+  /** 课件页数变了（文件被修改过）：按实际页数保存。 */
+  async pages(sessionId, totalPages) {
+    await call('put', `${sessionPath(sessionId)}/pages`, { data: { totalPages } })
   }
 
   async rename(sessionId, title) {

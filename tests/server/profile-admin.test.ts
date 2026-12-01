@@ -149,7 +149,7 @@ describe('evidence and chunks', () => {
     const sessionId = randomUUID();
     createSession(server.db, server.dataDir, newSessionInput({
       id: sessionId, documentId: randomUUID(), title: '课件', fileName: 'lesson.pdf', fileType: 'pdf', totalPages: 10,
-    }), pdfBytes());
+    }), { content: pdfBytes() });
     const messageId = server.db.run(
       'INSERT INTO chat_messages (session_id, role, content, status, created_at) VALUES (?, ?, ?, ?, ?)',
       [sessionId, 'user', JSON.stringify({ text: '我想准备期末' }), 'done', Date.now()],

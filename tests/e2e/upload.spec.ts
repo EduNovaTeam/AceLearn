@@ -21,7 +21,7 @@ test('default page centres the courseware upload; the file creates one session a
   // `/` 是上传页：右侧居中的「课件速读」页签 + 一个拖拽框，没有顶栏上传按钮。
   await expect(page.getByText('课件速读', { exact: true })).toBeVisible();
   await expect(page.getByTestId('upload-dragger')).toBeVisible();
-  await expect(page.getByText('点击或拖动课件到这里上传')).toBeVisible();
+  await expect(page.getByText('点击或拖动到这里打开')).toBeVisible();
   const region = (await page.locator('.content-region').boundingBox())!;
   const dialog = (await page.locator('.upload-dialog').boundingBox())!;
   expect(dialog.x + dialog.width / 2).toBeCloseTo(region.x + region.width / 2, 0);

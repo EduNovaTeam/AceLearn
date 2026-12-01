@@ -32,7 +32,14 @@
         @reveal-page="revealPage"
       />
     </SidePanel>
+    <MissingDocument
+      v-if="app.document.missing"
+      :document="app.document"
+      :disabled="disabled"
+      @relink="onRelink"
+    />
     <DocumentPreview
+      v-else
       ref="preview"
       :workspace="workspace"
       :document="app.document"
@@ -139,6 +146,7 @@ import SidePanel from './SidePanel.vue'
 import LearningChat from './LearningChat.vue'
 import ChatTabs from './ChatTabs.vue'
 import RegionScreenshotOverlay from './RegionScreenshotOverlay.vue'
+import MissingDocument from './MissingDocument.vue'
 
 const props = defineProps({
   coordinator: { type: Object, required: true },
@@ -175,6 +183,11 @@ const translator = new PreviewTranslator({ sessionId: props.app.activeSessionId,
 watch(() => [props.app.translation.sourceLanguage, targetLanguage(props.app.translation)], ([source, target]) => {
   translator.configure({ source, target })
 }, { immediate: true })
+
+/** The courseware file is gone: take the file the user picked again (the coordinator reopens the session). */
+async function onRelink(file) {
+  await props.coordinator.relink(file)
+}
 
 // ── Columns: 「设置 → 阅读」 can turn either side column off (it then takes no room) ──
 const { settings: appSettings } = useAppSettings()
@@ -390,7 +403,7 @@ onMounted(() => {
   measure()
   observer = new ResizeObserver(measure)
   observer.observe(root.value)
-  void translator.check()
+  if (!props.app.document.missing) void translator.check()
 })
 onBeforeUnmount(() => {
   disposed = true

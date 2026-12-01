@@ -25,7 +25,7 @@ function createChatSession(title = '课件会话'): string {
   const id = randomUUID();
   createSession(server.db, server.dataDir, newSessionInput({
     id, documentId: randomUUID(), title, fileName: 'lesson.pdf', fileType: 'pdf', totalPages: 10,
-  }), pdfBytes());
+  }), { content: pdfBytes() });
   return id;
 }
 

@@ -45,7 +45,8 @@ describe('UploadPanel', () => {
   it('renders the single courseware upload with the accepted formats', () => {
     const { wrapper } = mountUpload()
     expect(wrapper.text()).toContain('课件速读')
-    expect(wrapper.text()).toContain('点击或拖动课件到这里上传')
+    expect(wrapper.text()).toContain('点击或拖动到这里打开')
+    expect(wrapper.text()).not.toContain('MB')
     expect(wrapper.find('[data-testid="upload-dragger"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('PDF')
     // 考试速成课 was removed: no mode switch, no exam upload zone.
@@ -70,14 +71,14 @@ describe('UploadPanel', () => {
     expect(coordinator.upload).not.toHaveBeenCalled()
   })
 
-  it('rejects documents over 100 MB before reading them', async () => {
+  it('opens documents of any size', async () => {
     const { wrapper, coordinator } = mountUpload()
     const huge = file('大课件.pdf', 'application/pdf')
-    Object.defineProperty(huge, 'size', { value: 101 * 1024 * 1024 })
+    Object.defineProperty(huge, 'size', { value: 2 * 1024 * 1024 * 1024 })
     await select(wrapper, [huge])
 
-    expect(mocks.message.error).toHaveBeenCalledWith('课件超过 100 MB，请选择较小的文件。')
-    expect(coordinator.upload).not.toHaveBeenCalled()
+    expect(mocks.message.error).not.toHaveBeenCalled()
+    expect(coordinator.upload).toHaveBeenCalledWith(huge)
   })
 
   it('uploads one PDF and reports the created session', async () => {
@@ -112,7 +113,7 @@ describe('UploadPanel', () => {
     Object.defineProperty(event, 'dataTransfer', { value: { files: [file('a.pdf'), file('b.pdf')] } })
     dragger.element.dispatchEvent(event)
     await flushPromises()
-    expect(mocks.message.warning).toHaveBeenCalledWith('一次只能上传 1 个文件，已使用第一个文件。')
+    expect(mocks.message.warning).toHaveBeenCalledWith('一次只能打开 1 个文件，已使用第一个文件。')
     expect(coordinator.upload).not.toHaveBeenCalled()
   })
 

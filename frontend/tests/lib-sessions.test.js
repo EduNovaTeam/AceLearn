@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newSession } from '@/lib/storage/learning-store.js'
 import { MemoryLearningStore } from './memory-learning-store.js'
 import { SessionCoordinator } from '@/lib/learning/sessions.js'
@@ -50,8 +50,8 @@ function loader() {
 async function setup(overrides = {}) {
   const db = new MemoryLearningStore()
   const a = newSession('A'), b = newSession('B')
-  await db.create(a, { documentId: 'a', fileName: 'a.pdf', fileType: 'pdf', fileSize: 1, totalPages: 3, currentPage: 1 }, pdf('A'))
-  await db.create(b, { documentId: 'b', fileName: 'b.pdf', fileType: 'pdf', fileSize: 1, totalPages: 3, currentPage: 2 }, pdf('B'))
+  await db.create(a, { documentId: 'a', fileName: 'a.pdf', fileType: 'pdf', fileSize: 1, totalPages: 3, currentPage: 1 }, { blob: pdf('A') })
+  await db.create(b, { documentId: 'b', fileName: 'b.pdf', fileType: 'pdf', fileSize: 1, totalPages: 3, currentPage: 2 }, { blob: pdf('B') })
   const { load, created } = loader()
   const dependencies = {
     load,
@@ -131,14 +131,14 @@ it('stores every route it settles on for 「启动时恢复上次的会话」, b
   expect(next.getSnapshot().lastSessionId).toBe(b.id)
 })
 
-it('creates a session from an upload with the document type and blob', async () => {
+it('creates a session from an upload with the document type and blob (no file path in a plain browser)', async () => {
   const { sessions, db, dependencies, a } = await setup()
   const id = await sessions.upload(new File(['new pdf'], 'new.pdf', { type: 'application/pdf' }))
   expect(id).toEqual(expect.any(String))
   const { session, workspace } = await db.readSession(id)
   expect(session.title).toBe('new.pdf')
   expect(workspace).toMatchObject({
-    fileName: 'new.pdf', fileType: 'pdf', totalPages: 3, currentPage: 1,
+    fileName: 'new.pdf', fileType: 'pdf', totalPages: 3, currentPage: 1, filePath: null,
   })
   expect(workspace).not.toHaveProperty('canvasView')
   expect((await db.readDocument(id)).size).toBe('new pdf'.length)
@@ -149,6 +149,54 @@ it('creates a session from an upload with the document type and blob', async () 
   expect(sessions.getSnapshot()).toMatchObject({ activeSessionId: id, document: { kind: 'pdf' } })
   expect(sessions.getSnapshot().sessions.map(item => item.id)).toEqual(expect.arrayContaining([a.id, id]))
   expect(await db.listSessions()).toHaveLength(3)
+})
+
+describe('desktop documents on disk', () => {
+  afterEach(() => { delete window.deckrush })
+
+  it('records only the path of a document opened in the desktop app', async () => {
+    window.deckrush = { filePath: file => `/home/user/课件/${file.name}` }
+    const { sessions, db } = await setup()
+    const create = vi.spyOn(db, 'create')
+    const id = await sessions.upload(new File(['new pdf'], 'new.pdf', { type: 'application/pdf' }))
+    expect(create.mock.calls[0][2]).toEqual({ path: '/home/user/课件/new.pdf' })
+    expect((await db.readSession(id)).workspace.filePath).toBe('/home/user/课件/new.pdf')
+  })
+
+  it('opens a session whose file is gone with its history, reports it, and takes another file of the same type', async () => {
+    window.deckrush = { filePath: file => `/home/user/新位置/${file.name}` }
+    const { sessions, db, a, dependencies } = await setup()
+    db.loseFile(a.id)
+    expect(await sessions.open(a.id)).toBe(true)
+    const missing = sessions.getSnapshot()
+    expect(missing.document).toMatchObject({ kind: 'pdf', missing: true, fileName: 'a.pdf' })
+    expect(missing.controller.getSnapshot().workspace).toMatchObject({ documentId: 'a' })
+    // Generating needs the document.
+    await missing.controller.explainPage(1)
+    expect(missing.controller.getSnapshot().error).toBe('找不到课件文件，它可能已被移动、改名或删除。')
+    const loads = vi.mocked(dependencies.load).mock.calls.length
+
+    expect(await sessions.relink(new File(['x'], 'other.pptx'))).toBe(false)
+    expect(sessions.getSnapshot().error).toBe('请选择与原课件相同类型的文件。')
+    const installs = sessions.getSnapshot().installs
+    expect(await sessions.relink(new File(['moved'], 'a.pdf', { type: 'application/pdf' }))).toBe(true)
+    const relinked = sessions.getSnapshot()
+    expect(relinked.document).toMatchObject({ kind: 'pdf' })
+    expect(relinked.document.missing).toBeUndefined()
+    expect(relinked.installs).toBe(installs + 1)
+    expect(dependencies.load).toHaveBeenCalledTimes(loads + 1)
+    expect((await db.readSession(a.id)).workspace).toMatchObject({ filePath: '/home/user/新位置/a.pdf', fileMissing: false })
+    // The failed explanation from before is still part of the session.
+    expect(relinked.controller.getSnapshot().messages.some(message => message.kind === 'explain')).toBe(true)
+  })
+
+  it('stores a changed page count when an edited document opens', async () => {
+    const { sessions, db, b, dependencies } = await setup()
+    vi.mocked(dependencies.load).mockResolvedValueOnce({ totalPages: 1, materials: materials('pdf', 'edited') })
+    await sessions.open(b.id)
+    expect(sessions.getSnapshot().controller.getSnapshot().workspace).toMatchObject({ totalPages: 1, currentPage: 1 })
+    expect((await db.readSession(b.id)).workspace).toMatchObject({ totalPages: 1, currentPage: 1 })
+  })
 })
 
 it('uploads presentations and keeps their type', async () => {

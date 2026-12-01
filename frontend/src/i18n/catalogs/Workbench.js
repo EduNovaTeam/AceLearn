@@ -2,12 +2,11 @@ export default {
   zh: {
     // ── Upload page (/) ─────────────────────────────────────────────────
     'upload.quickRead': '课件速读',
-    'upload.dragTitle': '点击或拖动课件到这里上传',
-    'upload.dropRelease': '松手上传文件',
-    'upload.dragHint': '支持 PDF、PPT（.pptx）、Word（.docx），一次 1 个文件，最大 100 MB',
+    'upload.dragTitle': '点击或拖动到这里打开',
+    'upload.dropRelease': '松手打开文件',
+    'upload.dragHint': '支持 PDF、PPT（.pptx）、Word（.docx），一次 1 个文件',
     'upload.opening': '正在打开课件…',
-    'upload.oneFile': '一次只能上传 1 个文件，已使用第一个文件。',
-    'upload.tooLarge': '课件超过 100 MB，请选择较小的文件。',
+    'upload.oneFile': '一次只能打开 1 个文件，已使用第一个文件。',
     'upload.updateAvailable': '新版本 v{version} 可用',
     'upload.updateDismiss': '关闭新版本提示',
     'workbench.unsupportedFile': '仅支持 PDF、PPT（.pptx）和 Word（.docx）文件。',
@@ -27,6 +26,8 @@ export default {
     'workbench.storageFailed': '保存或读取失败，请检查网络后重试。',
     'workbench.layoutSaveFailed': '布局保存失败；当前显示保留，刷新将恢复最后保存的布局。',
     'workbench.sessionMissing': '会话不存在或已被删除。',
+    'workbench.documentMissing': '找不到课件文件，它可能已被移动、改名或删除。',
+    'workbench.relinkWrongType': '请选择与原课件相同类型的文件。',
 
     // ── File preview ────────────────────────────────────────────────────
     'preview.areaLabel': '文件预览',
@@ -38,6 +39,10 @@ export default {
     'preview.documentError': '课件渲染失败，请重新打开文件。',
     'preview.pageLoadError': '本页加载失败，请重新打开文件。',
     'preview.pageRenderError': '本页渲染失败，请重新打开文件。',
+    'preview.missingTitle': '找不到课件文件',
+    'preview.missingBody': '文件可能已被移动、改名或删除。讲解与对话仍然保留，重新选择文件后即可继续。',
+    'preview.missingPath': '原位置：{path}',
+    'preview.relink': '重新选择文件',
 
     // ── Page explanation panel ──────────────────────────────────────────
     'explanation.panelLabel': '每页讲解',
@@ -124,12 +129,11 @@ export default {
   en: {
     // ── Upload page (/) ─────────────────────────────────────────────────
     'upload.quickRead': 'Quick read',
-    'upload.dragTitle': 'Click or drag courseware here to upload',
-    'upload.dropRelease': 'Release to upload',
-    'upload.dragHint': 'PDF, PPT (.pptx) or Word (.docx); one file at a time, up to 100 MB',
+    'upload.dragTitle': 'Click or drag a file here to open it',
+    'upload.dropRelease': 'Release to open',
+    'upload.dragHint': 'PDF, PPT (.pptx) or Word (.docx); one file at a time',
     'upload.opening': 'Opening the courseware…',
-    'upload.oneFile': 'Only one file can be uploaded at a time; the first file was used.',
-    'upload.tooLarge': 'The courseware is larger than 100 MB. Choose a smaller file.',
+    'upload.oneFile': 'Only one file can be opened at a time; the first file was used.',
     'upload.updateAvailable': 'Version {version} is available',
     'upload.updateDismiss': 'Dismiss the update notice',
     'workbench.unsupportedFile': 'Only PDF, PPT (.pptx) and Word (.docx) files are supported.',
@@ -149,6 +153,8 @@ export default {
     'workbench.storageFailed': 'Saving or loading failed. Check your connection and try again.',
     'workbench.layoutSaveFailed': 'Could not save the layout. The current view stays; a refresh restores the last saved layout.',
     'workbench.sessionMissing': 'The session does not exist or was deleted.',
+    'workbench.documentMissing': 'The courseware file cannot be found; it may have been moved, renamed or deleted.',
+    'workbench.relinkWrongType': 'Choose a file of the same type as the original courseware.',
 
     // ── File preview ────────────────────────────────────────────────────
     'preview.areaLabel': 'File preview',
@@ -158,6 +164,10 @@ export default {
     'preview.pageJump': 'Click to type a page number, press Enter to jump',
     'preview.pageInput': 'Page to jump to',
     'preview.documentError': 'Could not render the courseware. Please reopen the file.',
+    'preview.missingTitle': 'Courseware file not found',
+    'preview.missingBody': 'The file may have been moved, renamed or deleted. Explanations and chats are kept; choose the file again to continue.',
+    'preview.missingPath': 'Previous location: {path}',
+    'preview.relink': 'Choose the file again',
     'preview.pageLoadError': 'Could not load this page. Please reopen the file.',
     'preview.pageRenderError': 'Could not render this page. Please reopen the file.',
 

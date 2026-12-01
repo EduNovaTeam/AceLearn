@@ -53,18 +53,19 @@ it('surfaces the server message, a generic text for network failures, and parses
   await expect(store.readDocument('s1')).rejects.toThrow('会话不存在或已被删除。')
 })
 
-it('uploads the courseware with its session metadata in one multipart request', async () => {
+it('sends only the path of a desktop document, and the content of a browser upload in one multipart request', async () => {
   const request = vi.spyOn(http, 'request').mockResolvedValue(reply(200, { ok: true, session: { id: 's1' } }))
-  const file = new Blob(['%PDF-'], { type: 'application/pdf' })
-  await new LearningStore().create(
-    { id: 's1', title: '第一课.pdf' },
-    { documentId: 'd1', fileName: '第一课.pdf', fileType: 'pdf', fileSize: 5, totalPages: 3, currentPage: 1 },
-    file,
-  )
-  const [config] = request.mock.calls[0]
-  expect(config).toMatchObject({ method: 'post', url: '/api/learning/sessions', timeout: 0 })
-  expect(JSON.parse(config.data.get('session'))).toEqual({
-    id: 's1', title: '第一课.pdf', documentId: 'd1', fileName: '第一课.pdf', fileType: 'pdf', totalPages: 3,
+  const workspace = { documentId: 'd1', fileName: '第一课.pdf', fileType: 'pdf', fileSize: 5, totalPages: 3, currentPage: 1 }
+  const meta = { id: 's1', title: '第一课.pdf', documentId: 'd1', fileName: '第一课.pdf', fileType: 'pdf', totalPages: 3 }
+  await new LearningStore().create({ id: 's1', title: '第一课.pdf' }, workspace, { path: '/home/user/第一课.pdf' })
+  expect(request.mock.calls[0][0]).toMatchObject({
+    method: 'post', url: '/api/learning/sessions', data: { session: meta, filePath: '/home/user/第一课.pdf' },
   })
+
+  const file = new Blob(['%PDF-'], { type: 'application/pdf' })
+  await new LearningStore().create({ id: 's1', title: '第一课.pdf' }, workspace, { blob: file })
+  const [config] = request.mock.calls[1]
+  expect(config).toMatchObject({ method: 'post', url: '/api/learning/sessions', timeout: 0 })
+  expect(JSON.parse(config.data.get('session'))).toEqual(meta)
   expect(config.data.get('file').size).toBe(5)
 })

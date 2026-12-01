@@ -1,7 +1,7 @@
 <!--
-  Default page (`/`): the courseware upload dialog centred in the right-hand
-  area. One PDF / PPT (.pptx) / Word (.docx) file, by click or drag and drop;
-  a finished upload creates the session and jumps to /read/<id>.
+  Default page (`/`): the courseware dialog centred in the right-hand area. One PDF / PPT (.pptx) / Word (.docx)
+  file, by click or drag and drop, of any size; the desktop app records where the file is instead of copying it.
+  Opening it creates the session and jumps to /read/<id>.
 -->
 <template>
   <div class="upload-stage">
@@ -55,7 +55,7 @@ import {
 import { CloudUploadOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
 import UpdateNotice from './UpdateNotice.vue'
-import { documentKind, isLegacyOffice, MAX_DOCUMENT_BYTES, UPLOAD_ACCEPT } from '@/lib/documents/kinds.js'
+import { documentKind, isLegacyOffice, UPLOAD_ACCEPT } from '@/lib/documents/kinds.js'
 
 const props = defineProps({
   coordinator: { type: Object, required: true },
@@ -82,10 +82,6 @@ function beforeUpload({ file }) {
   const raw = file.file
   if (!raw || !documentKind(raw)) {
     message.error(rejection(raw))
-    return false
-  }
-  if (raw.size > MAX_DOCUMENT_BYTES) {
-    message.error(t('upload.tooLarge'))
     return false
   }
   return true

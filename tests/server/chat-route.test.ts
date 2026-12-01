@@ -22,7 +22,7 @@ beforeEach(() => {
   documentId = randomUUID();
   createSession(server.db, server.dataDir, newSessionInput({
     id: sessionId, documentId, title: '课件', fileName: 'lesson.pdf', fileType: 'pdf', totalPages: 3,
-  }), pdfBytes());
+  }), { content: pdfBytes() });
 });
 afterEach(async () => {
   await stub?.close();
@@ -426,7 +426,7 @@ describe('POST /api/chat', () => {
     const otherSession = randomUUID();
     createSession(server.db, server.dataDir, newSessionInput({
       id: otherSession, documentId: randomUUID(), title: '别的课件', fileName: 'other.pdf', fileType: 'pdf', totalPages: 3,
-    }), pdfBytes());
+    }), { content: pdfBytes() });
     const foreign = saveAttachment(server.db, server.dataDir, otherSession, SCREENSHOT);
     expect((await chat(payload({ attachments: [foreign.id] }))).status).toBe(404);
 

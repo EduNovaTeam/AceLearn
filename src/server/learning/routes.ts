@@ -2,6 +2,8 @@
  * /api/learning/**：浏览器学习区的存储边界（原 IndexedDB）。单用户本地应用，没有登录与 CSRF；
  * 写请求仍受本机安全中间件约束（见 security.ts）。
  */
+import { createReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
 import type { Hono } from 'hono';
 import { MAX_IMAGE_BYTES } from '@/lib/images';
 import type { AppBindings, AppContext } from '@/server/app';
@@ -11,16 +13,15 @@ import {
   ATTACHMENT_MISSING, INVALID_ATTACHMENT, deleteAttachment, readAttachment, saveAttachment, sweepAttachments,
 } from './attachments';
 import {
-  DOCUMENT_MIME, LearningConflictError, LearningInputError, LearningNotFoundError, MAX_DOCUMENT_BYTES, SESSION_MISSING,
-  createConversation, createSession, deleteConversation, deleteSession, listSessions, newSessionInput, openSession, readDocument,
-  readSettings, renameSession, saveMessages, savePosition, saveSettings, searchSessions, sessionTitle, stopUnfinishedMessages,
+  DOCUMENT_MIME, DOCUMENT_MISSING, LearningConflictError, LearningInputError, LearningNotFoundError, SESSION_MISSING,
+  createConversation, createSession, deleteConversation, deleteSession, documentFile, listSessions, newSessionInput, openSession,
+  readSettings, relinkDocument, renameSession, saveMessages, savePosition, saveSettings, searchSessions, sessionTitle,
+  setTotalPages, stopUnfinishedMessages, type DocumentSource,
 } from './store';
 import { TRANSLATION_FAILURE, cachedTranslation, saveTranslation, translateBlocks, translationInput } from './translation';
 
 /** 消息批量写入的请求体上限（一轮问答或一条长讲解远小于它）。 */
 const MESSAGES_BODY_BYTES = 4 * 1024 * 1024;
-/** multipart 除课件外的开销（会话 JSON、分隔行）。 */
-const UPLOAD_OVERHEAD_BYTES = 64 * 1024;
 /** 一页文本块（最多 3 万字）的请求体上限。 */
 const TRANSLATION_BODY_BYTES = 256 * 1024;
 /** 截图上传只收图片本身（请求体就是 PNG / JPEG 字节）。 */
@@ -50,44 +51,55 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
 
   app.get('/api/learning/sessions', () => ok({ sessions: listSessions(db) }));
 
+  /**
+   * POST /api/learning/sessions 新建会话。桌面版发 JSON `{session, filePath}`：只记录课件在磁盘上的路径；
+   * 浏览器（没有文件路径）发 multipart `session` + `file`：课件存一份到数据目录。课件大小不设上限。
+   */
   app.post('/api/learning/sessions', async (c) => {
-    const declared = Number(c.req.header('content-length'));
-    if (Number.isFinite(declared) && declared > MAX_DOCUMENT_BYTES + UPLOAD_OVERHEAD_BYTES) {
-      return fail('课件超过 100 MB，请选择较小的文件。', 413);
-    }
-    let form: FormData;
-    try { form = await c.req.raw.formData(); } catch { return fail('会话信息无效。', 400); }
-    const meta = form.get('session'), file = form.get('file');
-    if (typeof meta !== 'string' || !(file instanceof Blob)) return fail('会话信息无效。', 400);
-    if (file.size > MAX_DOCUMENT_BYTES) return fail('课件超过 100 MB，请选择较小的文件。', 413);
-    return guarded(() => {
-      let parsed: unknown;
-      try { parsed = JSON.parse(meta); } catch { parsed = null; }
-      return file.arrayBuffer().then((buffer) => {
-        const session = createSession(db, dataDir, newSessionInput(parsed), new Uint8Array(buffer));
-        return ok({ session });
-      });
-    });
+    const source = await documentSource(c.req.raw);
+    if (!source) return fail('会话信息无效。', 400);
+    return guarded(() => ok({ session: createSession(db, dataDir, newSessionInput(source.meta), source.document) }));
   });
 
   app.get('/api/learning/sessions/search', (c) => ok({ rows: searchSessions(db, new URL(c.req.url).searchParams.get('q')) }));
 
   app.get('/api/learning/sessions/:sessionId', (c) => {
-    const opened = openSession(db, c.req.param('sessionId'));
+    const opened = openSession(db, dataDir, c.req.param('sessionId'));
     return opened ? ok(opened) : fail(SESSION_MISSING, 404);
   });
 
+  /** 课件原件，按流读出；找不到课件文件时 410（会话仍在，可以重新选择文件）。 */
   app.get('/api/learning/sessions/:sessionId/file', (c) => {
-    const document = readDocument(db, dataDir, c.req.param('sessionId'));
+    const document = documentFile(db, dataDir, c.req.param('sessionId'));
     if (!document) return fail(SESSION_MISSING, 404);
-    return new Response(document.content as Uint8Array<ArrayBuffer>, {
+    if (document === 'missing') return fail(DOCUMENT_MISSING, 410);
+    const body = Readable.toWeb(createReadStream(document.path)) as ReadableStream<Uint8Array>;
+    return new Response(body, {
       headers: {
         'Content-Type': DOCUMENT_MIME[document.fileType],
-        'Content-Length': String(document.content.length),
+        'Content-Length': String(document.size),
         'Cache-Control': 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
       },
     });
+  });
+
+  /** PUT /api/learning/sessions/:sessionId/file：重新选择课件（JSON `{filePath}` 或 multipart `file`），类型须与原课件相同。 */
+  app.put('/api/learning/sessions/:sessionId/file', async (c) => {
+    const source = await documentSource(c.req.raw);
+    if (!source) return fail('会话信息无效。', 400);
+    const sessionId = c.req.param('sessionId');
+    return guarded(() => {
+      relinkDocument(db, dataDir, sessionId, source.document);
+      return ok({ workspace: openSession(db, dataDir, sessionId)?.workspace ?? null });
+    });
+  });
+
+  /** PUT /api/learning/sessions/:sessionId/pages {totalPages}：课件页数变了（文件被修改过）时按实际页数更新。 */
+  app.put('/api/learning/sessions/:sessionId/pages', async (c) => {
+    const data = await readJsonObject(c.req.raw);
+    const sessionId = c.req.param('sessionId');
+    return guarded(() => ok({ totalPages: setTotalPages(db, sessionId, data?.['totalPages']) }));
   });
 
   app.patch('/api/learning/sessions/:sessionId', async (c) => {
@@ -193,4 +205,21 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
     if (!data) return fail('请求格式错误', 400);
     return guarded(() => ok({ settings: saveSettings(db, data) }));
   });
+}
+
+/** 新建 / 重新选择课件的请求体：JSON `{session?, filePath}`（只记路径），或 multipart `session?` + `file`（存副本）。 */
+async function documentSource(request: Request): Promise<{ meta: unknown; document: DocumentSource } | null> {
+  const type = (request.headers.get('content-type') ?? '').toLowerCase();
+  if (type.startsWith('multipart/form-data')) {
+    let form: FormData;
+    try { form = await request.formData(); } catch { return null; }
+    const meta = form.get('session'), file = form.get('file');
+    if (!(file instanceof Blob)) return null;
+    let parsed: unknown = null;
+    try { parsed = typeof meta === 'string' ? JSON.parse(meta) : null; } catch { parsed = null; }
+    return { meta: parsed, document: { content: new Uint8Array(await file.arrayBuffer()) } };
+  }
+  const data = await readJsonObject(request);
+  if (!data || typeof data['filePath'] !== 'string') return null;
+  return { meta: data['session'], document: { path: data['filePath'] } };
 }

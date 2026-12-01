@@ -10,7 +10,6 @@ export const pdfOptions = {
 }
 
 export async function loadPdf(blob) {
-  if (blob.size > 100 * 1024 * 1024) throw new Error('PDF 超过 100 MB，请选择较小的文件。')
   if (blob.size === 0) throw new Error('PDF 文件为空。')
   const data = await blob.arrayBuffer()
   const task = pdfjs.getDocument({ data, ...pdfOptions })

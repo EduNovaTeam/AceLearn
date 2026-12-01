@@ -20,7 +20,7 @@ function newSession(): { sessionId: string; documentId: string } {
   const id = randomUUID(), documentId = randomUUID();
   createSession(server.db, server.dataDir, newSessionInput({
     id, documentId, title: '课件', fileName: 'lesson.pdf', fileType: 'pdf', totalPages: 12,
-  }), pdfBytes());
+  }), { content: pdfBytes() });
   return { sessionId: id, documentId };
 }
 

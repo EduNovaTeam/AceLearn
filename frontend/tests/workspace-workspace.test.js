@@ -67,7 +67,7 @@ async function setup() {
     fileSize: 3,
     totalPages: 5,
     currentPage: 1,
-  }, new Blob(['pdf']))
+  }, { blob: new Blob(['pdf']) })
   const prepare = vi.fn(async (snapshot) => ({
     currentPage: { pageNumber: snapshot.pageNumber, text: 'PDF', image: 'image' },
     nearbyPages: [],

@@ -12,7 +12,10 @@ const MIME_TYPES = {
 const LEGACY_EXTENSIONS = new Set(['ppt', 'doc'])
 
 export const UPLOAD_ACCEPT = '.pdf,.pptx,.docx,' + Object.keys(MIME_TYPES).join(',')
-export const MAX_DOCUMENT_BYTES = 100 * 1024 * 1024
+/** 重新选择课件文件时只接受同一种类型。 */
+export const KIND_ACCEPT = Object.fromEntries(Object.entries(EXTENSIONS).map(([extension, kind]) => [
+  kind, [`.${extension}`, ...Object.keys(MIME_TYPES).filter(mime => MIME_TYPES[mime] === kind)].join(','),
+]))
 
 function extension(name) {
   const match = /\.([a-z0-9]+)$/i.exec(String(name || ''))
