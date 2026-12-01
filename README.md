@@ -31,7 +31,7 @@ Open a PDF, PowerPoint (`.pptx`) or Word (`.docx`) file and the workspace splits
 - the **preview** — the whole document laid out vertically, with zoom and page jumps;
 - the **chat column** — questions bound to the current page, with quotes from the page or the explanation.
 
-There is no account and no cloud storage: courseware, sessions and learning memory stay in a local data directory, and only the OpenAI-compatible model you configure is contacted.
+There is no account and no cloud storage: courseware, sessions and learning memory stay in a local data directory, and only the OpenAI-compatible model you configure is contacted (plus one release lookup on GitHub at startup, see [Privacy](#privacy)).
 
 > The model provider receives the page text, page screenshot, conversation history and relevant learning memory of each request you send. Read [Privacy](#privacy) before pointing DeckRush at a hosted model.
 
@@ -218,6 +218,7 @@ Under **Feature models**, each feature can pick a model from a dropdown. Every f
 - Courseware, sessions, explanations and messages (with the model's reasoning), screenshots, learning memory and settings (including API keys) stay in the local data directory. API keys are stored in plain text in the local database and shown in Settings only on request.
 - Data leaves your computer only when you click **Explain this page**, send a question or turn on translation: the page text, page screenshot, the screenshots attached to the question, conversation history and relevant learning memory go to the model endpoint you configured, and translation sends only the text of the pages it translates. While recording learning memory is on, accumulated conversations are also sent in the background to the models chosen for memory extraction and consolidation.
 - The app's local server listens on the loopback address (127.0.0.1) only and rejects requests from other web pages.
+- At startup the desktop app asks GitHub once for the latest DeckRush release (`api.github.com/repos/EduNovaTeam/DeckRush/releases/latest`). The request carries no data of yours (GitHub sees your IP address and the DeckRush version); if a newer version exists, the new-conversation page shows a notice in its top right corner linking to the release page. Nothing is downloaded or installed automatically; a failed lookup is ignored.
 
 ## Notes
 
