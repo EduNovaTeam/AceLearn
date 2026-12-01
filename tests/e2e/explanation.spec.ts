@@ -112,6 +112,9 @@ test('the left panel follows the focused page; several pages are explained at on
   await items.nth(1).getByTestId('explanation-page-action').click();
   await expect(items.nth(1)).toHaveAttribute('data-state', 'busy');
   await expect(items.nth(1)).toHaveAttribute('data-state', 'done', { timeout: 15_000 });
+  // Esc 关闭列表。
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('explanation-page-menu')).toBeHidden();
 
   await expect(page.getByTestId('message')).toHaveCount(0);
   const state = await provider(page);

@@ -71,6 +71,7 @@ test('Markdown opens by headings: sections, focus and explanations follow the he
   await page.getByTestId('explanation-pages').click();
   await expect(items(page)).toHaveText(['Chapter', 'Part A', 'Part B']);
   await page.keyboard.press('Escape');
+  await expect(page.getByTestId('explanation-page-menu')).toBeHidden();
   await revealFromList(page, 'Part A');
   await expect(page.getByTestId('explanation-title')).toHaveText('「Part A」讲解');
   await expect(page.getByTestId('explanation-empty')).toContainText('这一节还没有讲解');
@@ -112,6 +113,7 @@ test('Markdown opens by headings: sections, focus and explanations follow the he
   await expect(items(page).nth(0)).toHaveAttribute('data-state', 'none');
   await expect(items(page).nth(1)).toHaveAttribute('data-state', 'done');
   await page.keyboard.press('Escape');
+  await expect(page.getByTestId('explanation-page-menu')).toBeHidden();
   await revealFromList(page, 'Part A');
   await expect(page.getByTestId('explanation-title')).toHaveText('「Part A」讲解');
   await expect(panel(page).getByTestId('explanation-message')).toHaveAttribute('data-status', 'completed');

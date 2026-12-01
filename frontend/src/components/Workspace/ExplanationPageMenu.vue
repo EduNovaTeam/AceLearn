@@ -2,7 +2,7 @@
   The explanation column's title as a dropdown: 「第 n 页讲解」 with an arrow right after it opens the list of every
   page of the document (for Markdown, every heading section). Pages with an explanation read normally and offer
   regenerate; pages without one are greyed and offer generate; pages being explained show a spinner. Several pages
-  can be explained at the same time. Clicking a page's name scrolls the preview to it.
+  can be explained at the same time. Clicking a page's name scrolls the preview to it. Esc closes the list.
 -->
 <template>
   <n-popover
@@ -67,7 +67,7 @@
 </template>
 
 <script setup>
-import { nextTick, ref } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NIcon, NPopover, NSpin } from 'naive-ui'
 import { ChevronDownOutline, RefreshOutline, SparklesOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
@@ -92,6 +92,18 @@ async function onShow(shown) {
   const row = listEl.value?.querySelector('.page-menu-row.is-current')
   if (row && listEl.value) listEl.value.scrollTop = row.offsetTop - (listEl.value.clientHeight - row.offsetHeight) / 2
 }
+
+/** NPopover only handles Esc when it traps focus; the list leaves focus on the trigger, so listen while it is open. */
+function onKeydown(event) {
+  if (event.key !== 'Escape') return
+  event.preventDefault()
+  open.value = false
+}
+watch(open, (shown) => {
+  if (shown) window.addEventListener('keydown', onKeydown)
+  else window.removeEventListener('keydown', onKeydown)
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 function reveal(page) {
   open.value = false
