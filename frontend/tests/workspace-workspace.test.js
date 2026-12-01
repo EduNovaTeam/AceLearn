@@ -223,6 +223,40 @@ describe('LearningArea quotes', () => {
   })
 })
 
+describe('LearningArea conversations', () => {
+  const tabsOf = wrapper => wrapper.findAll('[data-testid="chat-tab"]')
+  const messageCount = wrapper => wrapper.findAll('[data-testid="message"]').length
+
+  it('names a tab after its first question, opens new tabs from 「+」 and shows only the open conversation', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+    expect(tabsOf(wrapper).map(tab => tab.text())).toEqual(['新对话'])
+
+    await wrapper.find('textarea').setValue('第一个对话的问题')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
+    await flushPromises()
+    expect(tabsOf(wrapper).map(tab => tab.text())).toEqual(['第一个对话的问题'])
+    expect(messageCount(wrapper)).toBe(2)
+
+    await wrapper.find('[data-testid="chat-tab-new"]').trigger('click')
+    await flushPromises()
+    expect(tabsOf(wrapper).map(tab => tab.text())).toEqual(['第一个对话的问题', '新对话'])
+    expect(tabsOf(wrapper)[1].classes()).toContain('active')
+    expect(messageCount(wrapper)).toBe(0)
+    expect(document.activeElement).toBe(wrapper.find('textarea').element)
+
+    await tabsOf(wrapper)[0].find('[role="tab"]').trigger('click')
+    await flushPromises()
+    expect(messageCount(wrapper)).toBe(2)
+    // The unused tab closes at once; the open tab stays.
+    await tabsOf(wrapper)[1].find('[data-testid="chat-tab-close"]').trigger('click')
+    await flushPromises()
+    expect(tabsOf(wrapper).map(tab => tab.text())).toEqual(['第一个对话的问题'])
+    expect(wrapper.find('[data-testid="chat-tab-close"]').exists()).toBe(false)
+  })
+})
+
 describe('LearningArea explanations', () => {
   const explanationPanel = (wrapper) => wrapper.find('[data-testid="page-explanation"]')
 

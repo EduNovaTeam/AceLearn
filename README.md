@@ -69,6 +69,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 ### Questions
 
 - Every question is bound to the page it was asked on
+- The chat column has tabs at the top: each tab is a separate conversation, named after its first question. **+** opens a new one; when the tabs do not fit they scroll sideways. The model sees only the open tab's questions (explanations are shared by all tabs), and different tabs can answer at the same time. Closing a tab with questions takes a second click and deletes them
 - Select text in the preview or in an explanation and click **Quote**; the quotes are sent with the question (4 by default, see **Settings → Chat**)
 - The screenshot button on the left of the input box dims the learning area: drag to frame any part of it (the preview, an explanation, the chat) and confirm; the screenshots go with the question as images (3 per question by default, see **Settings → Chat**). The button is disabled when the question model does not accept images
 - When the model needs more context it can read the text of the pages before and after the current one through a tool call (5 on each side by default, see **Settings → Chat**), with at most two model requests per question

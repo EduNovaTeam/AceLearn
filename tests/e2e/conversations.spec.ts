@@ -1,0 +1,175 @@
+import { expect, test, type Page } from '@playwright/test';
+import { lesson } from './fixtures';
+import { resetLearningData, uploadDocument } from './support';
+
+type ProviderRequest = {
+  messages: { role: string; content: unknown }[];
+  tools?: { function?: { name?: string; description?: string } }[];
+};
+
+const DEFAULT_CHAT = { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 };
+
+async function providerRequests(page: Page): Promise<ProviderRequest[]> {
+  return (await (await page.request.get('http://127.0.0.1:4010/state')).json()).requests;
+}
+
+async function saveChatSettings(page: Page, chat: Record<string, number>) {
+  const response = await page.request.put('/api/settings', { data: { chat }, headers: { Origin: 'http://127.0.0.1:3100' } });
+  expect(response.ok()).toBe(true);
+}
+
+async function chatSettings(page: Page): Promise<Record<string, number>> {
+  return (await (await page.request.get('/api/settings')).json()).settings.chat;
+}
+
+async function ask(page: Page, question: string) {
+  const answers = page.locator('[data-testid="message"].assistant');
+  const before = await answers.count();
+  const input = page.getByRole('textbox', { name: '你的问题' });
+  await input.fill(question);
+  await input.press('Enter');
+  await expect(answers.nth(before)).toHaveAttribute('data-status', 'completed', { timeout: 15_000 });
+}
+
+const tabs = (page: Page) => page.getByTestId('chat-tab');
+
+test.beforeEach(async ({ page }) => {
+  await page.request.get('http://127.0.0.1:4010/reset');
+  await resetLearningData(page);
+  await saveChatSettings(page, DEFAULT_CHAT);
+  await page.goto('/');
+});
+
+test.afterEach(async ({ page }) => {
+  await saveChatSettings(page, DEFAULT_CHAT);
+});
+
+test('each tab is its own conversation: 「+」 opens one, the model sees only that tab, tabs survive a reload and close on a second click', async ({ page }) => {
+  await uploadDocument(page, { name: '标签页.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Tabs') });
+
+  // The tab bar shares the collapse button's row, with a divider between them.
+  const collapse = (await page.getByTestId('chat-collapse').boundingBox())!;
+  const divider = (await page.getByTestId('chat-tabs').locator('.chat-tabs-divider').boundingBox())!;
+  const firstTab = (await tabs(page).first().boundingBox())!;
+  const plus = (await page.getByTestId('chat-tab-new').boundingBox())!;
+  const middle = (box: { y: number; height: number }) => box.y + box.height / 2;
+  expect(Math.abs(middle(divider) - middle(collapse))).toBeLessThan(2);
+  expect(Math.abs(middle(firstTab) - middle(collapse))).toBeLessThan(2);
+  expect(divider.x).toBeGreaterThan(collapse.x + collapse.width);
+  expect(firstTab.x).toBeGreaterThan(divider.x);
+  // 「+」 follows the last tab while the tabs fit.
+  expect(plus.x - (firstTab.x + firstTab.width)).toBeLessThan(12);
+  await expect(tabs(page)).toHaveText(['新对话']);
+
+  await ask(page, '第一个对话的问题');
+  await expect(tabs(page)).toHaveText(['第一个对话的问题']);
+
+  await page.getByTestId('chat-tab-new').click();
+  await expect(tabs(page)).toHaveText(['第一个对话的问题', '新对话']);
+  await expect(tabs(page).nth(1)).toHaveClass(/active/);
+  await expect(page.getByTestId('message')).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: '你的问题' })).toBeFocused();
+
+  await ask(page, '第二个对话的问题');
+  await expect(tabs(page)).toHaveText(['第一个对话的问题', '第二个对话的问题']);
+  const context = JSON.stringify((await providerRequests(page)).at(-1)!.messages);
+  expect(context).toContain('第二个对话的问题');
+  expect(context).not.toContain('第一个对话的问题');
+
+  await tabs(page).first().getByRole('tab').click();
+  await expect(page.locator('[data-testid="message"].user')).toHaveCount(1);
+  await expect(page.locator('[data-testid="message"].user')).toContainText('第一个对话的问题');
+
+  // After a reload the tabs come back and the tab asked in last is open.
+  await page.reload();
+  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
+  await expect(tabs(page)).toHaveText(['第一个对话的问题', '第二个对话的问题']);
+  await expect(tabs(page).nth(1)).toHaveClass(/active/);
+  await expect(page.locator('[data-testid="message"].user')).toContainText('第二个对话的问题');
+
+  // A tab with questions closes only on the second click; its questions are gone after a reload.
+  const close = tabs(page).nth(1).getByTestId('chat-tab-close');
+  await close.click();
+  await expect(tabs(page)).toHaveCount(2);
+  await expect(close).toHaveAttribute('aria-label', '再点一次关闭，并删除这个对话的问答');
+  await close.click();
+  await expect(tabs(page)).toHaveText(['第一个对话的问题']);
+  await expect(tabs(page).first()).toHaveClass(/active/);
+  await expect(page.getByTestId('chat-tab-close')).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
+  await expect(tabs(page)).toHaveText(['第一个对话的问题']);
+});
+
+test('tabs that do not fit scroll sideways behind fades while 「+」 stays at the right edge', async ({ page }) => {
+  await uploadDocument(page, { name: '很多标签页.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Many tabs') });
+  const plus = page.getByTestId('chat-tab-new');
+  for (let count = 2; count <= 14; count += 1) {
+    await plus.click();
+    await expect(tabs(page)).toHaveCount(count);
+  }
+  const scroller = page.getByTestId('chat-tabs-scroller');
+  const size = await scroller.evaluate(element => ({ scrollWidth: element.scrollWidth, clientWidth: element.clientWidth }));
+  expect(size.scrollWidth).toBeGreaterThan(size.clientWidth);
+  expect(await scroller.evaluate(element => getComputedStyle(element).maskImage)).toContain('linear-gradient');
+
+  // The new (last) tab was scrolled into view: only the start fades.
+  await expect(scroller).toHaveClass(/fade-start/);
+  await expect(scroller).not.toHaveClass(/fade-end/);
+  const bar = (await scroller.boundingBox())!;
+  const last = (await tabs(page).last().boundingBox())!;
+  expect(last.x + last.width).toBeLessThanOrEqual(bar.x + bar.width + 1);
+
+  // 「+」 sits after the scrolling strip, at the right edge of the chat column.
+  const column = (await page.getByTestId('chat-slot').boundingBox())!;
+  const pinned = async () => {
+    const box = (await plus.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(bar.x + bar.width - 1);
+    expect(column.x + column.width - (box.x + box.width)).toBeLessThan(16);
+  };
+  await pinned();
+
+  // A vertical wheel scrolls the tabs back to the start: now only the end fades, and 「+」 has not moved.
+  await scroller.hover();
+  await page.mouse.wheel(0, -4000);
+  await expect.poll(() => scroller.evaluate(element => element.scrollLeft)).toBe(0);
+  await expect(scroller).toHaveClass(/fade-end/);
+  await expect(scroller).not.toHaveClass(/fade-start/);
+  await pinned();
+
+  // Any tab can still be opened, and an unused tab closes at once.
+  await tabs(page).first().getByRole('tab').click();
+  await expect(tabs(page).first()).toHaveClass(/active/);
+  await tabs(page).first().getByTestId('chat-tab-close').click();
+  await expect(tabs(page)).toHaveCount(13);
+});
+
+test('「设置 → 对话」 sets the courseware range sent with a question, and the limits survive reopening', async ({ page }) => {
+  await uploadDocument(page, { name: '对话设置.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Chat settings') });
+  await page.getByRole('button', { name: '设置' }).click();
+  await page.getByTestId('settings-tab-chat').click();
+  const field = (key: string) => page.getByTestId(`settings-chat-${key}`).locator('input');
+  await expect(field('pagesBefore')).toHaveValue('5');
+  await expect(field('pagesAfter')).toHaveValue('5');
+  await expect(field('maxScreenshots')).toHaveValue('3');
+  await expect(field('maxQuotes')).toHaveValue('4');
+
+  for (const [key, value] of [['pagesBefore', '0'], ['pagesAfter', '1'], ['maxScreenshots', '6'], ['maxQuotes', '10']]) {
+    await field(key).fill(value);
+    await field(key).blur();
+  }
+  await expect.poll(() => chatSettings(page)).toEqual({ pagesBefore: 0, pagesAfter: 1, maxScreenshots: 6, maxQuotes: 10 });
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('settings-tab-chat')).toBeHidden();
+
+  await ask(page, '这一页和后一页是什么关系？');
+  const readPages = (await providerRequests(page)).at(-1)!.tools?.find(tool => tool.function?.name === 'read_pages');
+  expect(readPages?.function?.description).toContain('只能读取引用页之前最多 0 页、之后最多 1 页');
+
+  await page.reload();
+  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
+  await page.getByRole('button', { name: '设置' }).click();
+  await page.getByTestId('settings-tab-chat').click();
+  await expect(field('pagesBefore')).toHaveValue('0');
+  await expect(field('maxQuotes')).toHaveValue('10');
+});

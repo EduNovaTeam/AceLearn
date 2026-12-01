@@ -1,12 +1,14 @@
 <!--
-  Learning chat: a scrolling message feed (max 820px column) with the frosted
-  composer dock overlaid at the bottom. Pending quotes and screenshots sit above
-  the composer as attachment chips; the screenshot button (desktop app only) sits
-  on the composer's left. Only questions appear here; page explanations live in the
-  explanation panel, and the `actions` slot renders under each answer.
+  Learning chat: an optional header row (the conversation tabs), then a scrolling message
+  feed (max 820px column) with the frosted composer dock overlaid at the bottom. Pending
+  quotes and screenshots sit above the composer as attachment chips; the screenshot button
+  (desktop app only) sits on the composer's left. Only questions appear here; page
+  explanations live in the explanation panel, and the `actions` slot renders under each answer.
+  Switching to another conversation shows its latest messages.
 -->
 <template>
-  <div class="chat-area" :aria-label="t('chat.threadLabel')">
+  <div class="chat-area" :class="{ 'has-header': !!$slots.header }" :aria-label="t('chat.threadLabel')">
+    <slot name="header" />
     <div class="history">
       <div ref="scrollEl" class="msg-scroll" data-testid="chat-viewport" @scroll.passive="onScroll">
         <div class="msg-list">
@@ -117,6 +119,8 @@ const props = defineProps({
   emptyBody: { type: String, default: '' },
   streaming: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
+  /** Conversation whose messages are shown; switching follows the new thread from its end. */
+  conversationId: { type: String, default: '' },
   /** Session the sent screenshots belong to (their image addresses). */
   sessionId: { type: String, default: '' },
   /** Screenshot button on the composer (desktop app only). */
@@ -165,6 +169,11 @@ function jumpToBottom() {
 const contentSignature = computed(() => visibleMessages.value.map(message => `${message.id}:${message.content.length}:${message.status}`).join('|'))
 watch(contentSignature, () => { if (following) void scrollToBottom() }, { flush: 'post' })
 watch(dockHeight, () => { if (following) void scrollToBottom() })
+watch(() => props.conversationId, () => {
+  following = true
+  showJump.value = false
+  void scrollToBottom()
+})
 
 function onSubmit(text) {
   following = true
@@ -209,6 +218,8 @@ onBeforeUnmount(() => dockObserver?.disconnect())
   padding: 52px 24px 16px;
   min-height: 0;
 }
+/* The header row takes the collapse button's row; without it the feed leaves that room itself. */
+.chat-area.has-header .msg-scroll { padding-top: 16px; }
 .msg-list {
   width: 100%;
   max-width: 820px;

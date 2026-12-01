@@ -102,6 +102,10 @@ export default {
     'chat.screenshotLimit': '每个问题最多附带 {count} 张截图',
     'chat.screenshotAlt': '截图 {index}',
     'chat.removeScreenshot': '移除截图',
+    'chat.tabsLabel': '对话标签页',
+    'chat.newConversation': '新对话',
+    'chat.closeConversation': '关闭对话',
+    'chat.confirmCloseConversation': '再点一次关闭，并删除这个对话的问答',
     'chat.conversationCreateFailed': '新对话创建失败，请重试。',
     'chat.conversationCloseFailed': '对话关闭失败，请重试。',
 
@@ -213,6 +217,10 @@ export default {
     'chat.screenshotLimit': 'Up to {count} screenshots per question',
     'chat.screenshotAlt': 'Screenshot {index}',
     'chat.removeScreenshot': 'Remove screenshot',
+    'chat.tabsLabel': 'Chat tabs',
+    'chat.newConversation': 'New chat',
+    'chat.closeConversation': 'Close chat',
+    'chat.confirmCloseConversation': 'Click again to close and delete this chat’s questions',
     'chat.conversationCreateFailed': 'Could not open a new chat. Please try again.',
     'chat.conversationCloseFailed': 'Could not close the chat. Please try again.',
 

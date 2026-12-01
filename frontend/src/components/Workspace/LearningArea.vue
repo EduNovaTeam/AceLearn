@@ -64,6 +64,7 @@
         :focused-page="workspace.currentPage"
         :streaming="asking"
         :disabled="disabled"
+        :conversation-id="snapshot.conversationId ?? ''"
         :session-id="app.activeSessionId"
         :screenshots-enabled="!!capture"
         :screenshots="screenshots"
@@ -76,7 +77,18 @@
         @remove-quote="removeQuote"
         @capture="openScreenshot"
         @remove-screenshot="removeScreenshot"
-      />
+      >
+        <template #header>
+          <ChatTabs
+            :tabs="conversationTabs"
+            :active-id="snapshot.conversationId"
+            :disabled="disabled"
+            @select="controller.selectConversation"
+            @create="onCreateConversation"
+            @close="(id) => controller.closeConversation(id)"
+          />
+        </template>
+      </LearningChat>
     </SidePanel>
     <div
       v-if="selection.action.value"
@@ -122,6 +134,7 @@ import DocumentPreview from './DocumentPreview.vue'
 import PageExplanation from './PageExplanation.vue'
 import SidePanel from './SidePanel.vue'
 import LearningChat from './LearningChat.vue'
+import ChatTabs from './ChatTabs.vue'
 import RegionScreenshotOverlay from './RegionScreenshotOverlay.vue'
 
 const props = defineProps({
@@ -315,6 +328,32 @@ function onSend(text) {
     quotes.value = []
     screenshots.value = []
   }
+}
+
+// ── Conversations (the chat column's tabs) ───────────────────────────────
+/** One tab per conversation, titled by its first question; `used` tabs ask before closing. */
+const conversationTabs = computed(() => {
+  const { conversations, messages, questionPhases } = snapshot.value
+  const firstQuestions = new Map()
+  for (const message of messages) {
+    if (message.role === 'user' && message.conversationId && !firstQuestions.has(message.conversationId)) {
+      firstQuestions.set(message.conversationId, message.content)
+    }
+  }
+  return conversations.map((conversation) => {
+    const question = firstQuestions.get(conversation.id)
+    return {
+      id: conversation.id,
+      title: question ? question.replace(/\s+/g, ' ').trim().slice(0, 80) : t('chat.newConversation'),
+      used: question !== undefined,
+      generating: Object.hasOwn(questionPhases, conversation.id),
+    }
+  })
+})
+
+async function onCreateConversation() {
+  await controller.createConversation()
+  chat.value?.focus()
 }
 
 async function onChatToggled(collapsed) {
