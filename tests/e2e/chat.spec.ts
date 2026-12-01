@@ -141,6 +141,8 @@ test('selecting page text makes a 20-character quote that is sent above the bubb
   await expect(pending.getByTestId('quote-chip')).toHaveCount(1);
   await expect(pending.getByTestId('quote-chip').locator('.quote-chip-text')).toHaveText(expected);
   await expect(pending.getByTestId('quote-chip')).toHaveAttribute('data-page', '2');
+  // 待发送的引用在原文上高亮（选中状态）。
+  await expect.poll(() => page.evaluate(() => CSS.highlights.has('deckrush-quote'))).toBe(true);
 
   const input = page.getByRole('textbox', { name: '你的问题' });
   await input.fill('这段话是什么意思？');
@@ -155,8 +157,8 @@ test('selecting page text makes a 20-character quote that is sent above the bubb
   expect(inputText).toContain('这段话是什么意思？');
   await expect(pending.getByTestId('quote-chip')).toHaveCount(0);
   await expect(pending.getByTestId('focus-page-chip')).toHaveText('第 2 页');
-  // 发送后原文仍保持引用高亮。
-  expect(await page.evaluate(() => CSS.highlights.has('deckrush-quote'))).toBe(true);
+  // 发送后原文不再显示引用的选中状态。
+  await expect.poll(() => page.evaluate(() => CSS.highlights.has('deckrush-quote'))).toBe(false);
 
   const user = page.locator('[data-testid="message"].user').first();
   await expect(user).toContainText('这段话是什么意思？');
@@ -176,10 +178,10 @@ test('selecting page text makes a 20-character quote that is sent above the bubb
   await expect(page.getByTestId('page-focus')).toHaveAttribute('data-mode', 'auto');
   await chip.click();
   await expect.poll(() => page.getByTestId('document-preview').getAttribute('data-focused-page')).toBe('2');
-  // 跳转只闪一下黄色，随后回到引用高亮色。
+  // 跳转只闪一下黄色，之后已发送的引用也不再高亮。
   await expect.poll(() => page.evaluate(() => CSS.highlights.has('deckrush-flash'))).toBe(true);
   await expect.poll(() => page.evaluate(() => CSS.highlights.has('deckrush-flash')), { timeout: 3000 }).toBe(false);
-  expect(await page.evaluate(() => CSS.highlights.has('deckrush-quote'))).toBe(true);
+  expect(await page.evaluate(() => CSS.highlights.has('deckrush-quote'))).toBe(false);
 });
 
 test('the chat column collapses to a 44px strip and back, giving its room to the preview; its width persists across refresh', async ({ page }) => {

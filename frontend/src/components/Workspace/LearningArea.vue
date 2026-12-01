@@ -181,17 +181,16 @@ function removeQuote(quote) {
   quotes.value = quotes.value.filter(item => item.id !== quote.id)
 }
 
-/** Quotes painted on their sources: the pending ones and every quote already sent in this session. */
-const highlightedQuotes = computed(() => [
-  ...snapshot.value.messages.flatMap(item => (item.role === 'user' ? item.quotes ?? [] : [])),
-  ...quotes.value,
-])
-// Pages render lazily and the explanation panel follows the focused page: repaint whenever either changes.
-watch([highlightedQuotes, renderTick, () => workspace.value.currentPage, () => presentations.value.get(workspace.value.currentPage)], () => {
-  paintHighlight(QUOTE_HIGHLIGHT, root.value ? highlightedQuotes.value.map(quote => resolveQuote(root.value, quote)) : [])
+/**
+ * Only the pending quotes are painted on their sources: once a question is sent its quotes stop showing as
+ * selected (their chips above the bubble still reveal and flash the source).
+ * Pages render lazily and the explanation panel follows the focused page: repaint whenever either changes.
+ */
+watch([quotes, renderTick, () => workspace.value.currentPage, () => presentations.value.get(workspace.value.currentPage)], () => {
+  paintHighlight(QUOTE_HIGHLIGHT, root.value ? quotes.value.map(quote => resolveQuote(root.value, quote)) : [])
 }, { flush: 'post', deep: true })
 
-// One yellow pulse; the quote highlight underneath stays.
+// One yellow pulse; a pending quote's highlight underneath stays.
 function flash(range) {
   clearTimeout(flashTimer)
   paintHighlight(FLASH_HIGHLIGHT, [range], 1)
