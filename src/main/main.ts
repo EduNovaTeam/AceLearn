@@ -3,14 +3,16 @@
  *
  * The server is the same one used by `npm run dev`; the window only loads its origin. External links open in the
  * system browser, everything else (new windows, permissions, foreign navigation) is denied. The preload script gives
- * the page one capability: capturing a region of the window (the chat's screenshot button).
+ * the page two capabilities: capturing a region of the window (the chat's screenshot button) and the result of the
+ * startup check for a newer release (shown on the new-conversation page).
  */
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startServer, type RunningServer } from '@/server/index';
 import { CAPTURE_CHANNEL, captureRegion } from './capture';
 import { resolveDataDir } from './paths';
+import { checkForUpdate, UPDATE_CHANNEL } from './update';
 
 const PORT_FILE = 'port';
 
@@ -97,15 +99,19 @@ function openWindow(origin: string): void {
   void window.loadURL(`${origin}/`);
 }
 
-/** Screenshots are taken only for the app page itself (main frame of our window, served from our origin). */
-function handleCapture(origin: string): void {
-  ipcMain.handle(CAPTURE_CHANNEL, (event, rect: unknown) => {
+/** The bridge answers only the app page itself (main frame of our window, served from our origin). */
+function handleBridge(origin: string): void {
+  const fromAppPage = (event: IpcMainInvokeEvent): boolean => {
     const frame = event.senderFrame;
-    if (!window || event.sender !== window.webContents || !frame || frame.parent || !frame.url.startsWith(`${origin}/`)) {
-      throw new Error('Capture is not allowed here.');
-    }
+    return Boolean(window && event.sender === window.webContents && frame && !frame.parent && frame.url.startsWith(`${origin}/`));
+  };
+  ipcMain.handle(CAPTURE_CHANNEL, (event, rect: unknown) => {
+    if (!fromAppPage(event)) throw new Error('Capture is not allowed here.');
     return captureRegion(event.sender, rect);
   });
+  // One request per launch, started before the window opens; every ask gets the same result.
+  const update = checkForUpdate((url, init) => net.fetch(url, init), app.getVersion());
+  ipcMain.handle(UPDATE_CHANNEL, (event) => (fromAppPage(event) ? update : null));
 }
 
 async function start(): Promise<void> {
@@ -115,7 +121,7 @@ async function start(): Promise<void> {
   });
   installMenu();
   server = await launchServer();
-  handleCapture(server.url);
+  handleBridge(server.url);
   openWindow(server.url);
 }
 
