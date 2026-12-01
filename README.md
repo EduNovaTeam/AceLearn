@@ -69,9 +69,9 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 ### Questions
 
 - Every question is bound to the page it was asked on
-- Select text in the preview or in an explanation and click **Quote**; up to 4 quotes are sent with the question
-- The screenshot button on the left of the input box dims the learning area: drag to frame any part of it (the preview, an explanation, the chat) and confirm; up to 3 screenshots go with the question as images. The button is disabled when the question model does not accept images
-- When the model needs more context it can read the text of up to 5 pages before or after the current one through a tool call, with at most two model requests per question
+- Select text in the preview or in an explanation and click **Quote**; the quotes are sent with the question (4 by default, see **Settings → Chat**)
+- The screenshot button on the left of the input box dims the learning area: drag to frame any part of it (the preview, an explanation, the chat) and confirm; the screenshots go with the question as images (3 per question by default, see **Settings → Chat**). The button is disabled when the question model does not accept images
+- When the model needs more context it can read the text of the pages before and after the current one through a tool call (5 on each side by default, see **Settings → Chat**), with at most two model requests per question
 - With a thinking model, the reasoning is saved with the answer and shown collapsed above it as **Reasoning**
 - Long conversations are compacted: older turns are summarized once the history exceeds its budget, and the latest turns stay verbatim
 
@@ -189,6 +189,18 @@ Under **Feature models**, each feature can pick a model from a dropdown. Every f
 | Memory extraction | Turning accumulated conversations into memory candidates |
 | Memory consolidation | Merging candidates into the profile |
 | Translation | Translating the preview |
+
+### Chat
+
+**Settings → Chat** controls what goes along with each question:
+
+| Setting | Default | Range |
+| --- | --- | --- |
+| Courseware context (pages before / after the focused page) | 5 / 5 | 0–20 each |
+| Screenshots per question | 3 | 1–10 |
+| Quotes per question | 4 | 1–20 |
+
+**Explain this page** always uses 5 pages on each side. Screenshots are sent as images; some model APIs limit the number of images per request.
 
 ### Capability switches
 

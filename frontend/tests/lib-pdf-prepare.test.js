@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { prepareMaterials } from '@/lib/pdf/prepare.js'
 
+const FIVE = { before: 5, after: 5 }
+
 function counters() {
   let active = 0, maximum = 0
   return {
@@ -28,6 +30,7 @@ it('prepares the current image and bounded nearby-page text for both kinds', asy
       { text, material },
       { pageNumber: 9, totalPages: 12, kind },
       new AbortController().signal,
+      FIVE,
     )
     expect(material).toHaveBeenCalledTimes(1)
     expect(material).toHaveBeenCalledWith(9, expect.any(AbortSignal))
@@ -39,6 +42,16 @@ it('prepares the current image and bounded nearby-page text for both kinds', asy
   }
 })
 
+it('takes the requested number of pages before and after, clipped to the document', async () => {
+  const text = vi.fn(async pageNumber => `第 ${pageNumber} 页`)
+  const material = vi.fn(async pageNumber => ({ pageNumber, text: '', image: 'data:image/jpeg;base64,/9j/' }))
+  const prepare = range => prepareMaterials({ text, material }, { pageNumber: 9, totalPages: 30, kind: 'question' }, new AbortController().signal, range)
+  expect((await prepare({ before: 2, after: 0 })).nearbyPages.map(page => page.pageNumber)).toEqual([7, 8])
+  expect((await prepare({ before: 0, after: 0 })).nearbyPages).toEqual([])
+  const wide = (await prepare({ before: 20, after: 20 })).nearbyPages.map(page => page.pageNumber)
+  expect(wide).toEqual([...Array.from({ length: 8 }, (_, index) => index + 1), ...Array.from({ length: 20 }, (_, index) => index + 10)])
+})
+
 it('adds screenshots only for textless nearby pages when explaining, at most three', async () => {
   const text = vi.fn(async (pageNumber) => (pageNumber === 7 || pageNumber === 10 ? '' : `第 ${pageNumber} 页文字`))
   const material = vi.fn(async (pageNumber) => ({
@@ -48,6 +61,7 @@ it('adds screenshots only for textless nearby pages when explaining, at most thr
     { text, material },
     { pageNumber: 9, totalPages: 12, kind: 'explain' },
     new AbortController().signal,
+    FIVE,
   )
   const withImage = result.nearbyPages.filter(page => page.image)
   expect(withImage.map(page => page.pageNumber)).toEqual([7, 10])
@@ -61,6 +75,7 @@ it('clips oversized nearby-page text to the request limit', async () => {
     { text, material },
     { pageNumber: 9, totalPages: 12, kind: 'question' },
     new AbortController().signal,
+    FIVE,
   )
   const clipped = result.nearbyPages.find(page => page.pageNumber === 8)
   expect(clipped.text.length).toBeLessThanOrEqual(8000)

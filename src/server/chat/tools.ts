@@ -1,5 +1,5 @@
 /**
- * read_pages 只读工具：读取引用页上下最多 5 页的文字（不含引用页本身），
+ * read_pages 只读工具：读取引用页前后若干页的文字（不含引用页本身，范围是「设置 → 对话」的课件上下文范围），
  * 每页按 UTF-8 字节 / 3 估算并扣减 token 预算；放不下时截断并标记，预算用尽后
  * 剩余页返回原因，明确告诉模型「直接基于已有内容回答」。
  */
@@ -7,15 +7,16 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import type { PromptLanguage } from '@/lib/ai/context';
 
-/** 引用页上下最多可读的页数。 */
-const WINDOW = 5;
 /** 一次 read_pages 最多读取的页数（与工具参数描述一致）。 */
 const MAX_PAGES = 10;
 
 export interface ReadPagesState {
   referencePage: number;
   totalPages: number;
-  /** 引用页上下 5 页的文字（不含引用页本身）。 */
+  /** 可读范围：引用页之前、之后各几页。 */
+  pagesBefore: number;
+  pagesAfter: number;
+  /** 可读范围内各页的文字（不含引用页本身）。 */
   pages: Map<number, string>;
   budgetTokens: number;
 }
@@ -63,8 +64,8 @@ export function readPages(state: ReadPagesState, requested: readonly number[]): 
       results.push({ page, unavailable_reason: '引用页内容已经在对话里' });
       continue;
     }
-    if (Math.abs(page - state.referencePage) > WINDOW) {
-      results.push({ page, unavailable_reason: `超出引用页上下 ${WINDOW} 页范围（第 ${state.referencePage} 页 ±${WINDOW}）` });
+    if (page < state.referencePage - state.pagesBefore || page > state.referencePage + state.pagesAfter) {
+      results.push({ page, unavailable_reason: `超出可读范围（引用页第 ${state.referencePage} 页之前 ${state.pagesBefore} 页、之后 ${state.pagesAfter} 页）` });
       continue;
     }
     const text = state.pages.get(page);
@@ -89,18 +90,16 @@ export function readPages(state: ReadPagesState, requested: readonly number[]): 
   return { pages: results, remaining_budget_tokens: state.budgetTokens };
 }
 
-const DESCRIPTIONS: Record<PromptLanguage, string> = {
-  zh: '读取当前引用的 PDF 课件页码附近的文字（只读，可并发调用）。只能读取引用页上下最多 5 页（不含引用页本身，引用页内容已经在对话里）；'
-    + '一次最多 10 页，页码写整数数组。需要对照定义/推导/上下文时再读，不要整篇通读；'
-    + '受上下文预算限制，预算用尽时返回空正文与原因，此时直接基于已有内容回答。',
-  en: 'Read the text near the referenced PDF page (read-only, may be called concurrently). Only pages within 5 pages above or below the referenced page are available (the referenced page itself is already in the conversation); '
-    + 'at most 10 pages per call, as an integer array. Call it only when you need definitions, derivations or surrounding context; do not read the whole deck. '
-    + 'A context budget applies: when it is used up, pages come back empty with a reason and you must answer from what you already have.',
-};
-
 export function createReadPagesTool(state: ReadPagesState, language: PromptLanguage) {
+  const { pagesBefore: before, pagesAfter: after } = state;
   return tool({
-    description: DESCRIPTIONS[language],
+    description: language === 'en'
+      ? `Read the text near the referenced PDF page (read-only, may be called concurrently). Only pages up to ${before} before and ${after} after the referenced page are available (the referenced page itself is already in the conversation); `
+        + 'at most 10 pages per call, as an integer array. Call it only when you need definitions, derivations or surrounding context; do not read the whole deck. '
+        + 'A context budget applies: when it is used up, pages come back empty with a reason and you must answer from what you already have.'
+      : `读取当前引用的 PDF 课件页码附近的文字（只读，可并发调用）。只能读取引用页之前最多 ${before} 页、之后最多 ${after} 页（不含引用页本身，引用页内容已经在对话里）；`
+        + '一次最多 10 页，页码写整数数组。需要对照定义/推导/上下文时再读，不要整篇通读；'
+        + '受上下文预算限制，预算用尽时返回空正文与原因，此时直接基于已有内容回答。',
     inputSchema: z.object({
       pages: z.array(z.number().int()).min(1).max(MAX_PAGES).describe('要读取的页码数组（整数，1 至 10 个元素），例如 [4, 5, 7]'),
     }),

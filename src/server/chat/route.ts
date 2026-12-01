@@ -217,6 +217,8 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
 
     const toolState: ReadPagesState = {
       referencePage: payload.pageNumber,
+      pagesBefore: settings.chat.pagesBefore,
+      pagesAfter: settings.chat.pagesAfter,
       totalPages: payload.totalPages,
       pages: prepared.pageLibrary,
       budgetTokens: readPagesBudget(prepared),

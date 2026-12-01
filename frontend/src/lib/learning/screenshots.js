@@ -1,9 +1,6 @@
 // 对话输入框的「截图」：桌面版（Electron）经 preload 暴露的 window.deckrush.captureRegion，由主进程按屏幕像素
-// 原样截取学习区里框选的一块；普通浏览器（开发模式）里没有这座桥，不提供截图。
-// 本文件不依赖其它模块：服务端测试直接导入它，校验张数上限与服务端一致。
+// 原样截取学习区里框选的一块；普通浏览器（开发模式）里没有这座桥，不提供截图。每个问题最多几张见「设置 → 对话」。
 
-/** 每个问题最多附带的截图张数（服务端 MAX_QUESTION_SCREENSHOTS）。 */
-export const MAX_SCREENSHOTS = 3
 /** 小于这个尺寸（CSS 像素）的框视为误点。 */
 export const MIN_SELECTION = 12
 

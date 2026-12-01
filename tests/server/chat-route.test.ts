@@ -174,6 +174,25 @@ describe('POST /api/chat', () => {
     ]));
   });
 
+  it('limits read_pages to the courseware range from 「设置 → 对话」', async () => {
+    stub = await startModelStub((_body, index, res) => {
+      if (index === 0) {
+        writeSse(res, [toolCallChunk('read_pages', { pages: [1, 3] }), chunk({}, 'tool_calls'), DONE]);
+        return;
+      }
+      writeSse(res, [textChunk('答案'), chunk({}, 'stop'), DONE]);
+    });
+    await configure(stub.url);
+    server.settings.patch({ chat: { pagesBefore: 0, pagesAfter: 1 } });
+    expect(await (await chat(payload())).text()).toContain('答案');
+    const tool = (requestBody(0).tools ?? [])[0] as { function: { name: string; description: string } };
+    expect(tool.function.description).toContain('只能读取引用页之前最多 0 页、之后最多 1 页');
+    const result = JSON.stringify((requestBody(1).messages ?? []).find(message => message.role === 'tool')?.content);
+    expect(result).toContain('超出可读范围（引用页第 2 页之前 0 页、之后 1 页）');
+    expect(result).not.toContain('第一页');
+    expect(result).toContain('第三页');
+  });
+
   it('uses the question row model id and inlines nearby pages when that row disables tools', async () => {
     stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('直接回答'), chunk({}, 'stop'), DONE]));
     server.settings.patch({
@@ -347,16 +366,16 @@ describe('POST /api/chat', () => {
     }));
   });
 
-  it('shares MODEL_MAX_IMAGES between the page image and the screenshots', async () => {
-    vi.stubEnv('MODEL_MAX_IMAGES', '2');
+  it('sends every attached screenshot: MODEL_MAX_IMAGES only bounds courseware page images', async () => {
+    vi.stubEnv('MODEL_MAX_IMAGES', '1');
     try {
       stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('好的'), chunk({}, 'stop'), DONE]));
       await configure(stub.url);
-      const ids = [SCREENSHOT, SCREENSHOT].map(content => saveAttachment(server.db, server.dataDir, sessionId, content).id);
+      const ids = Array.from({ length: 5 }, () => saveAttachment(server.db, server.dataDir, sessionId, SCREENSHOT).id);
       expect(await (await chat(payload({ attachments: ids }))).text()).toContain('好的');
       const parts = lastUserParts(requestBody(0));
-      expect(imagesOf(parts)).toEqual([image, screenshotUrl]);
-      expect(textOf(parts)).toContain('【用户截图：截图 1 见图片 2；另有 1 张超出图片数量上限未附上】');
+      expect(imagesOf(parts)).toEqual([image, ...ids.map(() => screenshotUrl)]);
+      expect(textOf(parts)).toContain('【用户截图：截图 1 见图片 2；截图 2 见图片 3；截图 3 见图片 4；截图 4 见图片 5；截图 5 见图片 6】');
     } finally {
       vi.unstubAllEnvs();
     }

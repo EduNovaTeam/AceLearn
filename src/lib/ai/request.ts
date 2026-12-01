@@ -1,8 +1,12 @@
 import { z } from 'zod';
-import { imageMediaType, MAX_IMAGE_BYTES, MAX_QUESTION_SCREENSHOTS } from '@/lib/images';
+import { imageMediaType, MAX_IMAGE_BYTES } from '@/lib/images';
+import { CHAT_LIMITS } from '@/lib/settings';
 import type { ChatRequest } from '@/lib/learning/types';
 
 export const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
+/** 问题正文最多 4000 字（输入框上限），加上最多 CHAT_LIMITS.quotes.max 条引用（每条原文 ≤600 字，另有来源标题）。 */
+const MAX_INPUT_LENGTH = 4000 + CHAT_LIMITS.quotes.max * 700;
+const CONTEXT_PAGES = CHAT_LIMITS.contextPages.max;
 const identifier = z.string().min(1).max(100);
 const pageNumber = z.number().int().min(1).max(100000);
 const image = z.string().max(3 * 1024 * 1024).refine(value => {
@@ -24,16 +28,16 @@ const schema = z.object({
   // 新会话标题是原始文件名（可能很长）：截断而不是拒绝整次请求。
   sessionTitle: z.string().trim().transform(value => value.slice(0, 200)).optional(),
   documentId: identifier, requestId: identifier, pageNumber, totalPages: pageNumber,
-  kind: z.enum(['explain', 'question']), input: z.string().trim().min(1).max(4000),
-  currentPage: material.extend({ image }), nearbyPages: z.array(nearbyMaterial).max(10), history: z.array(message).max(120),
-  attachments: z.array(z.uuid()).max(MAX_QUESTION_SCREENSHOTS).optional(),
+  kind: z.enum(['explain', 'question']), input: z.string().trim().min(1).max(MAX_INPUT_LENGTH),
+  currentPage: material.extend({ image }), nearbyPages: z.array(nearbyMaterial).max(CONTEXT_PAGES * 2), history: z.array(message).max(120),
+  attachments: z.array(z.uuid()).max(CHAT_LIMITS.screenshots.max).optional(),
 }).strict().superRefine((data, context) => {
   if (data.pageNumber > data.totalPages || data.currentPage.pageNumber !== data.pageNumber) {
     context.addIssue({ code: 'custom', message: '当前页码无效。' });
   }
-  const first = Math.max(1, data.pageNumber - 5), last = Math.min(data.totalPages, data.pageNumber + 5);
+  const first = Math.max(1, data.pageNumber - CONTEXT_PAGES), last = Math.min(data.totalPages, data.pageNumber + CONTEXT_PAGES);
   if (data.nearbyPages.some(page => page.pageNumber === data.pageNumber || page.pageNumber < first || page.pageNumber > last)) {
-    context.addIssue({ code: 'custom', message: '临近页材料必须位于当前页上下 5 页内且不含当前页。' });
+    context.addIssue({ code: 'custom', message: '临近页材料必须位于当前页上下 20 页内且不含当前页。' });
   }
   if (new Set(data.nearbyPages.map(page => page.pageNumber)).size !== data.nearbyPages.length) {
     context.addIssue({ code: 'custom', message: '临近页材料重复。' });

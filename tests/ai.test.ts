@@ -30,17 +30,25 @@ describe('request validation', () => {
     const payload = { ...request(), kind: 'explain' as const, nearbyPages: [{ pageNumber: 4, text: '', image: png }] };
     expect(validateChatRequest(payload).nearbyPages[0].image).toBe(png);
   });
+  it('accepts nearby pages up to 20 before and after, and a 4000-character question plus 20 quotes', () => {
+    const pages = [...Array.from({ length: 20 }, (_value, index) => index + 1), ...Array.from({ length: 20 }, (_value, index) => index + 22)];
+    const wide = { ...request(), pageNumber: 21, totalPages: 42, currentPage: { pageNumber: 21, text: '公式', image: png } };
+    expect(validateChatRequest({ ...wide, nearbyPages: pages.map(pageNumber => ({ pageNumber, text: '' })) }).nearbyPages).toHaveLength(40);
+    expect(() => validateChatRequest({ ...wide, nearbyPages: [{ pageNumber: 42, text: '' }] })).toThrow();
+    expect(validateChatRequest({ ...request(), input: 'x'.repeat(4000 + 20 * 700) }).input).toHaveLength(18000);
+    expect(() => validateChatRequest({ ...request(), input: 'x'.repeat(18001) })).toThrow();
+  });
   it.each([
     { pageNumber: 13 },
     { currentPage: { pageNumber: 2, text: '', image: png } },
     { nearbyPages: [{ pageNumber: 3, text: '' }] },
-    { nearbyPages: [{ pageNumber: 9, text: '' }] },
+    { totalPages: 30, nearbyPages: [{ pageNumber: 24, text: '' }] },
     { nearbyPages: [{ pageNumber: 0, text: '' }] },
     { nearbyPages: [{ pageNumber: 2, text: '' }, { pageNumber: 2, text: '' }] },
     { nearbyPages: [{ pageNumber: 2, text: '', image: png }] },
     { kind: 'explain' as const, nearbyPages: [{ pageNumber: 2, text: '', image: 'data:image/png;base64,YWJjZA==' }] },
     { nearbyPages: [{ pageNumber: 2, text: 'x'.repeat(8001) }] },
-    { nearbyPages: Array.from({ length: 11 }, (_value, index) => ({ pageNumber: index + 1, text: '' })) },
+    { nearbyPages: Array.from({ length: 41 }, (_value, index) => ({ pageNumber: index + 1, text: '' })) },
     { history: [{ ...history(2, 'old', 0)[0], role: 'system' }] },
     { history: history(3, 'old', 0).map(item => ({ ...item, documentId: 'other' })) },
     { history: history(4, 'old', 0) }, { history: history(2, 'r', 0) },
@@ -68,7 +76,7 @@ describe('static teaching rules', () => {
   it('mentions read_pages in question rules only when the tool is offered', () => {
     const withTools = teachingRules('question');
     expect(withTools).toContain('read_pages');
-    expect(withTools).toContain('上下最多 5 页');
+    expect(withTools).toContain('范围见工具说明');
     expect(withTools).toContain('绝不编造课件内容');
     expect(withTools).toContain('使用中文回答');
     for (const language of ['zh', 'en'] as const) {

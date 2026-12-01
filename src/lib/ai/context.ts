@@ -15,7 +15,7 @@ const SHARED_RULES_ZH = `默认用户已理解当前页之前的所有页（无�
 
 const KIND_RULES_ZH = {
   explain: '依次说明本页主题、关键内容、图表或公式，必要时举例，最后简要总结；本页不存在图表或公式时不虚构。',
-  questionWithTools: `问题涉及其他页的内容，或当前页材料不足以回答时，先调用 read_pages 读取相关页（引用页上下最多 5 页，一次最多 10 页）再回答；不要不读就回答“看不到该页”。当前页足以回答时直接回答。
+  questionWithTools: `问题涉及其他页的内容，或当前页材料不足以回答时，先调用 read_pages 读取相关页（只能读引用页附近的页面，范围见工具说明，一次最多 10 页）再回答；不要不读就回答“看不到该页”。当前页足以回答时直接回答。
 只读回答需要的页，不要整篇通读；不要把工具调用本身展示给用户，不要声称了解没有读过的页面；绝不编造课件内容。
 结合当前页和相关对话直接回答本次问题，不强制套用整页讲解模板。`,
   questionInline: `材料中附有引用页前后页面的文字（可能只有节选）；问题涉及其他页时据此回答，材料里没有的页面内容不要编造。
@@ -31,7 +31,7 @@ Output only the explanation or answer body, without structured markers. Answer i
 
 const KIND_RULES_EN = {
   explain: 'Explain in order: the page topic, key content, charts or formulas (with examples when useful), then a brief summary. Do not invent charts or formulas that are not on the page.',
-  questionWithTools: `When the question is about another page, or the current page material is not enough, first call read_pages to read the relevant pages (up to 5 pages above and below the referenced page, at most 10 per call), then answer; never reply that you cannot see a page without trying to read it. Answer directly when the current page is enough.
+  questionWithTools: `When the question is about another page, or the current page material is not enough, first call read_pages to read the relevant pages (only pages near the referenced page, see the tool description for the range; at most 10 per call), then answer; never reply that you cannot see a page without trying to read it. Answer directly when the current page is enough.
 Read only the pages the answer needs, not the whole deck; do not show tool calls to the user, do not claim to know pages you did not read, and never invent courseware content.
 Answer the question using the current page and the relevant conversation directly; do not force the full-page explanation template.`,
   questionInline: `The material includes the text of pages around the referenced page (possibly excerpts); use it when the question is about another page, and do not invent content of pages that are not in the material.

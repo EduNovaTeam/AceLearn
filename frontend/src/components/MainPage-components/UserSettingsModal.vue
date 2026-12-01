@@ -239,6 +239,50 @@
           </div>
         </div>
 
+        <div v-else-if="activeTab === 'chat'" class="settings-panel">
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t('settings.chat.contextPages') }}</div>
+              <div class="setting-sub">{{ t('settings.chat.contextPagesHelp') }}</div>
+            </div>
+            <div class="chat-range">
+              <div v-for="key in ['pagesBefore', 'pagesAfter']" :key="key" class="chat-range-field">
+                <span class="field-label">{{ t(`settings.chat.${key}`) }}</span>
+                <NInputNumber
+                  class="chat-number"
+                  :value="chat[key]"
+                  :min="CHAT_LIMITS.contextPages.min"
+                  :max="CHAT_LIMITS.contextPages.max"
+                  :precision="0"
+                  :update-value-on-input="false"
+                  :aria-label="t(`settings.chat.${key}Label`)"
+                  :data-testid="`settings-chat-${key}`"
+                  @update:value="(value) => saveChat(key, value)"
+                >
+                  <template #suffix>{{ t('settings.chat.pagesUnit') }}</template>
+                </NInputNumber>
+              </div>
+            </div>
+          </div>
+          <div v-for="field in chatLimitFields" :key="field.key" class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t(`settings.chat.${field.key}`) }}</div>
+              <div class="setting-sub">{{ t(`settings.chat.${field.key}Help`) }}</div>
+            </div>
+            <NInputNumber
+              class="chat-number"
+              :value="chat[field.key]"
+              :min="field.range.min"
+              :max="field.range.max"
+              :precision="0"
+              :update-value-on-input="false"
+              :aria-label="t(`settings.chat.${field.key}`)"
+              :data-testid="`settings-chat-${field.key}`"
+              @update:value="(value) => saveChat(field.key, value)"
+            />
+          </div>
+        </div>
+
         <div v-else-if="activeTab === 'memory'" class="settings-panel memory-panel">
           <div class="setting-row">
             <div class="setting-row-text">
@@ -462,7 +506,7 @@ import { t } from '@/i18n/Index.js'
 import { computed, reactive, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
 import {
-  AddOutline, BanOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
+  AddOutline, BanOutline, ChatbubblesOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
   OptionsOutline, PersonCircleOutline, SparklesOutline, TrashOutline,
 } from '@vicons/ionicons5'
 import AppModal from '@/components/AppModal.vue'
@@ -471,6 +515,7 @@ import { saveAppSettings, useAppSettings } from '@/composables/useAppSettings.js
 import { accountText } from '@/i18n/catalogs/AccountSettings.js'
 import { auditActionLabel, formatRelative, useUserSettings } from '@/composables/useUserSettings.js'
 import { profileSlotLabel } from '@/utils/ProfileLabels.js'
+import { CHAT_LIMITS, chatSettings } from '@/lib/learning/chat-settings.js'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -557,6 +602,7 @@ const tabs = computed(() => [
   { label: t('settings.tabs.general'), key: 'general', icon: OptionsOutline },
   { label: t('settings.tabs.personalization'), key: 'personalization', icon: SparklesOutline },
   { label: t('settings.tabs.model'), key: 'model', icon: CubeOutline },
+  { label: t('settings.tabs.chat'), key: 'chat', icon: ChatbubblesOutline },
   { label: t('settings.tabs.memory'), key: 'memory', icon: PersonCircleOutline },
 ])
 
@@ -572,6 +618,18 @@ const reasoningOptions = computed(() => [
   { value: 'medium', label: t('settings.model.reasoning.medium') },
   { value: 'high', label: t('settings.model.reasoning.high') },
 ])
+
+// ── 对话 (courseware context range, screenshot and quote limits; saved on change) ──
+const chat = computed(() => chatSettings(settings.value))
+const chatLimitFields = [
+  { key: 'maxScreenshots', range: CHAT_LIMITS.screenshots },
+  { key: 'maxQuotes', range: CHAT_LIMITS.quotes },
+]
+
+async function saveChat(key, value) {
+  if (!Number.isInteger(value) || value === chat.value[key]) return
+  await patch({ chat: { [key]: value } })
+}
 
 /** Every model feature; each one uses the default model until another row is picked. */
 const FEATURE_KEYS = ['explain', 'question', 'compaction', 'memoryExtract', 'memoryConsolidate', 'translate']
@@ -838,6 +896,21 @@ async function saveCompaction(value) {
 .language-select {
   width: 180px;
   max-width: 54%;
+  flex-shrink: 0;
+}
+/* 对话: number inputs on the right of a row; the courseware range shows two labelled ones side by side. */
+.chat-range {
+  display: flex;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.chat-range-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.chat-number {
+  width: 112px;
   flex-shrink: 0;
 }
 .state-row {

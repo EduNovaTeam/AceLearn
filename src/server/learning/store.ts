@@ -11,7 +11,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { MAX_QUESTION_SCREENSHOTS, type ImageMediaType } from '@/lib/images';
+import type { ImageMediaType } from '@/lib/images';
+import { CHAT_LIMITS } from '@/lib/settings';
 import { attachmentPath, documentsDir, type Db } from '@/server/db';
 import { isTranslationLanguage } from './languages';
 
@@ -61,13 +62,13 @@ const Quote = z.object({
   length: Offset, messageId: Uuid.optional(), layer: z.literal('translation').optional(),
 });
 /** 随提问发送的截图 id（见 attachments.ts）。 */
-const Attachments = z.array(Uuid).max(MAX_QUESTION_SCREENSHOTS);
+const Attachments = z.array(Uuid).max(CHAT_LIMITS.screenshots.max);
 /** 浏览器提交的一条界面消息（形状同前端 LearningMessage）。 */
 const Message = z.object({
   id: Uuid, documentId: Uuid, sequence: z.number().int().min(0).max(1_000_000), role: z.enum(['user', 'assistant']),
   pageNumber: Page, kind: z.enum(['explain', 'question']), content: z.string().max(MAX_MESSAGE_LENGTH),
   status: z.enum(['pending', 'streaming', 'completed', 'stopped', 'error']), requestId: Uuid,
-  error: z.string().max(2_000).optional(), quotes: z.array(Quote).max(4).optional(), attachments: Attachments.optional(),
+  error: z.string().max(2_000).optional(), quotes: z.array(Quote).max(CHAT_LIMITS.quotes.max).optional(), attachments: Attachments.optional(),
   reasoning: z.string().max(200_000).optional(),
 });
 

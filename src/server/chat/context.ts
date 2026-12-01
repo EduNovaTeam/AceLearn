@@ -14,6 +14,7 @@ import type { ModelMessage, UserContent } from 'ai';
 import { teachingRules, type PromptLanguage } from '@/lib/ai/context';
 import { modelConfiguration } from '@/lib/ai/provider';
 import type { ChatRequest } from '@/lib/learning/types';
+import { CHAT_LIMITS } from '@/lib/settings';
 import { envInt } from '@/server/config';
 import type { Db } from '@/server/db';
 import {
@@ -64,7 +65,7 @@ export interface PreparedContext {
   /** [checkpoint 前缀] + 原文历史，按时间升序。 */
   history: HistoryEntry[];
   current: { text: string; image: string | null; extraImages: string[] };
-  /** 可供 read_pages 读取的引用页上下 5 页文字（question 专用）。 */
+  /** 可供 read_pages 读取的引用页前后页面文字（question 专用，范围见「设置 → 对话」）。 */
   pageLibrary: Map<number, string>;
   estimatedTokens: number;
   inputBudget: number;
@@ -134,16 +135,13 @@ export function screenshotMarker(count: number): string {
   return `【附截图 ${count} 张，仅随这条提问发送】`;
 }
 
-/** 本轮截图说明：附上的截图对应的图片序号，以及因关闭图片输入或超出张数上限没能附上的张数。 */
-function screenshotBlock(total: number, imageIndexes: readonly number[], imageInput: boolean): string {
-  if (!imageIndexes.length) {
-    return imageInput
-      ? `【用户附了 ${total} 张截图，但图片数量已达上限，未能附上】`
-      : `【用户附了 ${total} 张截图，但当前模型未开启图片输入，看不到截图内容】`;
-  }
-  const attached = imageIndexes.map((index, order) => `截图 ${order + 1} 见图片 ${index}`).join('；');
-  const omitted = total - imageIndexes.length;
-  return `【用户截图：${attached}${omitted ? `；另有 ${omitted} 张超出图片数量上限未附上` : ''}】`;
+/**
+ * 本轮截图说明：附上的截图对应的图片序号；关闭图片输入时只告诉模型有几张截图。
+ * 截图张数由「设置 → 对话」限制，不占 MODEL_MAX_IMAGES（它只限制课件页图片）。
+ */
+function screenshotBlock(total: number, imageIndexes: readonly number[]): string {
+  if (!imageIndexes.length) return `【用户附了 ${total} 张截图，但当前模型未开启图片输入，看不到截图内容】`;
+  return `【用户截图：${imageIndexes.map((index, order) => `截图 ${order + 1} 见图片 ${index}`).join('；')}】`;
 }
 
 /** 最近原文用户消息里是否已引用当前页（连续段）。返回段首那一行的 id。 */
@@ -240,7 +238,7 @@ function assemble(
   }
 
   const nearby = request.nearbyPages
-    .filter(item => item.pageNumber !== page && Math.abs(item.pageNumber - page) <= 5 && item.pageNumber <= request.totalPages)
+    .filter(item => item.pageNumber !== page && Math.abs(item.pageNumber - page) <= CHAT_LIMITS.contextPages.max && item.pageNumber <= request.totalPages)
     .sort((left, right) => left.pageNumber - right.pageNumber);
   if (request.kind === 'explain') {
     for (const item of nearby) {
@@ -271,18 +269,18 @@ function assemble(
       sections.push(materialBlock(item.pageNumber, clipped, null));
     }
   }
-  // 提问附带的截图与课件页图片共用 MODEL_MAX_IMAGES；放不下或关闭图片输入时只用文字告诉模型。
+  // 提问附带的截图全部随本轮发送（关闭图片输入时只用文字告诉模型）。
   const screenshots = request.kind === 'question' ? options.screenshots : [];
   if (screenshots.length) {
-    const room = options.imageInput ? Math.max(0, maxImages - imageCount) : 0;
     const indexes: number[] = [];
-    for (const screenshot of screenshots.slice(0, room)) {
-      currentImages.push(screenshot);
-      indexes.push(nextImage);
-      nextImage += 1;
-      imageCount += 1;
+    if (options.imageInput) {
+      for (const screenshot of screenshots) {
+        currentImages.push(screenshot);
+        indexes.push(nextImage);
+        nextImage += 1;
+      }
     }
-    sections.push(screenshotBlock(screenshots.length, indexes, options.imageInput));
+    sections.push(screenshotBlock(screenshots.length, indexes));
   }
   // Material labels, the explain trigger and earlier turns may be Chinese; restate the UI language right before
   // the user's words so the answer follows it.
@@ -307,7 +305,7 @@ function assemble(
 
   const pageLibrary = new Map<number, string>();
   for (const item of request.nearbyPages) {
-    if (item.pageNumber === page || Math.abs(item.pageNumber - page) > 5 || item.pageNumber > request.totalPages) continue;
+    if (item.pageNumber === page || Math.abs(item.pageNumber - page) > CHAT_LIMITS.contextPages.max || item.pageNumber > request.totalPages) continue;
     pageLibrary.set(item.pageNumber, item.text.slice(0, PAGE_TEXT_LIMIT));
   }
 

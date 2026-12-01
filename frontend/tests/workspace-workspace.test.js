@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   message: { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() },
   /** Handlers LearningArea passed to the selection composable (text selection itself is covered by e2e). */
   selection: null,
+  /** App settings (`/api/settings`); null = not loaded, the chat limits use their defaults. */
+  settings: null,
 }))
 vi.mock('naive-ui', async (importOriginal) => {
   const actual = await importOriginal()
@@ -19,6 +21,11 @@ vi.mock('@/composables/useQuoteSelection.js', async () => {
       return { action: ref(null), confirm: vi.fn(), dismiss: vi.fn() }
     },
   }
+})
+vi.mock('@/composables/useAppSettings.js', async () => {
+  const { readonly, ref } = await import('vue')
+  mocks.settings = ref(null)
+  return { useAppSettings: () => ({ settings: readonly(mocks.settings) }) }
 })
 // 文件预览依赖 pdf.js 与真实布局，由 e2e 覆盖；这里只观察 LearningArea 传给它的
 // 状态和它抛出的聚焦/讲解事件。
@@ -44,6 +51,7 @@ import { useExternalStore } from '@/composables/useExternalStore.js'
 beforeEach(() => {
   locale.value = 'zh-CN'
   vi.clearAllMocks()
+  mocks.settings.value = null
 })
 
 const coordinators = []
@@ -60,14 +68,15 @@ async function setup() {
     totalPages: 5,
     currentPage: 1,
   }, new Blob(['pdf']))
+  const prepare = vi.fn(async (snapshot) => ({
+    currentPage: { pageNumber: snapshot.pageNumber, text: 'PDF', image: 'image' },
+    nearbyPages: [],
+  }))
   const coordinator = new SessionCoordinator(db, {
     load: async () => ({
       totalPages: 5,
       materials: {
-        prepare: async (snapshot) => ({
-          currentPage: { pageNumber: snapshot.pageNumber, text: 'PDF', image: 'image' },
-          nearbyPages: [],
-        }),
+        prepare,
         destroy: async () => {},
         view: { kind: 'pdf', pdf: { numPages: 5 } },
       },
@@ -77,7 +86,7 @@ async function setup() {
   coordinators.push(coordinator)
   await coordinator.restore()
   await coordinator.open(session.id)
-  return { db, coordinator, session }
+  return { db, coordinator, session, prepare }
 }
 
 async function mountArea(coordinator) {
@@ -152,6 +161,22 @@ describe('LearningArea quotes', () => {
     expect(pendingChips(wrapper)).toHaveLength(4)
     expect(mocks.message.info).toHaveBeenCalledWith('最多引用 4 段内容，已移除最早的一段。')
     expect(wrapper.find('[data-testid="pending-quotes"]').text()).not.toContain('第 1 段引用原文')
+  })
+
+  it('follows 「设置 → 对话」: the quote limit and the courseware range sent with a question', async () => {
+    mocks.settings.value = { chat: { pagesBefore: 1, pagesAfter: 3, maxScreenshots: 3, maxQuotes: 2 } }
+    const { coordinator, prepare } = await setup()
+    const wrapper = await mountArea(coordinator)
+
+    for (const index of [1, 2, 3]) await addQuote(quote(index))
+    expect(pendingChips(wrapper)).toHaveLength(2)
+    expect(mocks.message.info).toHaveBeenCalledWith('最多引用 2 段内容，已移除最早的一段。')
+
+    await wrapper.find('textarea').setValue('前后几页讲了什么？')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1))
+    expect(prepare.mock.calls[0][2]).toEqual({ before: 1, after: 3 })
+    await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
   })
 
   it('removes a pending quote from its chip', async () => {

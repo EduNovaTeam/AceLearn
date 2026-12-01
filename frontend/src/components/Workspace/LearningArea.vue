@@ -109,11 +109,12 @@ import { apiDeleteAttachment, apiUploadAttachment, attachmentUrl } from '@/api/I
 import { useAppSettings } from '@/composables/useAppSettings.js'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import { useQuoteSelection } from '@/composables/useQuoteSelection.js'
+import { chatSettings } from '@/lib/learning/chat-settings.js'
 import { pageExplanation } from '@/lib/learning/explanations.js'
 import {
-  FLASH_HIGHLIGHT, MAX_QUOTES, paintHighlight, QUOTE_HIGHLIGHT, resolveQuote, sameQuote,
+  FLASH_HIGHLIGHT, paintHighlight, QUOTE_HIGHLIGHT, resolveQuote, sameQuote,
 } from '@/lib/learning/quotes.js'
-import { desktopCapture, MAX_SCREENSHOTS, questionAcceptsImages } from '@/lib/learning/screenshots.js'
+import { desktopCapture, questionAcceptsImages } from '@/lib/learning/screenshots.js'
 import { CHAT_PANEL, EXPLANATION_PANEL, panelLayout } from '@/lib/layout/panels.js'
 import { targetLanguage } from '@/lib/translation/languages.js'
 import { PreviewTranslator } from '@/lib/translation/translator.js'
@@ -186,12 +187,14 @@ const selection = useQuoteSelection(root, {
   onPreview: (quote) => { draftQuote.value = quote },
 })
 
+/** Adds a pending quote; past the 「设置 → 对话」 limit the oldest ones make room. */
 function addQuote(quote) {
   if (quotes.value.some(item => sameQuote(item, quote))) return
   const next = [...quotes.value, quote]
-  if (next.length > MAX_QUOTES) {
-    next.shift()
-    message.info(t('chat.quoteLimit', { count: MAX_QUOTES }))
+  const limit = chatLimits.value.maxQuotes
+  if (next.length > limit) {
+    next.splice(0, next.length - limit)
+    message.info(t('chat.quoteLimit', { count: limit }))
   }
   quotes.value = next
   if (props.app.chatPanel.collapsed) props.coordinator.setChatPanel({ collapsed: false })
@@ -237,6 +240,8 @@ function revealPage(page) { void preview.value?.revealPage(page) }
 // ── Screenshots (desktop app) ────────────────────────────────────────────
 const capture = desktopCapture()
 const { settings: appSettings } = useAppSettings()
+/** 「设置 → 对话」: courseware range sent with a question, screenshot and quote limits. */
+const chatLimits = computed(() => chatSettings(appSettings.value))
 /** Screenshots uploaded for the next question: [{ id, url }]. */
 const screenshots = ref([])
 const screenshotActive = ref(false)
@@ -245,7 +250,7 @@ const capturing = ref(false)
 let disposed = false
 const captureBlocked = computed(() => {
   if (!questionAcceptsImages(appSettings.value)) return t('chat.screenshotNoImageInput')
-  if (screenshots.value.length >= MAX_SCREENSHOTS) return t('chat.screenshotLimit', { count: MAX_SCREENSHOTS })
+  if (screenshots.value.length >= chatLimits.value.maxScreenshots) return t('chat.screenshotLimit', { count: chatLimits.value.maxScreenshots })
   return ''
 })
 
@@ -296,7 +301,10 @@ function removeScreenshot(item) {
 
 // ── Chat ─────────────────────────────────────────────────────────────────
 function onSend(text) {
-  void controller.send(text, 'question', { quotes: quotes.value, attachments: screenshots.value.map(item => item.id) })
+  const { pagesBefore: before, pagesAfter: after } = chatLimits.value
+  void controller.send(text, 'question', {
+    quotes: quotes.value, attachments: screenshots.value.map(item => item.id), range: { before, after },
+  })
   // send() publishes synchronously once it accepts the question; only then are the quotes and screenshots consumed.
   const accepted = controller.getSnapshot()
   if (accepted.phases.question !== 'idle') {

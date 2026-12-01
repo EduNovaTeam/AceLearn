@@ -3,9 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { MAX_QUESTION_SCREENSHOTS } from '@/lib/images';
+import { CHAT_LIMITS } from '@/lib/settings';
 import { createSession, newSessionInput } from '@/server/learning/store';
-import { MAX_SCREENSHOTS } from '../../frontend/src/lib/learning/screenshots.js';
 import { createTestServer, pdfBytes, type TestServer } from './helpers';
 
 const PNG = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
@@ -113,19 +112,19 @@ describe('question screenshots', () => {
     expect((await server.app.request(`${attachmentsPath(sessionId)}/${sent.id}`)).status).toBe(200);
   });
 
-  it('only lets a question reference screenshots of its own session, at most as many as the composer allows', async () => {
-    expect(MAX_SCREENSHOTS).toBe(MAX_QUESTION_SCREENSHOTS);
+  it('only lets a question reference screenshots of its own session, at most the settings maximum', async () => {
+    const limit = CHAT_LIMITS.screenshots.max;
     const other = newSession();
     const foreign = await uploaded(other.sessionId);
     const foreignReference = await putMessages(sessionId, [question({ attachments: [foreign.id] })]);
     expect(foreignReference.status).toBe(409);
     expect(await errorOf(foreignReference)).toBe('截图不属于当前会话。');
 
-    const own = await Promise.all(Array.from({ length: MAX_QUESTION_SCREENSHOTS + 1 }, () => uploaded()));
+    const own = await Promise.all(Array.from({ length: limit + 1 }, () => uploaded()));
     expect((await putMessages(sessionId, [question({ role: 'assistant', attachments: [own[0].id] })])).status).toBe(400);
     expect((await putMessages(sessionId, [question({ kind: 'explain', attachments: [own[0].id] })])).status).toBe(400);
     expect((await putMessages(sessionId, [question({ attachments: own.map(item => item.id) })])).status).toBe(400);
-    expect((await putMessages(sessionId, [question({ attachments: own.slice(0, MAX_QUESTION_SCREENSHOTS).map(item => item.id) })])).status).toBe(200);
+    expect((await putMessages(sessionId, [question({ attachments: own.slice(0, limit).map(item => item.id) })])).status).toBe(200);
   });
 
   it('deleting a session removes its screenshot files and records', async () => {

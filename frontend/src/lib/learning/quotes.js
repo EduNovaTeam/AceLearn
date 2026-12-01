@@ -3,7 +3,6 @@
 
 export const QUOTE_LABEL_LENGTH = 20
 export const QUOTE_MAX_LENGTH = 600
-export const MAX_QUOTES = 4
 export const QUOTE_HIGHLIGHT = 'deckrush-quote'
 export const FLASH_HIGHLIGHT = 'deckrush-flash'
 

@@ -26,7 +26,7 @@ export function createSessionCoordinator() {
         return {
           totalPages: pdf.numPages,
           materials: {
-            prepare: (snapshot, signal) => prepareMaterials(materials, snapshot, signal),
+            prepare: (snapshot, signal, range) => prepareMaterials(materials, snapshot, signal, range),
             destroy: () => materials.destroy(),
             view: { kind, pdf },
           },
@@ -36,7 +36,7 @@ export function createSessionCoordinator() {
       return {
         totalPages: office.pageCount,
         materials: {
-          prepare: (snapshot, signal) => prepareMaterials(materials, snapshot, signal),
+          prepare: (snapshot, signal, range) => prepareMaterials(materials, snapshot, signal, range),
           destroy: () => materials.destroy(),
           view: { kind, office },
         },

@@ -17,6 +17,29 @@ export const MAX_MODELS = 20;
 export const MODEL_FEATURES = ['explain', 'question', 'compaction', 'memoryExtract', 'memoryConsolidate', 'translate'] as const;
 export type ModelFeature = (typeof MODEL_FEATURES)[number];
 
+/**
+ * 「设置 → 对话」各项的取值范围（前端 frontend/src/lib/learning/chat-settings.js 的 CHAT_LIMITS 与之一致）。
+ * 服务端按这里的上限校验请求，按用户当前的设置组装上下文。
+ */
+export const CHAT_LIMITS = {
+  contextPages: { min: 0, max: 20 },
+  screenshots: { min: 1, max: 10 },
+  quotes: { min: 1, max: 20 },
+} as const;
+
+export interface ChatSettings {
+  /** 提问时随聚焦页一起发送它前面几页的文字（课件上下文）。 */
+  pagesBefore: number;
+  /** 提问时随聚焦页一起发送它后面几页的文字。 */
+  pagesAfter: number;
+  /** 每个问题最多附带的截图张数。 */
+  maxScreenshots: number;
+  /** 每个问题最多附带的引用条数。 */
+  maxQuotes: number;
+}
+
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 };
+
 export interface ModelFeatureSettings {
   explain: string;
   question: string;
@@ -54,6 +77,7 @@ export interface AppSettings {
   models: ModelConfig[];
   features: ModelFeatureSettings;
   capabilities: AppCapabilities;
+  chat: ChatSettings;
 }
 
 export const DEFAULT_MODEL: ModelConfig = {
@@ -77,6 +101,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     memoryExtract: DEFAULT_MODEL_ID, memoryConsolidate: DEFAULT_MODEL_ID, translate: DEFAULT_MODEL_ID,
   },
   capabilities: { contextCompaction: true, memory: true, personalization: true },
+  chat: { ...DEFAULT_CHAT_SETTINGS },
 };
 
 export class SettingsInputError extends Error {}
@@ -100,6 +125,9 @@ const modelsSchema = z.array(modelRowSchema)
   .min(1, '模型列表至少需要保留一个模型。')
   .max(MAX_MODELS, '模型数量不能超过 20 个。');
 
+const chatNumber = (range: { readonly min: number; readonly max: number }, message: string) =>
+  z.number(message).int(message).min(range.min, message).max(range.max, message);
+
 const patchSchema = z.object({
   theme: z.string().trim().max(100, '主题名称不能超过 100 个字符。').min(1, '主题名称不能为空。').optional(),
   language: z.enum(LANGUAGES, { message: '界面语言必须是 auto、zh-CN、en 之一。' }).optional(),
@@ -117,6 +145,12 @@ const patchSchema = z.object({
     memory: z.boolean('学习记忆开关必须是布尔值。'),
     personalization: z.boolean('个性化开关必须是布尔值。'),
   }).partial().strict().optional(),
+  chat: z.object({
+    pagesBefore: chatNumber(CHAT_LIMITS.contextPages, '聚焦页之前的页数必须是 0 到 20 之间的整数。'),
+    pagesAfter: chatNumber(CHAT_LIMITS.contextPages, '聚焦页之后的页数必须是 0 到 20 之间的整数。'),
+    maxScreenshots: chatNumber(CHAT_LIMITS.screenshots, '每个问题的截图上限必须是 1 到 10 之间的整数。'),
+    maxQuotes: chatNumber(CHAT_LIMITS.quotes, '每个问题的引用上限必须是 1 到 20 之间的整数。'),
+  }).partial().strict().optional(),
 }).strict();
 
 export type SettingsPatch = {
@@ -125,6 +159,7 @@ export type SettingsPatch = {
   models?: ModelConfig[];
   features?: Partial<ModelFeatureSettings>;
   capabilities?: Partial<AppSettings['capabilities']>;
+  chat?: Partial<ChatSettings>;
 };
 
 function validateModelList(models: ModelConfig[]): void {
@@ -170,6 +205,13 @@ function normalizeModelRow(value: unknown, index: number): ModelConfig | null {
   };
 }
 
+/** 存储里读出的一项对话设置：不是范围内的整数时回退默认值。 */
+function chatValue(raw: Record<string, unknown>, key: keyof ChatSettings, range: { readonly min: number; readonly max: number }): number {
+  const value = raw[key];
+  return typeof value === 'number' && Number.isInteger(value) && value >= range.min && value <= range.max
+    ? value : DEFAULT_CHAT_SETTINGS[key];
+}
+
 /** 校验并修补存储里读出的设置（旧形状/损坏字段回退默认值，不阻塞启动）。 */
 export function normalizeSettings(value: unknown): AppSettings {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -197,6 +239,7 @@ export function normalizeSettings(value: unknown): AppSettings {
   };
   const capabilityValue = raw['capabilities'] && typeof raw['capabilities'] === 'object'
     ? raw['capabilities'] as Record<string, unknown> : {};
+  const chatRaw = raw['chat'] && typeof raw['chat'] === 'object' ? raw['chat'] as Record<string, unknown> : {};
   return {
     theme,
     language,
@@ -209,6 +252,12 @@ export function normalizeSettings(value: unknown): AppSettings {
       contextCompaction: capabilityValue['contextCompaction'] !== false,
       memory: capabilityValue['memory'] !== false,
       personalization: capabilityValue['personalization'] !== false,
+    },
+    chat: {
+      pagesBefore: chatValue(chatRaw, 'pagesBefore', CHAT_LIMITS.contextPages),
+      pagesAfter: chatValue(chatRaw, 'pagesAfter', CHAT_LIMITS.contextPages),
+      maxScreenshots: chatValue(chatRaw, 'maxScreenshots', CHAT_LIMITS.screenshots),
+      maxQuotes: chatValue(chatRaw, 'maxQuotes', CHAT_LIMITS.quotes),
     },
   };
 }
@@ -234,5 +283,6 @@ export function mergeSettings(current: AppSettings, patch: SettingsPatch): AppSe
     models,
     features,
     capabilities: { ...current.capabilities, ...(patch.capabilities ?? {}) },
+    chat: { ...current.chat, ...(patch.chat ?? {}) },
   };
 }

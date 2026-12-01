@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { NSelect, NSwitch } from 'naive-ui'
+import { NInputNumber, NSelect, NSwitch } from 'naive-ui'
 
 const mocks = vi.hoisted(() => {
   const message = { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() }
@@ -83,6 +83,7 @@ function makeSettings(overrides = {}) {
       memoryExtract: 'default', memoryConsolidate: 'm2', translate: 'default',
     },
     capabilities: { contextCompaction: true, memory: true, personalization: true },
+    chat: { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 },
     ...overrides,
   }
 }
@@ -100,6 +101,7 @@ function applyPatch(base, patch) {
   }
   if (patch.features) Object.assign(next.features, patch.features)
   if (patch.capabilities) Object.assign(next.capabilities, patch.capabilities)
+  if (patch.chat) Object.assign(next.chat, patch.chat)
   return next
 }
 
@@ -198,13 +200,14 @@ beforeEach(() => {
 })
 
 describe('UserSettingsModal', () => {
-  it('renders the three tabs, with 跟随系统 for auto, and saves the language through /api/settings', async () => {
+  it('renders the five tabs, with 跟随系统 for auto, and saves the language through /api/settings', async () => {
     const wrapper = mountSettings()
     expect(wrapper.find('.app-modal-card').exists()).toBe(true)
     expect(wrapper.findAll('.settings-tag').map((tab) => tab.text())).toEqual([
       '通用',
       '个性化',
       '模型',
+      '对话',
       '学习记忆',
     ])
     const select = wrapper.findComponent(NSelect)
@@ -230,6 +233,32 @@ describe('UserSettingsModal', () => {
     await nextTick()
     expect(wrapper.text()).toContain('主题外观')
     expect(wrapper.findComponent(ThemePicker).exists()).toBe(true)
+  })
+
+  it('shows the chat limits on the 对话 tab and saves each valid change as a chat patch', async () => {
+    const wrapper = mountSettings(makeSettings({ chat: { pagesBefore: 2, pagesAfter: 7, maxScreenshots: 3, maxQuotes: 4 } }))
+    await wrapper.find('[data-testid="settings-tab-chat"]').trigger('click')
+    await nextTick()
+    expect(wrapper.text()).toContain('课件上下文范围')
+    const numbers = Object.fromEntries(wrapper.findAllComponents(NInputNumber)
+      .map(input => [input.attributes('data-testid'), input]))
+    expect(Object.keys(numbers)).toEqual([
+      'settings-chat-pagesBefore', 'settings-chat-pagesAfter', 'settings-chat-maxScreenshots', 'settings-chat-maxQuotes',
+    ])
+    expect(numbers['settings-chat-pagesBefore'].props()).toMatchObject({ value: 2, min: 0, max: 20 })
+    expect(numbers['settings-chat-pagesAfter'].props('value')).toBe(7)
+    expect(numbers['settings-chat-maxScreenshots'].props()).toMatchObject({ value: 3, min: 1, max: 10 })
+    expect(numbers['settings-chat-maxQuotes'].props()).toMatchObject({ value: 4, min: 1, max: 20 })
+
+    numbers['settings-chat-maxQuotes'].vm.$emit('update:value', 6)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ chat: { maxQuotes: 6 } })
+    // A cleared field or an unchanged value saves nothing.
+    numbers['settings-chat-pagesBefore'].vm.$emit('update:value', null)
+    numbers['settings-chat-pagesAfter'].vm.$emit('update:value', 7)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenCalledTimes(1)
+    expect(numbers['settings-chat-maxQuotes'].props('value')).toBe(6)
   })
 
   it('lists the configured model rows; only non-default rows can be deleted', async () => {

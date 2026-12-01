@@ -1,7 +1,5 @@
 /** 送进模型的图片（课件页截图、提问附带的截图）：只收 PNG / JPEG，单张不超过 2 MB。 */
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
-/** 一个问题最多附带的截图张数（对话输入框的「截图」；前端 MAX_SCREENSHOTS 与之一致）。 */
-export const MAX_QUESTION_SCREENSHOTS = 3;
 
 export type ImageMediaType = 'image/png' | 'image/jpeg';
 

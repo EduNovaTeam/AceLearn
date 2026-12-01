@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_MODEL, MODEL_FEATURES, type AppSettings, type ModelConfig } from '@/lib/settings';
+import {
+  CHAT_LIMITS, DEFAULT_CHAT_SETTINGS, DEFAULT_MODEL, MODEL_FEATURES, normalizeSettings, type AppSettings, type ModelConfig,
+} from '@/lib/settings';
+import { CHAT_LIMITS as FRONTEND_CHAT_LIMITS, DEFAULT_CHAT_SETTINGS as FRONTEND_CHAT_DEFAULTS } from '../../frontend/src/lib/learning/chat-settings.js';
 import { createTestServer, type TestServer } from './helpers';
 
 let server: TestServer;
@@ -34,6 +37,7 @@ describe('app settings v2', () => {
         memoryExtract: 'default', memoryConsolidate: 'default', translate: 'default',
       },
       capabilities: { contextCompaction: true, memory: true, personalization: true },
+      chat: { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 },
     });
   });
 
@@ -107,6 +111,32 @@ describe('app settings v2', () => {
     }
     const current = await (await server.app.request('/api/settings')).json() as SettingsResponse;
     expect(current.settings.models).toEqual([row()]);
+  });
+
+  it('stores the chat settings within their ranges; the frontend uses the same limits and defaults', async () => {
+    expect(FRONTEND_CHAT_LIMITS).toEqual(CHAT_LIMITS);
+    expect(FRONTEND_CHAT_DEFAULTS).toEqual(DEFAULT_CHAT_SETTINGS);
+    const patched = await put({ chat: { pagesBefore: 0, pagesAfter: 20, maxScreenshots: 10 } });
+    expect(patched.status).toBe(200);
+    const stored = { pagesBefore: 0, pagesAfter: 20, maxScreenshots: 10, maxQuotes: 4 };
+    expect((await patched.json() as SettingsResponse).settings.chat).toEqual(stored);
+
+    for (const chat of [
+      { pagesBefore: -1 }, { pagesAfter: 21 }, { maxScreenshots: 0 }, { maxScreenshots: 11 },
+      { maxQuotes: 21 }, { maxQuotes: 2.5 }, { maxQuotes: '3' }, { other: 1 },
+    ]) {
+      expect((await put({ chat })).status).toBe(400);
+    }
+    expect(await (await put({ chat: { maxScreenshots: 11 } })).json()).toMatchObject({
+      error: '设置无效：chat.maxScreenshots：每个问题的截图上限必须是 1 到 10 之间的整数。',
+    });
+    expect(server.settings.get().chat).toEqual(stored);
+  });
+
+  it('repairs stored chat settings that are missing or out of range with the defaults', () => {
+    expect(normalizeSettings({}).chat).toEqual(DEFAULT_CHAT_SETTINGS);
+    expect(normalizeSettings({ chat: { pagesBefore: 50, pagesAfter: 3, maxScreenshots: 'x', maxQuotes: 20 } }).chat)
+      .toEqual({ pagesBefore: 5, pagesAfter: 3, maxScreenshots: 3, maxQuotes: 20 });
   });
 
   it('defaults every feature to the default model row', () => {

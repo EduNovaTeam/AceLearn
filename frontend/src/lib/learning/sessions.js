@@ -71,7 +71,7 @@ export class SessionCoordinator {
   controller(sessionId, initial, materials) {
     const session = initial.session ?? { id: sessionId, title: initial.workspace?.fileName ?? '' }
     return new LearningController(this.database.scoped(sessionId), {
-      prepare: (snapshot, signal) => materials.prepare(snapshot, signal),
+      prepare: (snapshot, signal, range) => materials.prepare(snapshot, signal, range),
       stream: this.dependencies.stream,
       // 会话可随时改名：每次发送取侧边栏（已刷新）的最新标题，避免服务端标题停留在旧值。
       session: () => this.snapshot.sessions.find(item => item.id === sessionId) ?? session,

@@ -29,9 +29,12 @@ export interface ChatRequest {
   kind: RequestKind;
   input: string;
   currentPage: PageMaterial & { image: string };
-  /** 当前页上下最多 5 页（不含当前页）：explain 会随轮下发；question 只进 read_pages 注册表。 */
+  /**
+   * 当前页前后的页（不含当前页，最多各 20 页）：讲解固定前后 5 页，随轮下发；
+   * 提问按「设置 → 对话」的课件上下文范围，进 read_pages 注册表（关闭工具调用时内联）。
+   */
   nearbyPages: PageMaterial[];
   history: LearningMessage[];
-  /** 随提问发送的截图 id（对话输入框的「截图」，最多 3 张，服务端按会话读取图片）；讲解不带。 */
+  /** 随提问发送的截图 id（对话输入框的「截图」，张数上限见「设置 → 对话」，服务端按会话读取图片）；讲解不带。 */
   attachments?: string[];
 }

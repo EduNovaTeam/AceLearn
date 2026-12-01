@@ -1,5 +1,6 @@
 import { t } from '@/i18n/Index.js'
 import { candidateHistory } from './context.js'
+import { EXPLAIN_CONTEXT_PAGES } from './chat-settings.js'
 import { validPage } from './types.js'
 import { composeInput, storedQuotes } from './quotes.js'
 
@@ -12,7 +13,7 @@ import { composeInput, storedQuotes } from './quotes.js'
  * @typedef {{ workspace: import('./types.js').Workspace|null, messages: import('./types.js').LearningMessage[],
  *   phase: Phase, phases: Record<Lane, Phase>, explainPage: number|null, error: string, ready: boolean }} LearningSnapshot
  *   `phase` 是汇总（任一通道在忙即非 idle），各通道状态看 `phases`；`explainPage` 是正在讲解的页。
- * @typedef {{ prepare(snapshot: Pick<import('./types.js').ChatRequest, 'documentId'|'pageNumber'|'totalPages'|'input'|'kind'>, signal: AbortSignal): Promise<Pick<import('./types.js').ChatRequest, 'currentPage'|'nearbyPages'>>,
+ * @typedef {{ prepare(snapshot: Pick<import('./types.js').ChatRequest, 'documentId'|'pageNumber'|'totalPages'|'input'|'kind'>, signal: AbortSignal, range: { before: number, after: number }): Promise<Pick<import('./types.js').ChatRequest, 'currentPage'|'nearbyPages'>>,
  *   stream(request: import('./types.js').ChatRequest, signal: AbortSignal, text: (content: string) => void): Promise<void>,
  *   session?(): { id: string, title?: string }|null }} GenerationDependencies
  */
@@ -192,9 +193,10 @@ export class LearningController {
   /**
    * @param {string} text
    * @param {'question'|'explain'} kind
-   * @param {{ page?: number, quotes?: import('./quotes.js').Quote[], attachments?: string[] }} [options]
+   * @param {{ page?: number, quotes?: import('./quotes.js').Quote[], attachments?: string[], range?: { before: number, after: number } }} [options]
    *   page defaults to the focused page; quotes are stored with the question and prepended to its model input;
-   *   attachments are the ids of uploaded screenshots, stored with the question and sent to the model with it.
+   *   attachments are the ids of uploaded screenshots, stored with the question and sent to the model with it;
+   *   range is how many pages before / after the page go along with a question (「设置 → 对话」; explanations use 5 / 5).
    */
   async send(text, kind = 'question', options = {}) {
     const workspace = this.snapshot.workspace
@@ -205,7 +207,8 @@ export class LearningController {
     const quotes = kind === 'question' ? storedQuotes(options.quotes) : []
     const attachments = kind === 'question' ? [...(options.attachments ?? [])] : []
     const input = composeInput(text, quotes)
-    if (!text || input.length > 4000) {
+    // The composer caps the question at 4000 characters; quotes come on top of that (the server bounds the total).
+    if (!text || text.length > 4000) {
       this.reportError(t('workbench.invalidQuestion'))
       return
     }
@@ -240,7 +243,7 @@ export class LearningController {
       if (!this.isCurrent(request)) return
       this.publish({ messages: [...this.records] })
       const snapshot = { documentId: workspace.documentId, pageNumber: page, totalPages: workspace.totalPages, input, kind }
-      const material = await this.dependencies.prepare(snapshot, request.abort.signal)
+      const material = await this.dependencies.prepare(snapshot, request.abort.signal, kind === 'explain' ? EXPLAIN_CONTEXT_PAGES : options.range)
       if (!this.isCurrent(request)) return
       this.publishLane(kind, 'submitted')
       const session = this.dependencies.session?.() ?? this.session

@@ -194,16 +194,28 @@ describe('questions and quotes', () => {
     expect(vi.mocked(deps.stream).mock.calls[1][0].pageNumber).toBe(2)
   })
 
-  it('rejects empty questions and questions whose composed input exceeds 4000 characters', async () => {
+  it('rejects empty questions and questions over 4000 characters; quotes come on top of that limit', async () => {
     const { controller, dependencies: deps } = await setup()
     await controller.send('   ')
-    expect(controller.getSnapshot().error).toBe('请输入 1～4000 字的问题（含引用内容）。')
+    expect(controller.getSnapshot().error).toBe('请输入 1～4000 字的问题。')
     expect(controller.getSnapshot().messages).toEqual([])
 
-    await controller.send('问题', 'question', { quotes: [{ ...quote, text: 'x'.repeat(4000) }] })
-    expect(controller.getSnapshot().error).toBe('请输入 1～4000 字的问题（含引用内容）。')
+    await controller.send('x'.repeat(4001))
+    expect(controller.getSnapshot().error).toBe('请输入 1～4000 字的问题。')
     expect(controller.getSnapshot().messages).toEqual([])
     expect(deps.stream).not.toHaveBeenCalled()
+
+    const quotes = Array.from({ length: 8 }, (_, index) => ({ ...quote, id: `q${index}`, start: index * 600, text: 'x'.repeat(600) }))
+    await controller.send('y'.repeat(4000), 'question', { quotes })
+    expect(deps.stream).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(deps.stream).mock.calls[0][0].input).toBe(composeInput('y'.repeat(4000), quotes))
+  })
+
+  it('prepares a question with the courseware range it is given and an explanation with 5 pages on each side', async () => {
+    const { controller, dependencies: deps } = await setup()
+    await controller.send('问题', 'question', { range: { before: 2, after: 0 } })
+    await controller.explainPage(1)
+    expect(vi.mocked(deps.prepare).mock.calls.map(call => call[2])).toEqual([{ before: 2, after: 0 }, { before: 5, after: 5 }])
   })
 
   it('binds questions to the focused page and filters history across pages', async () => {
