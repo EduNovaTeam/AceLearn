@@ -1,7 +1,7 @@
 {
   "name": "deckrush",
   "productName": "DeckRush",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Local, single-user courseware speed reader: page-by-page explanations and page-bound Q&A for PDF, PPTX and DOCX.",
   "license": "AGPL-3.0-only",
   "homepage": "https://github.com/EduNovaTeam/DeckRush",
