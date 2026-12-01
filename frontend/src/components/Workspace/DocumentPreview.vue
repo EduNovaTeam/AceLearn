@@ -121,7 +121,7 @@
             type="primary"
             round
             data-testid="explain-page"
-            :disabled="disabled || generating"
+            :disabled="disabled"
             @click="explain(explainSlot.page)"
           >
             <template #icon><n-icon :component="SparklesOutline" /></template>
@@ -210,8 +210,6 @@ const props = defineProps({
   document: { type: Object, required: true },
   /** Pages that have (or are generating) an explanation: no 「讲解本页」 on hover. */
   explained: { type: Set, default: () => new Set() },
-  /** An explanation is being generated (the explain lane is busy). */
-  generating: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
   /** The explanation column is shown (「设置 → 阅读」): otherwise there is no 「讲解本页」 on hover. */
   explainable: { type: Boolean, default: true },

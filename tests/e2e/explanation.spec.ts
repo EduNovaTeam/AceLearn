@@ -67,7 +67,7 @@ test('hovering a page explains it into the left panel: spinner, content, kept af
   expect((await provider(page)).requests).toHaveLength(1);
 });
 
-test('the left panel follows the focused page and explains it from its own button', async ({ page }) => {
+test('the left panel follows the focused page; several pages are explained at once, also from the page list', async ({ page }) => {
   await page.request.get('http://127.0.0.1:4010/feedback');
   await uploadDocument(page, { name: '跟随.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Follow') });
 
@@ -77,35 +77,47 @@ test('the left panel follows the focused page and explains it from its own butto
   await page.getByTestId('explanation-start').click();
   await expect(panel(page).getByTestId('explanation-spinner')).toBeVisible();
 
-  // 讲解第 2 页时滚到第 3 页：讲解区换成第 3 页（未讲解，入口禁用），并提示第 2 页仍在生成。
+  // 讲解第 2 页时滚到第 3 页：讲解区换成第 3 页，它也可以同时讲解；不再提示别的页在生成。
   await scrollToPage(page, 3);
   await expect(panel(page)).toHaveAttribute('data-page', '3');
-  await expect(page.getByTestId('explanation-start')).toBeDisabled();
-  const elsewhere = page.getByTestId('explanation-elsewhere');
-  await expect(elsewhere).toContainText('第 2 页讲解生成中');
-  // 点提示回到第 2 页。
-  await elsewhere.click();
+  await expect(page.getByTestId('explanation-elsewhere')).toHaveCount(0);
+  await expect(page.getByTestId('explanation-start')).toBeEnabled();
+  await page.getByTestId('explanation-start').click();
+  await expect(panel(page).getByTestId('explanation-spinner')).toBeVisible();
+
+  // 右上角的页面列表：讲解中的页转圈，没有讲解的页置灰并提供生成。
+  await page.getByTestId('explanation-pages').click();
+  const items = page.getByTestId('explanation-page-item');
+  await expect(items).toHaveCount(3);
+  await expect(items.nth(0)).toHaveAttribute('data-state', 'none');
+  await expect(items.nth(1)).toHaveAttribute('data-state', 'busy');
+  await expect(items.nth(2)).toHaveAttribute('data-state', 'busy');
+  await expect(items.nth(2)).toHaveClass(/is-current/);
+  // 第 1 页从列表生成：三页同时在讲。
+  await items.nth(0).getByTestId('explanation-page-action').click();
+  await expect(items.nth(0)).toHaveAttribute('data-state', 'busy');
+  await expect.poll(async () => (await provider(page)).requests.length).toBe(3);
+  for (const index of [0, 1, 2]) await expect(items.nth(index)).toHaveAttribute('data-state', 'done', { timeout: 15_000 });
+
+  // 点列表里的页名回到第 2 页；各页的讲解互不覆盖。
+  await items.nth(1).locator('.page-menu-label').click();
+  await expect(page.getByTestId('explanation-page-menu')).toBeHidden();
   await expect(page.getByTestId('page-focus')).toHaveAttribute('data-page', '2');
   await expect(panel(page)).toHaveAttribute('data-page', '2');
-  await expect(panel(page).getByTestId('explanation-message')).toHaveAttribute('data-status', 'completed', { timeout: 15_000 });
-  await expect(page.getByTestId('explanation-elsewhere')).toHaveCount(0);
-
-  // 第 1 页仍是空的；讲解 2 次后各页互不覆盖。
-  await scrollToPage(page, 1);
-  await expect(panel(page)).toHaveAttribute('data-page', '1');
-  await expect(page.getByTestId('explanation-empty')).toBeVisible();
-  await page.getByTestId('explanation-start').click();
-  await expect(panel(page).getByTestId('explanation-message')).toHaveAttribute('data-status', 'completed', { timeout: 15_000 });
-  await scrollToPage(page, 2);
-  await expect(panel(page)).toHaveAttribute('data-page', '2');
   await expect(panel(page).getByTestId('explanation-message')).toHaveCount(1);
+  await expect(panel(page).getByTestId('explanation-message')).toHaveAttribute('data-status', 'completed');
+
+  // 已有讲解的页从列表重新生成：旧讲解保留为正式版本，新的一份生成后替换它。
+  await page.getByTestId('explanation-pages').click();
+  await items.nth(1).getByTestId('explanation-page-action').click();
+  await expect(items.nth(1)).toHaveAttribute('data-state', 'busy');
+  await expect(items.nth(1)).toHaveAttribute('data-state', 'done', { timeout: 15_000 });
 
   await expect(page.getByTestId('message')).toHaveCount(0);
   const state = await provider(page);
-  expect(state.requests).toHaveLength(2);
+  expect(state.requests).toHaveLength(4);
   expect(state.requests.every(request => lastText(request).trimEnd().endsWith('讲解本页'))).toBe(true);
-  expect(lastText(state.requests[0])).toContain('【课件材料：第 2 页】');
-  expect(lastText(state.requests[1])).toContain('【课件材料：第 1 页】');
+  expect(state.requests.map(request => /【课件材料：第 (\d) 页】/.exec(lastText(request))?.[1])).toEqual(['2', '3', '1', '2']);
 });
 
 test('explaining a page while the explanation panel is collapsed opens it on that page', async ({ page }) => {

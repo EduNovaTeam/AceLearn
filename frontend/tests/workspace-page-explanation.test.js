@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { locale } from '@/i18n/Index.js'
 import PageExplanation from '@/components/Workspace/PageExplanation.vue'
 
@@ -23,7 +23,9 @@ const message = (overrides = {}) => ({
   id: 'm1', role: 'assistant', kind: 'explain', pageNumber: 2, status: 'completed', content: '这一页讲解', ...overrides,
 })
 const panel = (wrapper) => wrapper.find('[data-testid="page-explanation"]')
-const buttons = (wrapper) => wrapper.findAll('button').map(button => button.text())
+/** Buttons in the panel body (the header always has the page list). */
+const body = (wrapper) => wrapper.find('[data-testid="explanation-scroll"]')
+const buttons = (wrapper) => body(wrapper).findAll('button').map(button => button.text())
 
 describe('PageExplanation', () => {
   it('offers 「讲解本页」 for the focused page when it was never explained', async () => {
@@ -43,7 +45,7 @@ describe('PageExplanation', () => {
     expect(panel(wrapper).attributes('aria-busy')).toBe('true')
     expect(wrapper.find('[data-testid="explanation-spinner"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="explanation-message"]').exists()).toBe(false)
-    expect(wrapper.findAll('button')).toHaveLength(0)
+    expect(body(wrapper).findAll('button')).toHaveLength(0)
   })
 
   it('renders the answer text as a quote source without actions', () => {
@@ -56,7 +58,7 @@ describe('PageExplanation', () => {
     expect(article.attributes('data-quote-message')).toBe('m1')
     expect(article.text()).toContain('这一页讲解')
     expect(panel(wrapper).attributes('aria-busy')).toBe('false')
-    expect(wrapper.findAll('button')).toHaveLength(0)
+    expect(body(wrapper).findAll('button')).toHaveLength(0)
   })
 
   it('keeps streaming text instead of the spinner once the first token arrived', () => {
@@ -66,7 +68,7 @@ describe('PageExplanation', () => {
     expect(articles).toHaveLength(1)
     expect(articles[0].attributes('data-status')).toBe('pending')
     expect(wrapper.text()).toContain('正在讲解')
-    expect(wrapper.findAll('button')).toHaveLength(0)
+    expect(body(wrapper).findAll('button')).toHaveLength(0)
   })
 
   it('offers a retry when only a failed draft exists', async () => {
@@ -97,7 +99,7 @@ describe('PageExplanation', () => {
     expect(articles[0].text()).toContain('正式讲解')
     expect(articles[0].classes()).not.toContain('is-draft')
     expect(articles[1].classes()).toContain('is-draft')
-    expect(wrapper.findAll('button')).toHaveLength(0)
+    expect(body(wrapper).findAll('button')).toHaveLength(0)
   })
 
   it('shows the stopped status on a stopped explanation', () => {
@@ -107,14 +109,31 @@ describe('PageExplanation', () => {
     expect(wrapper.text()).toContain('已停止')
   })
 
-  it('points to another page whose explanation is being generated', async () => {
-    const wrapper = mountPanel(null, { explainingPage: 5, disabled: true })
-    const link = wrapper.find('[data-testid="explanation-elsewhere"]')
-    expect(link.text()).toContain('第 5 页讲解生成中')
-    await link.trigger('click')
-    expect(wrapper.emitted('reveal-page')).toEqual([[5]])
+  it('lists every page at the top right: explained pages regenerate, the others are greyed and generate', async () => {
+    const pages = [
+      { page: 1, label: '第 1 页', state: 'done' },
+      { page: 2, label: '第 2 页', state: 'none' },
+      { page: 3, label: '第 3 页', state: 'busy' },
+    ]
+    const wrapper = mountPanel(null, { pages })
+    await wrapper.find('[data-testid="explanation-pages"]').trigger('click')
+    await flushPromises()
+    const rows = [...document.querySelectorAll('[data-testid="explanation-page-item"]')]
+    expect(rows.map(row => [row.dataset.page, row.dataset.state, row.textContent.trim()])).toEqual([
+      ['1', 'done', '第 1 页'], ['2', 'none', '第 2 页'], ['3', 'busy', '第 3 页'],
+    ])
+    expect(rows[1].classList).toContain('is-none')
+    expect(rows[1].classList).toContain('is-current')
+    // The page being explained shows a spinner instead of an action.
+    expect(rows[2].querySelector('[data-testid="explanation-page-action"]')).toBeNull()
+    expect(rows[2].querySelector('[data-testid="explanation-page-busy"]')).not.toBeNull()
+    expect(rows[0].querySelector('[data-testid="explanation-page-action"]').getAttribute('aria-label')).toBe('重新讲解「第 1 页」')
+    expect(rows[1].querySelector('[data-testid="explanation-page-action"]').getAttribute('aria-label')).toBe('讲解「第 2 页」')
 
-    await wrapper.setProps({ explainingPage: 2, presentation: { formal: null, draft: null, busy: true } })
-    expect(wrapper.find('[data-testid="explanation-elsewhere"]').exists()).toBe(false)
+    rows[0].querySelector('[data-testid="explanation-page-action"]').click()
+    rows[1].querySelector('[data-testid="explanation-page-action"]').click()
+    expect(wrapper.emitted('explain')).toEqual([[1], [2]])
+    rows[2].querySelector('.page-menu-label').click()
+    expect(wrapper.emitted('reveal-page')).toEqual([[3]])
   })
 })

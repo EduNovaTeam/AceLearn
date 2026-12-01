@@ -1,0 +1,164 @@
+<!--
+  The explanation column's title as a dropdown: 「第 n 页讲解」 with an arrow right after it opens the list of every
+  page of the document (for Markdown, every heading section). Pages with an explanation read normally and offer
+  regenerate; pages without one are greyed and offer generate; pages being explained show a spinner. Several pages
+  can be explained at the same time. Clicking a page's name scrolls the preview to it.
+-->
+<template>
+  <n-popover
+    v-model:show="open"
+    trigger="click"
+    placement="bottom-start"
+    :show-arrow="false"
+    raw
+    @update:show="onShow"
+  >
+    <template #trigger>
+      <button
+        type="button"
+        class="page-menu-trigger"
+        :class="{ open }"
+        data-testid="explanation-pages"
+        aria-haspopup="menu"
+        :aria-expanded="open"
+        :title="t('explanation.pages')"
+      >
+        <span class="page-menu-title" data-testid="explanation-title">{{ title }}</span>
+        <n-icon :size="14" :component="ChevronDownOutline" class="page-menu-arrow" />
+      </button>
+    </template>
+    <div ref="listEl" class="page-menu" role="menu" data-testid="explanation-page-menu">
+      <div
+        v-for="item in pages"
+        :key="item.page"
+        class="page-menu-row"
+        :class="[`is-${item.state}`, { 'is-current': item.page === current }]"
+        role="none"
+        data-testid="explanation-page-item"
+        :data-page="item.page"
+        :data-state="item.state"
+      >
+        <button
+          type="button"
+          class="page-menu-label"
+          role="menuitem"
+          :style="item.indent ? { paddingLeft: `${10 + item.indent * 14}px` } : null"
+          :title="item.label"
+          @click="reveal(item.page)"
+        >{{ item.label }}</button>
+        <n-spin v-if="item.state === 'busy'" :size="14" class="page-menu-spin" data-testid="explanation-page-busy" />
+        <n-button
+          v-else
+          quaternary
+          circle
+          size="tiny"
+          class="page-menu-action"
+          data-testid="explanation-page-action"
+          :disabled="disabled"
+          :aria-label="item.state === 'done' ? t('explanation.regenerate', { label: item.label }) : t('explanation.generate', { label: item.label })"
+          :title="item.state === 'done' ? t('explanation.regenerateShort') : t('explanation.generateShort')"
+          @click="emit('explain', item.page)"
+        >
+          <template #icon><n-icon :size="14" :component="item.state === 'done' ? RefreshOutline : SparklesOutline" /></template>
+        </n-button>
+      </div>
+    </div>
+  </n-popover>
+</template>
+
+<script setup>
+import { nextTick, ref } from 'vue'
+import { NButton, NIcon, NPopover, NSpin } from 'naive-ui'
+import { ChevronDownOutline, RefreshOutline, SparklesOutline } from '@vicons/ionicons5'
+import { t } from '@/i18n/Index.js'
+
+defineProps({
+  /** The column title (「第 n 页讲解」), shown as the dropdown's face. */
+  title: { type: String, required: true },
+  /** [{ page, label, state: 'done'|'busy'|'none', indent? }] in document order. */
+  pages: { type: Array, required: true },
+  /** The focused page (marked, and scrolled into view when the list opens). */
+  current: { type: Number, default: 0 },
+  disabled: { type: Boolean, default: false },
+})
+const emit = defineEmits(['explain', 'reveal-page'])
+
+const open = ref(false)
+const listEl = ref(null)
+
+async function onShow(shown) {
+  if (!shown) return
+  await nextTick()
+  const row = listEl.value?.querySelector('.page-menu-row.is-current')
+  if (row && listEl.value) listEl.value.scrollTop = row.offsetTop - (listEl.value.clientHeight - row.offsetHeight) / 2
+}
+
+function reveal(page) {
+  open.value = false
+  emit('reveal-page', page)
+}
+</script>
+
+<style scoped>
+.page-menu-trigger {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0 0 0 -6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.page-menu-trigger:hover,
+.page-menu-trigger.open { background: var(--nw-bg-alt); }
+.page-menu-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.page-menu-arrow { flex: 0 0 auto; color: var(--nw-text-secondary); transition: transform 160ms ease; }
+.page-menu-trigger.open .page-menu-arrow { transform: rotate(180deg); }
+.page-menu {
+  width: 280px;
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--nw-border-soft);
+  border-radius: var(--nw-radius-md, 12px);
+  background: var(--nw-bg-elevated);
+  box-shadow: 0 12px 32px var(--nw-shadow, rgba(15, 23, 42, 0.16));
+}
+.page-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding-right: 4px;
+  border-radius: 8px;
+}
+.page-menu-row:hover { background: var(--nw-bg-alt); }
+.page-menu-row.is-current { background: color-mix(in srgb, var(--nw-primary, #2563eb) 10%, transparent); }
+.page-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 10px;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: var(--nw-text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.page-menu-row.is-none .page-menu-label { color: var(--nw-text-tertiary); }
+.page-menu-action { flex: 0 0 auto; color: var(--nw-text-secondary); }
+.page-menu-row.is-none .page-menu-action { color: var(--nw-text-tertiary); }
+.page-menu-spin { flex: 0 0 auto; margin: 0 5px; }
+</style>

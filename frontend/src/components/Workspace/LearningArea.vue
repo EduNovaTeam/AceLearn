@@ -26,8 +26,8 @@
         ref="explanation"
         :page="workspace.currentPage"
         :presentation="presentations.get(workspace.currentPage) ?? null"
-        :explaining-page="explaining ? snapshot.explainPage : null"
-        :disabled="disabled || explaining"
+        :pages="explanationPages"
+        :disabled="disabled"
         @explain="onExplain"
         @reveal-page="revealPage"
       />
@@ -37,7 +37,6 @@
       :workspace="workspace"
       :document="app.document"
       :explained="explainedPages"
-      :generating="explaining"
       :explainable="columns.explanation"
       :disabled="disabled"
       :translator="translator"
@@ -151,10 +150,10 @@ const controller = props.app.controller
 const snapshot = useExternalStore(() => props.app.controller)
 const workspace = computed(() => snapshot.value.workspace)
 const disabled = computed(() => props.app.busy || !props.app.ready)
-/** 各通道的生成状态：讲解只锁讲解入口；提问只锁打开的对话的发送，其它对话可以同时回答。 */
+/** 各通道的生成状态：每页讲解各自独立（可同时生成多页）；提问只锁打开的对话的发送，其它对话可以同时回答。 */
 const asking = computed(() => snapshot.value.phases.question !== 'idle')
 const answering = computed(() => Object.keys(snapshot.value.questionPhases).length > 0)
-const explaining = computed(() => snapshot.value.phases.explain !== 'idle')
+const explaining = computed(() => Object.keys(snapshot.value.explainPhases).length > 0)
 /** The open conversation's questions and answers (explanations live in the left column). */
 const conversationMessages = computed(() => snapshot.value.messages
   .filter(message => message.kind === 'question' && message.conversationId === snapshot.value.conversationId))
@@ -188,20 +187,30 @@ const layout = computed(() => panelLayout(areaWidth.value, props.app.explanation
 /** Pages with an explanation (finished, unfinished or being generated). */
 const presentations = computed(() => {
   const current = snapshot.value, documentId = current.workspace.documentId
-  const generating = current.phases.explain !== 'idle' ? current.explainPage : null
+  const generating = new Set(Object.keys(current.explainPhases).map(Number))
   const pages = new Set(current.messages
     .filter(item => item.kind === 'explain' && item.role === 'assistant' && item.documentId === documentId)
     .map(item => item.pageNumber))
-  if (generating) pages.add(generating)
+  for (const page of generating) pages.add(page)
   const map = new Map()
   for (const page of pages) {
     const { formal, draft } = pageExplanation(current.messages, documentId, page)
-    const busy = page === generating
+    const busy = generating.has(page)
     if (formal || draft || busy) map.set(page, { formal, draft, busy })
   }
   return map
 })
 const explainedPages = computed(() => new Set(presentations.value.keys()))
+/** The explanation column's page list: explained pages read normally, the others are greyed. */
+const explanationPages = computed(() => Array.from({ length: workspace.value.totalPages }, (_, index) => {
+  const page = index + 1
+  const presentation = presentations.value.get(page)
+  return {
+    page,
+    label: t('explanation.pageLabel', { page }),
+    state: presentation?.busy ? 'busy' : presentation ? 'done' : 'none',
+  }
+}))
 
 function onExplain(page) {
   void controller.explainPage(page)

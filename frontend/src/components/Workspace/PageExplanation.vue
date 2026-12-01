@@ -2,8 +2,10 @@
   Explanation panel content (left column of the learning area): the explanation
   of the focused page only. Scrolling or jumping to another page in the preview
   switches it. While waiting for the first token the body shows a centred
-  spinner; a page without an explanation offers 「讲解本页」. The text is a quote
-  source like the pages (LearningArea turns a finished selection into a quote).
+  spinner; a page without an explanation offers 「讲解本页」. The page list at the
+  top right explains (or re-explains) any page; several pages can be explained
+  at once. The text is a quote source like the pages (LearningArea turns a
+  finished selection into a quote).
 -->
 <template>
   <section
@@ -11,11 +13,18 @@
     data-testid="page-explanation"
     :data-page="page"
     :aria-busy="busy"
-    :aria-label="t('explanation.title', { page })"
+    :aria-label="heading"
   >
     <header class="page-explanation-head">
       <n-icon :size="15" :component="SparklesOutline" class="page-explanation-head-icon" />
-      <span class="page-explanation-title" data-testid="explanation-title">{{ t('explanation.title', { page }) }}</span>
+      <ExplanationPageMenu
+        :title="heading"
+        :pages="pages"
+        :current="page"
+        :disabled="disabled"
+        @explain="(target) => emit('explain', target)"
+        @reveal-page="(target) => emit('reveal-page', target)"
+      />
     </header>
     <div ref="scrollEl" class="page-explanation-scroll" data-testid="explanation-scroll">
       <div v-if="waiting" class="page-explanation-spinner">
@@ -58,17 +67,6 @@
           {{ t('explanation.start') }}
         </n-button>
       </div>
-      <n-button
-        v-if="explainingPage && explainingPage !== page"
-        text
-        size="small"
-        class="page-explanation-elsewhere"
-        data-testid="explanation-elsewhere"
-        @click="emit('reveal-page', explainingPage)"
-      >
-        <template #icon><n-spin :size="12" /></template>
-        {{ t('explanation.elsewhere', { page: explainingPage }) }}
-      </n-button>
     </div>
   </section>
 </template>
@@ -81,17 +79,22 @@ import { t } from '@/i18n/Index.js'
 import { normalizeMathDelimiters } from '@/lib/learning/math-delimiters.js'
 import { resolveQuote } from '@/lib/learning/quotes.js'
 import MarkdownContent from './MarkdownContent.vue'
+import ExplanationPageMenu from './ExplanationPageMenu.vue'
 
 const props = defineProps({
   /** The focused page. */
   page: { type: Number, required: true },
+  /** Panel heading; defaults to 「第 n 页讲解」. */
+  title: { type: String, default: '' },
   /** { formal, draft, busy } of the focused page, or null when it was never explained. */
   presentation: { type: Object, default: null },
-  /** Page whose explanation is being generated (any page), or null. */
-  explainingPage: { type: Number, default: null },
+  /** Every page for the page list: [{ page, label, state, indent? }]. */
+  pages: { type: Array, default: () => [] },
   disabled: { type: Boolean, default: false },
 })
 const emit = defineEmits(['explain', 'reveal-page'])
+
+const heading = computed(() => props.title || t('explanation.title', { page: props.page }))
 
 const scrollEl = ref(null)
 
@@ -154,7 +157,6 @@ defineExpose({ revealQuote })
   font-weight: 600;
 }
 .page-explanation-head-icon { flex: 0 0 auto; color: var(--nw-primary); }
-.page-explanation-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .page-explanation-scroll {
   position: relative;
   display: flex;
@@ -181,16 +183,4 @@ defineExpose({ revealQuote })
 .page-explanation-status { margin: 6px 0 0; font-size: 12px; color: var(--nw-warning); }
 .page-explanation-error { margin: 6px 0 0; font-size: 12px; color: var(--nw-danger); }
 .page-explanation-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
-/* Another page is being explained: a quiet link at the bottom of the panel. */
-.page-explanation-elsewhere {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  margin: 16px auto 0;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--nw-bg-alt);
-  color: var(--nw-text-secondary);
-  font-size: 12px;
-}
 </style>

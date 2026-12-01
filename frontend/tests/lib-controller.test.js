@@ -283,11 +283,37 @@ describe('generation lifecycle', () => {
     vi.mocked(store.messages).mockImplementationOnce(() => gate.promise)
     const sending = controller.send('讲解本页', 'explain')
     expect(controller.getSnapshot()).toMatchObject({
-      phase: 'preparing', phases: { explain: 'preparing', question: 'idle' }, explainPage: 1, messages: [],
+      phase: 'preparing', phases: { explain: 'preparing', question: 'idle' }, explainPhases: { 1: 'preparing' }, messages: [],
     })
     gate.resolve()
     await sending
-    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', phases: { explain: 'idle', question: 'idle' }, explainPage: null })
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', phases: { explain: 'idle', question: 'idle' }, explainPhases: {} })
+  })
+
+  it('explains several pages at the same time, one request per page; stopping one page leaves the others running', async () => {
+    const gates = new Map([[1, deferred()], [2, deferred()]])
+    const { controller, dependencies: deps } = await setup({
+      stream: vi.fn(async (request, signal, text) => {
+        await Promise.race([gates.get(request.pageNumber).promise, new Promise(resolve => signal.addEventListener('abort', resolve))])
+        text(`第 ${request.pageNumber} 页讲解`)
+      }),
+    })
+    const first = controller.explainPage(1)
+    const second = controller.explainPage(2)
+    await vi.waitFor(() => expect(controller.getSnapshot().explainPhases).toEqual({ 1: 'submitted', 2: 'submitted' }))
+    // The same page is busy: a second request for it is ignored.
+    await controller.explainPage(1)
+    expect(deps.stream).toHaveBeenCalledTimes(2)
+
+    await controller.stop('explain', 1)
+    await first
+    expect(controller.getSnapshot().explainPhases).toEqual({ 2: 'submitted' })
+    gates.get(2).resolve()
+    await second
+    const lectures = controller.getSnapshot().messages.filter(message => message.kind === 'explain' && message.role === 'assistant')
+    expect(lectures.map(message => [message.pageNumber, message.status])).toEqual([[1, 'stopped'], [2, 'completed']])
+    expect(lectures[1].content).toBe('第 2 页讲解')
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', explainPhases: {} })
   })
 
   it('keeps explanation and question lanes independent: asking, answering and stopping while a page is explained', async () => {
@@ -437,7 +463,7 @@ describe('generation lifecycle', () => {
     await controller.send('讲解本页', 'explain')
     expect(deps.stream).not.toHaveBeenCalled()
     expect(controller.getSnapshot()).toMatchObject({
-      phase: 'idle', phases: { explain: 'idle' }, explainPage: null, error: '页面材料准备失败',
+      phase: 'idle', phases: { explain: 'idle' }, explainPhases: {}, error: '页面材料准备失败',
     })
     expect(controller.getSnapshot().messages[1].status).toBe('error')
   })

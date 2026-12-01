@@ -32,7 +32,7 @@ vi.mock('@/composables/useAppSettings.js', async () => {
 vi.mock('@/components/Workspace/DocumentPreview.vue', () => ({
   default: {
     name: 'DocumentPreviewStub',
-    props: ['workspace', 'title', 'document', 'explained', 'generating', 'explainable', 'disabled'],
+    props: ['workspace', 'title', 'document', 'explained', 'explainable', 'disabled'],
     emits: ['explain', 'focus', 'rendered'],
     setup(props, { expose }) {
       expose({ revealPage: vi.fn(async () => true), revealQuote: vi.fn(async () => null) })
@@ -321,26 +321,31 @@ describe('LearningArea explanations', () => {
     await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
     await nextTick()
 
-    expect(preview(wrapper).props('generating')).toBe(false)
     expect(wrapper.find('[data-testid="explanation-start"]').attributes('disabled')).toBeUndefined()
     expect(wrapper.find('[data-testid="composer-send"]').attributes('aria-label')).toBe('停止回答')
     await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
     expect(wrapper.find('[data-testid="composer-send"]').attributes('aria-label')).not.toBe('停止回答')
   })
 
-  it('an explanation in progress locks only the explanation entries; the composer can still send', async () => {
+  it('another page being explained leaves the focused page explainable and the composer free; the page list shows it busy', async () => {
     const { coordinator } = await setup()
     const wrapper = await mountArea(coordinator)
 
     preview(wrapper).vm.$emit('explain', 2)
     await nextTick()
-    expect(preview(wrapper).props('generating')).toBe(true)
-    // The focused page (1) waits; the panel points at the page being explained.
-    expect(wrapper.find('[data-testid="explanation-start"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[data-testid="explanation-elsewhere"]').text()).toContain('第 2 页')
+    expect(preview(wrapper).props('explained').has(2)).toBe(true)
+    // The focused page (1) can be explained at the same time; nothing points at page 2 from the panel body.
+    expect(wrapper.find('[data-testid="explanation-start"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="explanation-elsewhere"]').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'PageExplanation' }).props('pages').map(item => item.state))
+      .toEqual(['none', 'busy', 'none', 'none', 'none'])
     expect(wrapper.find('[data-testid="composer-send"]').attributes('aria-label')).not.toBe('停止回答')
+    await wrapper.find('[data-testid="explanation-start"]').trigger('click')
     await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
-    expect(preview(wrapper).props('generating')).toBe(false)
+    expect(messagesOf(coordinator).filter(message => message.kind === 'explain' && message.role === 'assistant')
+      .map(message => message.pageNumber).sort()).toEqual([1, 2])
+    expect(wrapper.findComponent({ name: 'PageExplanation' }).props('pages').map(item => item.state))
+      .toEqual(['done', 'done', 'none', 'none', 'none'])
   })
 })
 
