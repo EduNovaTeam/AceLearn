@@ -259,6 +259,17 @@ describe('POST /api/chat', () => {
     expect(parts.some(part => part.type === 'image_url')).toBe(false);
   });
 
+  it('explains a Markdown section from its text alone, without a page image', async () => {
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('讲解'), chunk({}, 'stop'), DONE]));
+    await configure(stub.url);
+    const response = await chat(payload({ kind: 'explain', input: '讲解本页', currentPage: { pageNumber: 2, text: '## 小节\n正文' } }));
+    expect(await response.text()).toContain('讲解');
+    const parts = lastUserParts(requestBody(0));
+    expect(imagesOf(parts)).toEqual([]);
+    expect(textOf(parts)).toContain('【课件材料：第 2 页】\n## 小节\n正文');
+    expect(textOf(parts)).not.toContain('【图片');
+  });
+
   it('applies reasoning effort and the DeepSeek thinking switch from settings', async () => {
     stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('好的'), chunk({}, 'stop'), DONE]));
     server.settings.patch({ models: [modelRow({ baseUrl: stub.url, apiKey: 'test-key', model: 'deepseek-chat', reasoningEffort: 'high' })] });

@@ -22,7 +22,7 @@
       text
       class="quote-chip-open"
       :title="quote.text"
-      :aria-label="pinned ? t('chat.backToPage', { page: quote.page }) : t('chat.openQuote', { text: label })"
+      :aria-label="pinned ? t('chat.backTo', { label: pageLabel(quote.page) }) : t('chat.openQuote', { text: label })"
       @click="emit('open', quote)"
     >
       <template #icon><n-icon :size="14" :component="pinned ? DocumentTextOutline : ChatbubbleEllipsesOutline" /></template>
@@ -47,6 +47,7 @@ import { NButton, NIcon } from 'naive-ui'
 import { ChatbubbleEllipsesOutline, CloseOutline, DocumentTextOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
 import { quoteLabel } from '@/lib/learning/quotes.js'
+import { usePageLabel } from '@/lib/learning/page-label.js'
 
 const props = defineProps({
   quote: { type: Object, required: true },
@@ -58,6 +59,7 @@ const props = defineProps({
 const emit = defineEmits(['open', 'remove'])
 
 const label = computed(() => quoteLabel(props.quote.text))
+const pageLabel = usePageLabel()
 </script>
 
 <style scoped>

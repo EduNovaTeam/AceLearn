@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -126,6 +126,41 @@ describe('learning storage routes', () => {
       // Deleting the session never touches the user's file.
       expect((await server.app.request(`/api/learning/sessions/${meta.id}`, { method: 'DELETE' })).status).toBe(200);
       expect(readFileSync(moved)).toEqual(Buffer.from(pdfBytes('moved')));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('opens Markdown files by path and serves the images next to them', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'deckrush-markdown-'));
+    try {
+      const notes = join(folder, '笔记.md');
+      writeFileSync(notes, '# 标题\n![图](images/图 1.png)\n');
+      mkdirSync(join(folder, 'images'));
+      writeFileSync(join(folder, 'images', '图 1.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      writeFileSync(join(folder, 'secret.txt'), 'not an image');
+      const meta = { id: randomUUID(), documentId: randomUUID(), title: '笔记.md', fileName: '笔记.md', fileType: 'md', totalPages: 1 };
+      const create = (body: unknown) => server.app.request('/api/learning/sessions', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      expect((await create({ session: meta, filePath: notes })).status).toBe(200);
+      const file = await server.app.request(`/api/learning/sessions/${meta.id}/file`);
+      expect(file.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+      expect(await file.text()).toBe('# 标题\n![图](images/图 1.png)\n');
+
+      const asset = (src: string) => server.app.request(`/api/learning/sessions/${meta.id}/asset?src=${encodeURIComponent(src)}`);
+      for (const src of ['images/图 1.png', 'images/%E5%9B%BE%201.png', './images/图 1.png?raw']) {
+        const image = await asset(src);
+        expect(image.status).toBe(200);
+        expect(image.headers.get('content-type')).toBe('image/png');
+      }
+      // Only images, and only files that exist.
+      expect((await asset('secret.txt')).status).toBe(404);
+      expect((await asset('images/none.png')).status).toBe(404);
+
+      // A binary file is not Markdown.
+      writeFileSync(join(folder, 'binary.md'), Buffer.from([0x23, 0x00, 0x01]));
+      expect((await create({ session: { ...meta, id: randomUUID(), documentId: randomUUID() }, filePath: join(folder, 'binary.md') })).status).toBe(400);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

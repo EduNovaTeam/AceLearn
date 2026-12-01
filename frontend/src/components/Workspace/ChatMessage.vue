@@ -38,9 +38,9 @@
         size="tiny"
         class="msg-page"
         data-testid="message-page"
-        :aria-label="t('chat.backToPage', { page: pageNumber })"
+        :aria-label="t('chat.backTo', { label: pageLabel(pageNumber) })"
         @click="emit('reveal-page', pageNumber)"
-      >{{ t('chat.pageBadge', { page: pageNumber }) }}</n-button>
+      >{{ pageLabel(pageNumber) }}</n-button>
     </div>
   </div>
 </template>
@@ -50,6 +50,7 @@ import { computed } from 'vue'
 import { NButton, NSkeleton } from 'naive-ui'
 import { t } from '@/i18n/Index.js'
 import { normalizeMathDelimiters } from '@/lib/learning/math-delimiters.js'
+import { usePageLabel } from '@/lib/learning/page-label.js'
 import MarkdownContent from './MarkdownContent.vue'
 import GenerationFeedback from './GenerationFeedback.vue'
 import QuoteChip from './QuoteChip.vue'
@@ -70,6 +71,7 @@ const props = defineProps({
   screenshots: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['reveal-page', 'reveal-quote'])
+const pageLabel = usePageLabel()
 
 const answerVisible = computed(() => !!normalizeMathDelimiters(props.content, true, true).trim())
 const waiting = computed(() => (props.status === 'pending' || props.status === 'streaming')

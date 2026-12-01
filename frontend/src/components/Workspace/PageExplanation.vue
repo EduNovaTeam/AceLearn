@@ -61,10 +61,10 @@
         </div>
       </template>
       <div v-else class="page-explanation-empty" data-testid="explanation-empty">
-        <p class="page-explanation-empty-text">{{ t('explanation.none') }}</p>
+        <p class="page-explanation-empty-text">{{ t(section ? 'explanation.sectionNone' : 'explanation.none') }}</p>
         <n-button type="primary" round data-testid="explanation-start" :disabled="disabled" @click="emit('explain', page)">
           <template #icon><n-icon :component="SparklesOutline" /></template>
-          {{ t('explanation.start') }}
+          {{ t(section ? 'explanation.sectionStart' : 'explanation.start') }}
         </n-button>
       </div>
     </div>
@@ -91,6 +91,8 @@ const props = defineProps({
   /** Every page for the page list: [{ page, label, state, indent? }]. */
   pages: { type: Array, default: () => [] },
   disabled: { type: Boolean, default: false },
+  /** Markdown: the unit is a heading section, not a page (wording only). */
+  section: { type: Boolean, default: false },
 })
 const emit = defineEmits(['explain', 'reveal-page'])
 

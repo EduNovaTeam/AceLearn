@@ -32,3 +32,13 @@
 }
 .office-docx .docx-wrapper > section.docx:last-child { margin-bottom: 0 !important; }
 .office-document ::selection { background: color-mix(in srgb, var(--nw-primary, #2f6bff) 32%, transparent); }
+/* Markdown: one continuous sheet; its heading sections are the "pages" (no gaps, margins kept inside each section). */
+.office-md {
+  box-sizing: border-box;
+  padding: 32px 40px;
+  background: var(--nw-bg-elevated, #fff);
+  box-shadow: 0 8px 24px var(--nw-shadow, rgba(15, 23, 42, 0.10));
+  font-size: 15px;
+}
+.office-md > section.md-unit { display: flow-root; }
+.office-md img { max-width: 100%; }

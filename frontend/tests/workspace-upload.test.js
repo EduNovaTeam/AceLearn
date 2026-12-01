@@ -58,7 +58,7 @@ describe('UploadPanel', () => {
     const { wrapper, coordinator } = mountUpload()
     await select(wrapper, [file('笔记.txt', 'text/plain')])
 
-    expect(mocks.message.error).toHaveBeenCalledWith('仅支持 PDF、PPT（.pptx）和 Word（.docx）文件。')
+    expect(mocks.message.error).toHaveBeenCalledWith('仅支持 PDF、PPT（.pptx）、Word（.docx）和 Markdown（.md）文件。')
     expect(coordinator.upload).not.toHaveBeenCalled()
     expect(wrapper.emitted('uploaded')).toBeUndefined()
   })

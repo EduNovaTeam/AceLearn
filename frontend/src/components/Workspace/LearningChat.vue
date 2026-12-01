@@ -52,7 +52,7 @@
           <!-- 当前聚焦页始终是第一个引用：问题绑定它，不能删除；点击回到原处。 -->
           <QuoteChip
             v-if="focusedPage"
-            :quote="{ kind: 'page', page: focusedPage, text: t('chat.pageBadge', { page: focusedPage }) }"
+            :quote="{ kind: 'page', page: focusedPage, text: pageLabel(focusedPage) }"
             pinned
             @open="emit('reveal-page', focusedPage)"
           />
@@ -101,6 +101,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import { ArrowDownOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
+import { usePageLabel } from '@/lib/learning/page-label.js'
 import { attachmentUrl } from '@/api/Index.js'
 import ChatMessage from './ChatMessage.vue'
 import ChatComposer from './ChatComposer.vue'
@@ -134,6 +135,7 @@ const props = defineProps({
 const emit = defineEmits(['send', 'stop', 'reveal-page', 'reveal-quote', 'remove-quote', 'capture', 'remove-screenshot'])
 
 const visibleMessages = computed(() => props.messages.filter(message => message.kind !== 'explain'))
+const pageLabel = usePageLabel()
 
 // Follow new content while the reader stays at the bottom; scrolling up keeps the history in place.
 const FOLLOW_THRESHOLD = 40

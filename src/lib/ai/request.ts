@@ -29,7 +29,8 @@ const schema = z.object({
   sessionTitle: z.string().trim().transform(value => value.slice(0, 200)).optional(),
   documentId: identifier, requestId: identifier, pageNumber, totalPages: pageNumber,
   kind: z.enum(['explain', 'question']), input: z.string().trim().min(1).max(MAX_INPUT_LENGTH),
-  currentPage: material.extend({ image }), nearbyPages: z.array(nearbyMaterial).max(CONTEXT_PAGES * 2), history: z.array(message).max(120),
+  // Markdown 课件只发原文，不附页面截图。
+  currentPage: material, nearbyPages: z.array(nearbyMaterial).max(CONTEXT_PAGES * 2), history: z.array(message).max(120),
   attachments: z.array(z.uuid()).max(CHAT_LIMITS.screenshots.max).optional(),
 }).strict().superRefine((data, context) => {
   if (data.pageNumber > data.totalPages || data.currentPage.pageNumber !== data.pageNumber) {

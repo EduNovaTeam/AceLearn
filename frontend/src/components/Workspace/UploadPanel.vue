@@ -1,7 +1,7 @@
 <!--
-  Default page (`/`): the courseware dialog centred in the right-hand area. One PDF / PPT (.pptx) / Word (.docx)
-  file, by click or drag and drop, of any size; the desktop app records where the file is instead of copying it.
-  Opening it creates the session and jumps to /read/<id>.
+  Default page (`/`): the courseware dialog centred in the right-hand area. One PDF / PPT (.pptx) / Word (.docx) /
+  Markdown (.md) file, by click or drag and drop, of any size; the desktop app records where the file is instead of
+  copying it. Opening it creates the session and jumps to /read/<id>.
 -->
 <template>
   <div class="upload-stage">
@@ -38,6 +38,7 @@
                 <n-tag :bordered="false" size="small" type="error">PDF</n-tag>
                 <n-tag :bordered="false" size="small" type="warning">PPT</n-tag>
                 <n-tag :bordered="false" size="small" type="info">Word</n-tag>
+                <n-tag :bordered="false" size="small" type="success">Markdown</n-tag>
               </div>
             </n-upload-dragger>
           </n-upload>

@@ -4,12 +4,12 @@ export default {
     'upload.quickRead': '课件速读',
     'upload.dragTitle': '点击或拖动到这里打开',
     'upload.dropRelease': '松手打开文件',
-    'upload.dragHint': '支持 PDF、PPT（.pptx）、Word（.docx），一次 1 个文件',
+    'upload.dragHint': '支持 PDF、PPT（.pptx）、Word（.docx）、Markdown（.md），一次 1 个文件',
     'upload.opening': '正在打开课件…',
     'upload.oneFile': '一次只能打开 1 个文件，已使用第一个文件。',
     'upload.updateAvailable': '新版本 v{version} 可用',
     'upload.updateDismiss': '关闭新版本提示',
-    'workbench.unsupportedFile': '仅支持 PDF、PPT（.pptx）和 Word（.docx）文件。',
+    'workbench.unsupportedFile': '仅支持 PDF、PPT（.pptx）、Word（.docx）和 Markdown（.md）文件。',
     'workbench.legacyOffice': '暂不支持旧版 .ppt / .doc 文件，请另存为 .pptx / .docx 后再上传。',
 
     // ── Storage / session errors ────────────────────────────────────────
@@ -32,6 +32,7 @@ export default {
     // ── File preview ────────────────────────────────────────────────────
     'preview.areaLabel': '文件预览',
     'preview.explainPage': '讲解本页',
+    'preview.explainSection': '讲解本节',
     'preview.resetZoom': '点击按当前宽度适配（100%）；Ctrl/⌘ + 滚轮或双指捏合缩放',
     'preview.pageIndicator': '页码',
     'preview.pageJump': '点击输入页码，回车跳转',
@@ -47,8 +48,12 @@ export default {
     // ── Page explanation panel ──────────────────────────────────────────
     'explanation.panelLabel': '每页讲解',
     'explanation.title': '第 {page} 页讲解',
+    'explanation.sectionTitle': '「{title}」讲解',
     'explanation.none': '这一页还没有讲解',
+    'explanation.sectionNone': '这一节还没有讲解',
     'explanation.start': '讲解本页',
+    'explanation.sectionStart': '讲解本节',
+    'explanation.preamble': '开头',
     'explanation.retry': '重新讲解',
     'explanation.pages': '全部页面',
     'explanation.generate': '讲解「{label}」',
@@ -67,7 +72,7 @@ export default {
 
     // ── Chat ────────────────────────────────────────────────────────────
     'chat.pageBadge': '第 {page} 页',
-    'chat.backToPage': '查看第 {page} 页',
+    'chat.backTo': '查看{label}',
     'chat.emptyTitle': '有什么想问的？',
     'chat.emptyBody': '直接提问，或在文件预览、讲解中选中文字作为引用再提问。',
     'chat.stop': '停止回答',
@@ -131,12 +136,12 @@ export default {
     'upload.quickRead': 'Quick read',
     'upload.dragTitle': 'Click or drag a file here to open it',
     'upload.dropRelease': 'Release to open',
-    'upload.dragHint': 'PDF, PPT (.pptx) or Word (.docx); one file at a time',
+    'upload.dragHint': 'PDF, PPT (.pptx), Word (.docx) or Markdown (.md); one file at a time',
     'upload.opening': 'Opening the courseware…',
     'upload.oneFile': 'Only one file can be opened at a time; the first file was used.',
     'upload.updateAvailable': 'Version {version} is available',
     'upload.updateDismiss': 'Dismiss the update notice',
-    'workbench.unsupportedFile': 'Only PDF, PPT (.pptx) and Word (.docx) files are supported.',
+    'workbench.unsupportedFile': 'Only PDF, PPT (.pptx), Word (.docx) and Markdown (.md) files are supported.',
     'workbench.legacyOffice': 'Legacy .ppt / .doc files are not supported. Save the file as .pptx / .docx and upload it again.',
 
     // ── Storage / session errors ────────────────────────────────────────
@@ -159,6 +164,7 @@ export default {
     // ── File preview ────────────────────────────────────────────────────
     'preview.areaLabel': 'File preview',
     'preview.explainPage': 'Explain this page',
+    'preview.explainSection': 'Explain this section',
     'preview.resetZoom': 'Click to fit the current width (100%); zoom with Ctrl/⌘ + wheel or a pinch',
     'preview.pageIndicator': 'Page',
     'preview.pageJump': 'Click to type a page number, press Enter to jump',
@@ -174,8 +180,12 @@ export default {
     // ── Page explanation panel ──────────────────────────────────────────
     'explanation.panelLabel': 'Page explanation',
     'explanation.title': 'Explanation of page {page}',
+    'explanation.sectionTitle': 'Explanation of "{title}"',
     'explanation.none': 'This page has not been explained yet',
+    'explanation.sectionNone': 'This section has not been explained yet',
     'explanation.start': 'Explain this page',
+    'explanation.sectionStart': 'Explain this section',
+    'explanation.preamble': 'Opening',
     'explanation.retry': 'Explain again',
     'explanation.pages': 'All pages',
     'explanation.generate': 'Explain "{label}"',
@@ -194,7 +204,7 @@ export default {
 
     // ── Chat ────────────────────────────────────────────────────────────
     'chat.pageBadge': 'Page {page}',
-    'chat.backToPage': 'Show page {page}',
+    'chat.backTo': 'Show {label}',
     'chat.emptyTitle': 'Something to ask?',
     'chat.emptyBody': 'Ask directly, or select text in the preview or the explanation to quote it in your question.',
     'chat.stop': 'Stop answer',

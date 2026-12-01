@@ -14,8 +14,8 @@ import {
 } from './attachments';
 import {
   DOCUMENT_MIME, DOCUMENT_MISSING, LearningConflictError, LearningInputError, LearningNotFoundError, SESSION_MISSING,
-  createConversation, createSession, deleteConversation, deleteSession, documentFile, listSessions, newSessionInput, openSession,
-  readSettings, relinkDocument, renameSession, saveMessages, savePosition, saveSettings, searchSessions, sessionTitle,
+  createConversation, createSession, deleteConversation, deleteSession, documentFile, listSessions, markdownAsset, newSessionInput,
+  openSession, readSettings, relinkDocument, renameSession, saveMessages, savePosition, saveSettings, searchSessions, sessionTitle,
   setTotalPages, stopUnfinishedMessages, type DocumentSource,
 } from './store';
 import { TRANSLATION_FAILURE, cachedTranslation, saveTranslation, translateBlocks, translationInput } from './translation';
@@ -92,6 +92,20 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
     return guarded(() => {
       relinkDocument(db, dataDir, sessionId, source.document);
       return ok({ workspace: openSession(db, dataDir, sessionId)?.workspace ?? null });
+    });
+  });
+
+  /** GET /api/learning/sessions/:sessionId/asset?src=：Markdown 课件里相对路径的图片（相对课件所在目录，只限图片）。 */
+  app.get('/api/learning/sessions/:sessionId/asset', (c) => {
+    const asset = markdownAsset(db, c.req.param('sessionId'), new URL(c.req.url).searchParams.get('src'));
+    if (!asset) return fail('图片不存在。', 404);
+    return new Response(Readable.toWeb(createReadStream(asset.path)) as ReadableStream<Uint8Array>, {
+      headers: {
+        'Content-Type': asset.mediaType,
+        'Content-Length': String(asset.size),
+        'Cache-Control': 'private, no-cache',
+        'X-Content-Type-Options': 'nosniff',
+      },
     });
   });
 

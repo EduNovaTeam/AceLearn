@@ -24,8 +24,10 @@
     >
       <PageExplanation
         ref="explanation"
-        :page="workspace.currentPage"
-        :presentation="presentations.get(workspace.currentPage) ?? null"
+        :page="shownPage"
+        :title="markdown ? t('explanation.sectionTitle', { title: pageLabel(shownPage) }) : ''"
+        :section="!!markdown"
+        :presentation="presentations.get(shownPage) ?? null"
         :pages="explanationPages"
         :disabled="disabled"
         @explain="onExplain"
@@ -46,10 +48,12 @@
       :explained="explainedPages"
       :explainable="columns.explanation"
       :disabled="disabled"
+      :heading-depth="headingDepth"
       :translator="translator"
       :translation="app.translation"
       @explain="onExplain"
       @focus="controller.focusPage"
+      @locate="(page) => { rawPage = page }"
       @rendered="renderTick++"
       @translation-settings="coordinator.setTranslation"
     />
@@ -122,7 +126,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { NButton, NIcon, useMessage } from 'naive-ui'
 import { ChatbubbleEllipsesOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
@@ -133,6 +137,7 @@ import { useQuoteSelection } from '@/composables/useQuoteSelection.js'
 import { chatSettings } from '@/lib/learning/chat-settings.js'
 import { readingSettings } from '@/lib/learning/reading-settings.js'
 import { pageExplanation } from '@/lib/learning/explanations.js'
+import { PAGE_LABEL } from '@/lib/learning/page-label.js'
 import {
   FLASH_HIGHLIGHT, paintHighlight, QUOTE_HIGHLIGHT, resolveQuote, sameQuote,
 } from '@/lib/learning/quotes.js'
@@ -214,16 +219,46 @@ const presentations = computed(() => {
   return map
 })
 const explainedPages = computed(() => new Set(presentations.value.keys()))
-/** The explanation column's page list: explained pages read normally, the others are greyed. */
-const explanationPages = computed(() => Array.from({ length: workspace.value.totalPages }, (_, index) => {
-  const page = index + 1
-  const presentation = presentations.value.get(page)
-  return {
-    page,
-    label: t('explanation.pageLabel', { page }),
-    state: presentation?.busy ? 'busy' : presentation ? 'done' : 'none',
-  }
-}))
+
+// ── Markdown: heading sections instead of pages ─────────────────────────
+/** The Markdown document (its sections are the "pages"), or null for PDF / PPT / Word. */
+const markdown = computed(() => (props.app.document.kind === 'md' ? props.app.document.office ?? null : null))
+const headingDepth = computed(() => readingSettings(appSettings.value).markdownHeadingDepth)
+/** The deepest section at the preview's focus point (the focused page is its heading unit at the configured depth). */
+const rawPage = ref(props.app.controller.getSnapshot().workspace.currentPage)
+/** 「第 n 页」, or for Markdown the section's heading. */
+function pageLabel(page) {
+  if (!markdown.value) return t('chat.pageBadge', { page })
+  return markdown.value.title(page) || t('explanation.preamble')
+}
+provide(PAGE_LABEL, pageLabel)
+/**
+ * The unit the explanation column shows: the focused page; for Markdown, when the focused heading has no explanation
+ * yet, one made earlier at another heading depth for the same spot (a deeper or an enclosing heading) is shown.
+ */
+const shownPage = computed(() => {
+  const focused = workspace.value.currentPage
+  if (!markdown.value || presentations.value.has(focused)) return focused
+  return markdown.value.chain(rawPage.value).find(page => presentations.value.has(page)) ?? focused
+})
+/** The explanation column's page list: explained pages read normally, the others are greyed. Markdown lists its
+ * headings at the configured depth (indented by level) and every heading that has an explanation. */
+const explanationPages = computed(() => {
+  const doc = markdown.value
+  const pages = Array.from({ length: workspace.value.totalPages }, (_, index) => index + 1)
+    .filter(page => !doc || doc.focusUnit(page, headingDepth.value) === page || presentations.value.has(page))
+  const levels = doc ? pages.map(page => doc.level(page)).filter(Boolean) : []
+  const top = levels.length ? Math.min(...levels) : 1
+  return pages.map((page) => {
+    const presentation = presentations.value.get(page)
+    return {
+      page,
+      label: doc ? pageLabel(page) : t('explanation.pageLabel', { page }),
+      state: presentation?.busy ? 'busy' : presentation ? 'done' : 'none',
+      ...(doc && doc.level(page) ? { indent: doc.level(page) - top } : {}),
+    }
+  })
+})
 
 function onExplain(page) {
   void controller.explainPage(page)

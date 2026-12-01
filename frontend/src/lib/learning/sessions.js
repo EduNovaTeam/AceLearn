@@ -7,8 +7,10 @@ import { documentSource } from '../documents/source.js'
 import { translationSettings } from '../translation/languages.js'
 
 /**
- * @typedef {{ prepare: Function, destroy(): Promise<void>|void, view: { kind: 'pdf'|'pptx'|'docx' } & Record<string, unknown> }} MaterialHandle
- * @typedef {{ load(blob: Blob, kind: 'pdf'|'pptx'|'docx'): Promise<{ totalPages: number, materials: MaterialHandle }>, stream: Function }} SessionDependencies
+ * @typedef {{ prepare: Function, destroy(): Promise<void>|void, attach?(sessionId: string): void,
+ *   view: { kind: 'pdf'|'pptx'|'docx'|'md' } & Record<string, unknown> }} MaterialHandle
+ *   `attach`: the session the document belongs to is known (Markdown resolves its relative images through it).
+ * @typedef {{ load(blob: Blob, kind: 'pdf'|'pptx'|'docx'|'md'): Promise<{ totalPages: number, materials: MaterialHandle }>, stream: Function }} SessionDependencies
  */
 
 /**
@@ -109,6 +111,7 @@ export class SessionCoordinator {
       return { session: data.session, controller: this.controller(sessionId, data, materials), materials }
     }
     const loaded = await this.dependencies.load(await this.database.readDocument(sessionId), data.workspace.fileType)
+    loaded.materials.attach?.(sessionId)
     if (loaded.totalPages !== data.workspace.totalPages) {
       try {
         await this.database.pages(sessionId, loaded.totalPages)
@@ -296,6 +299,7 @@ export class SessionCoordinator {
         }
         // Desktop: only the file's location is stored; the browser has no path and uploads a copy.
         await this.database.create(session, workspace, source.path ? source : { blob: fileBlob })
+        loaded.materials.attach?.(session.id)
         // The server opens every new session with one conversation that shares the session id.
         const conversations = [{ id: session.id, createdAt: session.createdAt }]
         const controller = this.controller(session.id, { session, workspace, conversations, messages: [] }, loaded.materials)

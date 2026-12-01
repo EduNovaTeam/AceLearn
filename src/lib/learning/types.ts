@@ -33,7 +33,8 @@ export interface ChatRequest {
   totalPages: number;
   kind: RequestKind;
   input: string;
-  currentPage: PageMaterial & { image: string };
+  /** 当前页：文字与截图（Markdown 课件只有原文，没有截图）。 */
+  currentPage: PageMaterial;
   /**
    * 当前页前后的页（不含当前页，最多各 20 页）：讲解固定前后 5 页，随轮下发；
    * 提问按「设置 → 对话」的课件上下文范围，进 read_pages 注册表（关闭工具调用时内联）。

@@ -8,6 +8,8 @@ describe('documentKind', () => {
     ['lesson.pdf', 'pdf'],
     ['DECK.PPTX', 'pptx'],
     ['notes.docx', 'docx'],
+    ['README.md', 'md'],
+    ['notes.Markdown', 'md'],
     ['lesson.pdf.bak', null],
     ['no-extension', null],
     ['', null],
@@ -20,6 +22,7 @@ describe('documentKind', () => {
     expect(documentKind(file('blob', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))).toBe('pptx')
     expect(documentKind(file('blob', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'))).toBe('docx')
     expect(documentKind(file('blob', 'APPLICATION/PDF'))).toBe('pdf')
+    expect(documentKind(file('blob', 'text/markdown; charset=utf-8'))).toBe('md')
     expect(documentKind(file('blob', 'text/plain'))).toBeNull()
   })
 

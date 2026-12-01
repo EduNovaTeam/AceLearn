@@ -29,7 +29,7 @@ test('default page centres the courseware upload; the file creates one session a
 
   // 不支持的文件类型给出明确提示，并且不离开默认页、不创建会话。
   await uploadInput(page).setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not courseware') });
-  await expect(page.getByText('仅支持 PDF、PPT（.pptx）和 Word（.docx）文件。')).toBeVisible();
+  await expect(page.getByText('仅支持 PDF、PPT（.pptx）、Word（.docx）和 Markdown（.md）文件。')).toBeVisible();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByTestId('session-row')).toHaveCount(0);
 

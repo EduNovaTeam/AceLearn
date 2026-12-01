@@ -216,7 +216,7 @@ it('rejects unsupported and legacy office uploads without touching the open sess
   const loads = vi.mocked(dependencies.load).mock.calls.length
   expect(await sessions.upload(new File(['x'], 'notes.txt', { type: 'text/plain' }))).toBeNull()
   expect(sessions.getSnapshot()).toMatchObject({
-    activeSessionId: a.id, error: '仅支持 PDF、PPT（.pptx）和 Word（.docx）文件。',
+    activeSessionId: a.id, error: '仅支持 PDF、PPT（.pptx）、Word（.docx）和 Markdown（.md）文件。',
   })
   expect(await sessions.upload(new File(['x'], 'old.ppt'))).toBeNull()
   expect(sessions.getSnapshot().error).toBe('暂不支持旧版 .ppt / .doc 文件，请另存为 .pptx / .docx 后再上传。')

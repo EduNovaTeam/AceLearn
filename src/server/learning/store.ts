@@ -13,7 +13,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { ImageMediaType } from '@/lib/images';
 import { CHAT_LIMITS } from '@/lib/settings';
@@ -24,6 +24,7 @@ export const DOCUMENT_MIME = {
   pdf: 'application/pdf',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  md: 'text/markdown; charset=utf-8',
 } as const;
 export type DocumentType = keyof typeof DOCUMENT_MIME;
 export const DOCUMENT_MISSING = '找不到课件文件，它可能已被移动、改名或删除。';
@@ -47,7 +48,7 @@ const Offset = z.number().int().min(0).max(MAX_MESSAGE_LENGTH);
 const SessionTitle = z.string().trim().refine(title => title.length > 0 && [...title].length <= 80);
 const NewSession = z.object({
   id: Uuid, documentId: Uuid, title: SessionTitle, fileName: z.string().trim().min(1).max(255),
-  fileType: z.enum(['pdf', 'pptx', 'docx']), totalPages: Page,
+  fileType: z.enum(['pdf', 'pptx', 'docx', 'md']), totalPages: Page,
 });
 const Panel = z.object({ collapsed: z.boolean(), width: z.number().min(0).max(10_000).transform(Math.round) });
 /** 「一键翻译」设置：展示原文（原件与译文两列对照）、源语言（auto = 自动识别）、目标语言（browser = 浏览器语言）。 */
@@ -117,9 +118,13 @@ export function sessionTitle(value: unknown): string {
   return parse(SessionTitle, value, '会话名称需为 1～80 个字符。');
 }
 
-/** 上传的原件与声明的类型一致：PDF 以 %PDF- 开头，PPTX / DOCX 是 ZIP 包。 */
+/** 检查文件开头这么多字节是否与声明的类型一致。 */
+const HEAD_BYTES = 4096;
+
+/** 上传的原件与声明的类型一致：PDF 以 %PDF- 开头，PPTX / DOCX 是 ZIP 包，Markdown 是文本（开头没有 NUL 字节）。 */
 export function matchesDocumentType(content: Uint8Array, type: DocumentType): boolean {
   if (type === 'pdf') return content.length >= 5 && Buffer.from(content.subarray(0, 5)).toString('latin1') === '%PDF-';
+  if (type === 'md') return !content.subarray(0, HEAD_BYTES).includes(0);
   return content.length >= 4 && content[0] === 0x50 && content[1] === 0x4b && content[2] === 0x03 && content[3] === 0x04;
 }
 
@@ -142,7 +147,7 @@ export type DocumentSource = { path: string } | { content: Uint8Array };
 export function checkDocumentPath(path: unknown, type: DocumentType): { path: string; size: number } {
   if (typeof path !== 'string' || !path || !isAbsolute(path)) throw new LearningInputError('课件路径无效。');
   let size: number;
-  let head = new Uint8Array(8);
+  let head = new Uint8Array(HEAD_BYTES);
   try {
     const stats = statSync(path);
     if (!stats.isFile()) throw new Error('not a file');
@@ -354,6 +359,34 @@ export function documentFile(db: Db, dataDir: string, sessionId: string): { path
   } catch {
     return 'missing';
   }
+}
+
+const IMAGE_TYPES: Record<string, string> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.avif': 'image/avif', '.ico': 'image/x-icon',
+};
+
+/**
+ * Markdown 课件里相对路径的图片：相对课件文件所在目录，只提供图片类型。会话没有磁盘路径（浏览器上传的副本）、
+ * 不是 Markdown、或图片不存在时为 null。
+ */
+export function markdownAsset(db: Db, sessionId: string, src: unknown): { path: string; size: number; mediaType: string } | null {
+  if (!isUuid(sessionId) || typeof src !== 'string' || !src) return null;
+  const row = db.get<{ file_type: DocumentType; file_path: string | null }>('SELECT file_type, file_path FROM sessions WHERE id = ?', [sessionId]);
+  if (row?.file_type !== 'md' || !row.file_path) return null;
+  const relative = src.replace(/[?#].*$/, '');
+  let decoded = relative;
+  try { decoded = decodeURIComponent(relative); } catch { decoded = relative; }
+  for (const candidate of new Set([relative, decoded])) {
+    const path = resolve(dirname(row.file_path), candidate);
+    const mediaType = IMAGE_TYPES[extname(path).toLowerCase()];
+    if (!mediaType) continue;
+    try {
+      const stats = statSync(path);
+      if (stats.isFile()) return { path, size: stats.size, mediaType };
+    } catch { /* try the next spelling */ }
+  }
+  return null;
 }
 
 /**

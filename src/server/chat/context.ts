@@ -230,7 +230,7 @@ function assemble(
   // 当前页截图无论放在历史还是本轮都计入总张数（MODEL_MAX_IMAGES）。
   let imageCount = 1;
   if (runStart === null) {
-    currentImage = options.imageInput ? request.currentPage.image : null;
+    currentImage = options.imageInput ? request.currentPage.image ?? null : null;
     sections.push(materialBlock(page, request.currentPage.text, currentImage ? nextImage : null));
     if (currentImage) nextImage += 1;
   } else {

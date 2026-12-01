@@ -125,7 +125,7 @@
             @click="explain(explainSlot.page)"
           >
             <template #icon><n-icon :component="SparklesOutline" /></template>
-            {{ t('preview.explainPage') }}
+            {{ t(markdown ? 'preview.explainSection' : 'preview.explainPage') }}
           </n-button>
         </div>
       </div>
@@ -144,7 +144,7 @@
       >{{ zoomLabel }}</n-button>
     </div>
     <div
-      v-if="ready && pages.length"
+      v-if="ready && pages.length && !markdown"
       class="doc-page-bubble glass-surface"
       data-preview-control
       data-testid="page-indicator"
@@ -213,12 +213,14 @@ const props = defineProps({
   disabled: { type: Boolean, default: false },
   /** The explanation column is shown (「设置 → 阅读」): otherwise there is no 「讲解本页」 on hover. */
   explainable: { type: Boolean, default: true },
+  /** Markdown documents: focus and explanations follow headings down to this level (「设置 → 阅读」). */
+  headingDepth: { type: Number, default: 3 },
   /** 「一键翻译」（lib/translation/translator.js 的 PreviewTranslator）；没有时不提供翻译。 */
   translator: { type: Object, default: null },
   /** 翻译设置 { showOriginal, sourceLanguage, targetLanguage }。 */
   translation: { type: Object, default: null },
 })
-const emit = defineEmits(['explain', 'focus', 'rendered', 'translation-settings'])
+const emit = defineEmits(['explain', 'focus', 'locate', 'rendered', 'translation-settings'])
 
 const host = ref(null)
 const size = ref({ width: 0, height: 0 })
@@ -278,14 +280,33 @@ const contentStyle = computed(() => (placed.value
 const zoomLabel = computed(() => `${Math.round(zoom.value * 100)}%`)
 
 // ── Focus ────────────────────────────────────────────────────────────────
-const autoPage = computed(() => (ready.value ? centerPage(pages.value, scroll.value.top, size.value.height) : 0))
-const focusedPage = computed(() => {
+// Markdown has no pages: its heading sections are laid out like pages, and a position belongs to the nearest
+// heading at or above the configured level (the section group that heading spans is focused and explained).
+const markdown = computed(() => (props.document.kind === 'md' ? props.document.office : null))
+const unitOf = page => (markdown.value && page ? markdown.value.focusUnit(page, props.headingDepth) : page)
+/** The focus ring's box for a page: for Markdown, every section of the heading's explanation unit. */
+function groupBox(page) {
+  const first = rows.value[page - 1]
+  if (!markdown.value || !first) return first ?? null
+  const last = rows.value[markdown.value.unitEnd(page, props.headingDepth) - 1] ?? first
+  return { left: first.left, top: first.top, width: first.width, height: last.top + last.height - first.top }
+}
+const autoPage = computed(() => {
+  if (!ready.value) return 0
+  // Markdown sections vary a lot in height: the one under the middle of the view, not the nearest centre.
+  return (markdown.value && pageBandAt(pages.value, scroll.value.top + size.value.height / 2))
+    || centerPage(pages.value, scroll.value.top, size.value.height)
+})
+/** The page (Markdown: the deepest section) at the focus point. */
+const rawPage = computed(() => {
   if (!ready.value) return 0
   if (revealing.value) return revealing.value
   return focus.value.mode === 'manual' ? focus.value.page : autoPage.value
 })
+const focusedPage = computed(() => unitOf(rawPage.value))
+watch(rawPage, (page) => { if (page) emit('locate', page) })
 const focusBox = computed(() => {
-  const box = rows.value[focusedPage.value - 1]
+  const box = groupBox(focusedPage.value)
   return box ? { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` } : null
 })
 /** The ring glides to a newly focused page but follows its page exactly while the layout changes. */
@@ -320,8 +341,8 @@ function commitPageJump() {
 // ── 「讲解本页」 at the top-right corner of the hovered page ───────────────
 // It slides down with the view while the top of a tall page is scrolled away, so it stays visible.
 const explainSlot = computed(() => {
-  const page = hoverPage.value
-  const box = rows.value[page - 1]
+  const page = unitOf(hoverPage.value)
+  const box = groupBox(page)
   if (!box || !props.explainable || props.explained.has(page)) return null
   const top = clamp(scroll.value.top + 12, box.top + 12, box.top + box.height - 44)
   return { page, style: { left: `${box.left + box.width - 12}px`, top: `${top}px` } }
@@ -369,7 +390,7 @@ const translationMarks = computed(() => {
 
 function explain(page) {
   // The explanation panel shows the focused page: focus the page being explained.
-  focus.value = page === autoPage.value ? { mode: 'auto', page: 0 } : { mode: 'manual', page }
+  focus.value = page === unitOf(autoPage.value) ? { mode: 'auto', page: 0 } : { mode: 'manual', page }
   emit('explain', page)
 }
 
@@ -553,14 +574,14 @@ function onWindowPointerUp(event) {
   if (!active || active.id !== event.pointerId) return
   click = null
   if (active.moved || !window.getSelection()?.isCollapsed || !ready.value) return
-  const page = pageAt(rows.value, contentPoint(event))
-  focus.value = !page || page === autoPage.value ? { mode: 'auto', page: 0 } : { mode: 'manual', page }
+  const page = unitOf(pageAt(rows.value, contentPoint(event)))
+  focus.value = !page || page === unitOf(autoPage.value) ? { mode: 'auto', page: 0 } : { mode: 'manual', page }
 }
 
 // ── Reveal (page jumps, chat page labels and quote chips) ───────────────
 /** Scroll a page to the middle of the preview (top-aligned when taller) and focus it. */
 async function revealPage(page) {
-  const box = pages.value[page - 1]
+  const box = markdown.value ? groupBox(page) : pages.value[page - 1]
   if (!ready.value || !box) return false
   focus.value = { mode: 'auto', page: 0 }
   revealing.value = page
