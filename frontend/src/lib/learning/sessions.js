@@ -25,6 +25,8 @@ export class SessionCoordinator {
       explanationPanel: panelPreferences(null, EXPLANATION_PANEL),
       chatPanel: panelPreferences(null, CHAT_PANEL),
       translation: translationSettings(null),
+      /** Session open when the app was last left (null = the new-session page), read once at start-up. */
+      lastSessionId: null,
       busy: false,
       ready: false,
       error: '',
@@ -37,6 +39,8 @@ export class SessionCoordinator {
     this.refreshVersion = 0
     this.closed = false
     this.layoutWrites = Promise.resolve()
+    /** The route last stored for 「启动时恢复上次的会话」 (see rememberRoute). */
+    this.remembered = null
     this.queue = Promise.resolve()
     this.getSnapshot = () => this.snapshot
     this.subscribe = (listener) => {
@@ -57,9 +61,20 @@ export class SessionCoordinator {
   saveLayout(key, value) {
     if (this.closed || !this.snapshot.ready) return Promise.resolve()
     this.publish({ [key]: value })
-    const writing = this.layoutWrites.then(() => (key === 'translation' ? this.database.translation(value) : this.database.panel(key, value)))
+    return this.queueLayoutWrite(() => (key === 'translation' ? this.database.translation(value) : this.database.panel(key, value)))
+  }
+
+  queueLayoutWrite(write) {
+    const writing = this.layoutWrites.then(write)
     this.layoutWrites = writing.catch(() => this.publish({ error: t('workbench.layoutSaveFailed') }))
     return this.layoutWrites
+  }
+
+  /** Every route the app settles on is stored, so 「启动时恢复上次的会话」 reopens where the app was closed. */
+  rememberRoute(sessionId) {
+    if (this.closed || sessionId === this.remembered) return
+    this.remembered = sessionId
+    void this.queueLayoutWrite(() => this.database.lastSession(sessionId))
   }
 
   publish(update) {
@@ -162,7 +177,9 @@ export class SessionCoordinator {
         explanationPanel: panelPreferences(settings.explanationPanel, EXPLANATION_PANEL),
         chatPanel: panelPreferences(settings.chatPanel, CHAT_PANEL),
         translation: translationSettings(settings.translation),
+        lastSessionId: settings.lastSessionId ?? null,
       })
+      this.remembered = settings.lastSessionId ?? null
     })
     this.publish({ ready: true })
   }
@@ -173,8 +190,7 @@ export class SessionCoordinator {
    */
   async open(sessionId) {
     const target = sessionId ?? null
-    if (!this.snapshot.busy && target === this.snapshot.activeSessionId) return true
-    const opened = await this.transition(async (version) => {
+    const opened = !this.snapshot.busy && target === this.snapshot.activeSessionId ? true : await this.transition(async (version) => {
       if (target === this.snapshot.activeSessionId) return true
       await this.snapshot.controller?.checkpoint()
       if (!target) {
@@ -190,6 +206,7 @@ export class SessionCoordinator {
       }
       return true
     })
+    if (opened === true) this.rememberRoute(target)
     return opened === true
   }
 

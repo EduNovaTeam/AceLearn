@@ -13,7 +13,7 @@ import type { ImageMediaType } from '@/lib/images';
 export type DbValue = string | number | bigint | null | Uint8Array;
 export type DbRow = Record<string, unknown>;
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   file_name TEXT NOT NULL,
   file_type TEXT NOT NULL,
   file_size INTEGER NOT NULL,
+  file_path TEXT,
   total_pages INTEGER NOT NULL,
   current_page INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS learning_settings (
   explanation_panel_json TEXT,
   chat_panel_json TEXT,
   translation_json TEXT,
+  last_session_id TEXT,
   updated_at INTEGER NOT NULL
 );
 
@@ -319,7 +321,7 @@ CREATE INDEX IF NOT EXISTS attachments_session ON attachments (session_id);
 /**
  * 逐版本迁移：从 v1 起补 reasoning 列，从 v2 起补学习记忆/画像表，从 v3 起补翻译设置与译文缓存，
  * 从 v4 起补消息的截图引用与截图表，从 v5 起补对话（每个会话原有的问答归入第一个对话，它的 id 沿用会话 id，
- * 检查点改为按对话存）。
+ * 检查点改为按对话存），从 v6 起补课件的磁盘路径（空 = 课件副本在数据目录里）与上次停留的会话。
  */
 const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   2: ['ALTER TABLE messages ADD COLUMN reasoning TEXT'],
@@ -341,6 +343,10 @@ const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
     INSERT INTO context_checkpoints (conversation_id, session_id, ${CHECKPOINT_COLUMNS})
       SELECT session_id, session_id, ${CHECKPOINT_COLUMNS} FROM context_checkpoints_v5;
     DROP TABLE context_checkpoints_v5;`,
+  ],
+  7: [
+    'ALTER TABLE sessions ADD COLUMN file_path TEXT',
+    'ALTER TABLE learning_settings ADD COLUMN last_session_id TEXT',
   ],
 };
 

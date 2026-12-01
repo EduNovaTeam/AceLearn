@@ -55,8 +55,10 @@ const Translation = z.object({
   sourceLanguage: z.union([z.literal('auto'), z.string().refine(isTranslationLanguage)]),
   targetLanguage: z.union([z.literal('browser'), z.string().refine(isTranslationLanguage)]),
 });
+/** `lastSessionId`：上次停留的会话（null = 新建会话页），「启动时恢复上次的会话」用它。 */
 const SettingsPatch = z.object({
   sidebarPinned: z.boolean().optional(), explanationPanel: Panel.optional(), chatPanel: Panel.optional(), translation: Translation.optional(),
+  lastSessionId: Uuid.nullable().optional(),
 }).refine(patch => Object.values(patch).some(value => value !== undefined));
 /** `layer: 'translation'`：引用的是预览里的译文（开启「一键翻译」时选中的文字），不是课件原文。 */
 const Quote = z.object({
@@ -89,7 +91,7 @@ export interface WorkspaceView {
 }
 export interface LearningSettings {
   sidebarPinned: boolean; explanationPanel: PanelPreferences | null; chatPanel: PanelPreferences | null;
-  translation: TranslationSettings | null;
+  translation: TranslationSettings | null; lastSessionId: string | null;
 }
 export interface SessionSearchRow {
   id: string; title: string; fileName: string; fileType: DocumentType; updatedAt: number; messageCount: number;
@@ -208,14 +210,17 @@ export function stopUnfinishedMessages(db: Db, now = Date.now()): number {
 export function readSettings(db: Db): LearningSettings {
   const row = db.get<{
     sidebar_pinned: number; explanation_panel_json: string | null; chat_panel_json: string | null; translation_json: string | null;
+    last_session_id: string | null;
   }>(
-    'SELECT sidebar_pinned, explanation_panel_json, chat_panel_json, translation_json FROM learning_settings WHERE id = 1',
+    `SELECT sidebar_pinned, explanation_panel_json, chat_panel_json, translation_json, last_session_id
+     FROM learning_settings WHERE id = 1`,
   );
   return {
     sidebarPinned: row ? Number(row.sidebar_pinned) !== 0 : true,
     explanationPanel: storedJson(Panel, row?.explanation_panel_json),
     chatPanel: storedJson(Panel, row?.chat_panel_json),
     translation: storedJson(Translation, row?.translation_json),
+    lastSessionId: typeof row?.last_session_id === 'string' ? row.last_session_id : null,
   };
 }
 
@@ -227,9 +232,10 @@ export function saveSettings(db: Db, patch: unknown, now = Date.now()): Learning
     const next = { ...readSettings(db), ...updates };
     db.run(
       `UPDATE learning_settings SET sidebar_pinned = ?, explanation_panel_json = ?, chat_panel_json = ?, translation_json = ?,
-         updated_at = ? WHERE id = 1`,
+         last_session_id = ?, updated_at = ? WHERE id = 1`,
       [next.sidebarPinned, next.explanationPanel ? JSON.stringify(next.explanationPanel) : null,
-        next.chatPanel ? JSON.stringify(next.chatPanel) : null, next.translation ? JSON.stringify(next.translation) : null, now],
+        next.chatPanel ? JSON.stringify(next.chatPanel) : null, next.translation ? JSON.stringify(next.translation) : null,
+        next.lastSessionId ?? null, now],
     );
     return next;
   });

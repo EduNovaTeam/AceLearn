@@ -111,6 +111,26 @@ it('reports a missing session in Chinese, keeps the open one, and reopens the sa
   expect(dependencies.load).toHaveBeenCalledTimes(1)
 })
 
+it('stores every route it settles on for 「启动时恢复上次的会话」, but not a failed one or the same one twice', async () => {
+  const { db, sessions, a, b } = await setup()
+  const remembered = vi.spyOn(db, 'lastSession')
+  await sessions.open(a.id)
+  await sessions.open(a.id)
+  await sessions.open('missing')
+  await sessions.open(b.id)
+  await sessions.open(null)
+  await sessions.layoutWrites
+  expect(remembered.mock.calls).toEqual([[a.id], [b.id], [null]])
+  expect(db.settings.lastSessionId).toBeNull()
+
+  // A new start-up reads it back.
+  await db.lastSession(b.id)
+  const next = new SessionCoordinator(db, { load: loader().load, stream: vi.fn() })
+  coordinators.push(next)
+  await next.restore()
+  expect(next.getSnapshot().lastSessionId).toBe(b.id)
+})
+
 it('creates a session from an upload with the document type and blob', async () => {
   const { sessions, db, dependencies, a } = await setup()
   const id = await sessions.upload(new File(['new pdf'], 'new.pdf', { type: 'application/pdf' }))

@@ -14,7 +14,7 @@ export class MemoryLearningStore {
     this.records = new Map()
     /** sessionId → [{ id, createdAt }] */
     this.conversations = new Map()
-    this.settings = { sidebarPinned: true, explanationPanel: null, chatPanel: null, translation: null }
+    this.settings = { sidebarPinned: true, explanationPanel: null, chatPanel: null, translation: null, lastSessionId: null }
   }
 
   async initialize() {
@@ -77,6 +77,10 @@ export class MemoryLearningStore {
 
   async translation(value) {
     this.settings = { ...this.settings, translation: clone(value) }
+  }
+
+  async lastSession(sessionId) {
+    this.settings = { ...this.settings, lastSessionId: sessionId }
   }
 
   async remove(sessionId) {

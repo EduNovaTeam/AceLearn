@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { menuItem, openSessionMenu, resetLearningData, sessionRow, uploadDocument } from './support';
+import { E2E_BASE_URL, menuItem, openSessionMenu, resetLearningData, sessionRow, uploadDocument } from './support';
 
 async function provider(page: Page): Promise<{ requests: unknown[]; aborted: number }> {
   const response = await page.request.get('http://127.0.0.1:4010/state');
@@ -173,4 +173,36 @@ test('the sidebar search finds sessions by name, courseware or message text and 
   await expect(page).toHaveURL(alphaUrl);
   await expect(sessionRow(page, 'Alpha.pdf')).toHaveClass(/active/);
   await expect(input).toBeHidden();
+});
+
+test('「启动时恢复上次的会话」 reopens the session the app was left on; the new-session page and the switch off start on /', async ({ page }) => {
+  const restore = (restoreLastSession: boolean) => page.request.put('/api/settings', {
+    data: { reading: { restoreLastSession } }, headers: { Origin: E2E_BASE_URL },
+  });
+  const stored = async () => (await (await page.request.get('/api/learning/state')).json()).settings.lastSessionId;
+  try {
+    await uploadDocument(page, { name: 'Restore.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Restore') });
+    const url = page.url();
+    const sessionId = url.split('/').at(-1);
+    // Off (the default): a new start opens the new-session page.
+    await page.goto('/');
+    await expect(page.getByTestId('upload-dragger')).toBeVisible();
+    await sessionRow(page, 'Restore.pdf').click();
+    await expect(page).toHaveURL(url);
+    await expect.poll(stored).toBe(sessionId);
+
+    expect((await restore(true)).status()).toBe(200);
+    await page.goto('/');
+    await expect(page).toHaveURL(url);
+    await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
+
+    // Left on the new-session page: the next start stays there.
+    await newSession(page);
+    await expect.poll(stored).toBeNull();
+    await page.goto('/');
+    await expect(page.getByTestId('upload-dragger')).toBeVisible();
+    await expect(page).toHaveURL(/\/$/);
+  } finally {
+    await restore(false);
+  }
 });

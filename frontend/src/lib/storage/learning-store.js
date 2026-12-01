@@ -83,6 +83,11 @@ export class LearningStore {
     await call('put', '/api/learning/settings', { data: { translation: value } })
   }
 
+  /** Remembers where the app is (an open session, or null for the new-session page) for 「启动时恢复上次的会话」. */
+  async lastSession(sessionId) {
+    await call('put', '/api/learning/settings', { data: { lastSessionId: sessionId } })
+  }
+
   async remove(sessionId) {
     await call('delete', sessionPath(sessionId))
   }

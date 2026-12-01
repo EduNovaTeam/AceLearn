@@ -124,7 +124,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(6);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(7);
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'profile_facts'")?.name)
           .toBe('profile_facts');
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'translations'")?.name)
@@ -160,7 +160,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(6);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(7);
         expect(db.get<{ title: string }>("SELECT title FROM sessions WHERE id = 'session-1'")?.title).toBe('旧会话');
         expect(db.get<{ sidebar_pinned: number; chat_panel_json: string; translation_json: string | null }>(
           'SELECT sidebar_pinned, chat_panel_json, translation_json FROM learning_settings WHERE id = 1',
@@ -188,6 +188,8 @@ describe('database migration', () => {
       legacy.exec(`
         ${SESSIONS_TABLE}
         ${MESSAGES_TABLE}
+        ${LEGACY_SETTINGS_TABLE}
+        ALTER TABLE learning_settings ADD COLUMN translation_json TEXT;
         ${MODEL_CONTEXT_TABLES}
         INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, status, request_id, updated_at)
         VALUES ('message-1', 'session-1', 0, 'user', 1, 'question', '旧问题', 'completed', 'request-1', 1);
@@ -197,7 +199,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(6);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(7);
         expect(db.get<{ content: string; attachments_json: string | null }>("SELECT content, attachments_json FROM messages WHERE id = 'message-1'"))
           .toEqual({ content: '旧问题', attachments_json: null });
         db.run("INSERT INTO attachments (id, session_id, media_type, byte_size, created_at) VALUES ('shot-1', 'session-1', 'image/png', 10, 5)");
@@ -219,6 +221,8 @@ describe('database migration', () => {
         ${SESSIONS_TABLE}
         ${MESSAGES_TABLE}
         ALTER TABLE messages ADD COLUMN attachments_json TEXT;
+        ${LEGACY_SETTINGS_TABLE}
+        ALTER TABLE learning_settings ADD COLUMN translation_json TEXT;
         ${MODEL_CONTEXT_TABLES}
         INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, status, request_id, updated_at)
         VALUES ('question-1', 'session-1', 0, 'user', 1, 'question', '旧问题', 'completed', 'request-1', 1),
@@ -236,7 +240,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(6);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(7);
         expect(db.all('SELECT id, session_id, position, created_at FROM conversations')).toEqual([
           { id: 'session-1', session_id: 'session-1', position: 0, created_at: 1 },
         ]);
@@ -255,6 +259,33 @@ describe('database migration', () => {
         for (const table of ['conversations', 'messages', 'chat_messages', 'context_checkpoints']) {
           expect(db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM ${table}`)?.count).toBe(0);
         }
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('adds the courseware path and the last open session to a v6 database; existing sessions keep their copies', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'deckrush-migration-'));
+    try {
+      const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
+      legacy.exec(`
+        ${SESSIONS_TABLE}
+        ${LEGACY_SETTINGS_TABLE}
+        ALTER TABLE learning_settings ADD COLUMN translation_json TEXT;
+        PRAGMA user_version = 6;
+      `);
+      legacy.close();
+
+      const db = openDatabase(dataDir);
+      try {
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(7);
+        expect(db.get('SELECT id, file_name, file_path FROM sessions')).toEqual({ id: 'session-1', file_name: '旧课件.pdf', file_path: null });
+        expect(db.get('SELECT sidebar_pinned, chat_panel_json, last_session_id FROM learning_settings')).toEqual({
+          sidebar_pinned: 0, chat_panel_json: '{"collapsed":true,"width":512}', last_session_id: null,
+        });
       } finally {
         db.close();
       }

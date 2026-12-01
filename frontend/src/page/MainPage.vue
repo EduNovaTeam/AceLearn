@@ -63,12 +63,13 @@ import SearchSessionsModal from '@/components/MainPage-components/SearchSessions
 import WorkspaceContent from '@/components/Workspace/WorkspaceContent.vue'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import { ensureAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
+import { readingSettings } from '@/lib/learning/reading-settings.js'
 import { createSessionCoordinator } from '@/lib/pdf/session.js'
 
 const route = useRoute()
 const router = useRouter()
 const message = useMessage()
-const { loadError, loading } = useAppSettings()
+const { loadError, loading, settings: appSettings } = useAppSettings()
 const unavailable = computed(() => !loading.value && Boolean(loadError.value))
 
 // The coordinator (and its learning store) only exists once the server has
@@ -139,6 +140,12 @@ onMounted(async () => {
   coordinator.value = markRaw(createSessionCoordinator())
   await nextTick()
   await coordinator.value.restore?.()
+  // 「启动时恢复上次的会话」: the app starts on `/`; go back to the session it was closed on (if it still exists).
+  const last = app.value?.lastSessionId
+  if (readingSettings(appSettings.value).restoreLastSession && route.name === 'main' && last
+    && app.value.sessions.some(session => session.id === last)) {
+    await router.replace(`/read/${last}`)
+  }
   await syncRoute()
 })
 
