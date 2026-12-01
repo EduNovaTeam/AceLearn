@@ -7,7 +7,7 @@
 </p>
 
 <p align="center" style="color:gray;">
-	A local, single-user courseware speed reader: page-by-page explanations and page-bound Q&A for PDF, PPTX and DOCX.
+	A local, single-user courseware speed reader: page-by-page explanations and page-bound Q&A for PDF, PPTX, DOCX and Markdown.
 </p>
 
 <p align="center">
@@ -55,20 +55,24 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 
 ### Reading
 
-- PDF, PPTX and DOCX up to 100 MB, one file per session; PowerPoint and Word files are rendered locally
+- PDF, PPTX, DOCX and Markdown (`.md`) of any size, one file per session; PowerPoint, Word and Markdown files are rendered locally
+- The desktop app opens the file where it is and only remembers its location: nothing is copied into the data directory. If the file is moved, renamed or deleted, the session still opens with its explanations and chats, and the preview offers **Choose the file again**. Opening the same file again starts a new session
 - The whole document is laid out vertically; the page nearest the centre of the preview is the focused page, and clicking a page pins the focus
+- Markdown files have no pages: focus and explanations follow headings (down to level 3 by default, see **Settings → Reading**). Formulas, tables, code, raw HTML and images next to the file are rendered; the file is read-only
 - Ctrl/⌘ + wheel or pinch zooms from 20% to 400% around the pointer; clicking the page number in the bottom-left corner jumps to a typed page
-- Both side columns can be dragged wider or narrower and collapsed; their widths and collapsed state are remembered
+- Both side columns can be dragged wider or narrower and collapsed; their widths and collapsed state are remembered. **Settings → Reading** can hide either column
 
 ### Explanations
 
-- **Explain this page** streams a Markdown explanation of the focused page, with LaTeX formulas
-- The request carries the page screenshot and its text; explanations can be stopped and regenerated, and are kept per page
+- **Explain this page** streams a Markdown explanation of the focused page, with LaTeX formulas; several pages can be explained at the same time
+- The request carries the page screenshot and its text (Markdown: the Markdown source of the heading and everything under it, no screenshot); explanations can be stopped and regenerated, and are kept per page
+- The title of the explanation column opens a list of all pages: explained pages can be regenerated, the others (greyed) explained from there
+- For Markdown, changing the heading level only affects new explanations; earlier ones stay and still show at their place
 - Explanations are written in the interface language and never show the model's reasoning
 
 ### Questions
 
-- Every question is bound to the page it was asked on
+- Every question is bound to the page it was asked on (Markdown: the focused heading; the question carries that heading's text and the headings below it, without their text)
 - The chat column has tabs at the top: each tab is a separate conversation, named after its first question. **+** opens a new one; when the tabs do not fit they scroll sideways. The model sees only the open tab's questions (explanations are shared by all tabs), and different tabs can answer at the same time. Closing a tab with questions takes a second click and deletes them
 - Select text in the preview or in an explanation and click **Quote**; the quotes are sent with the question (4 by default, see **Settings → Chat**)
 - The screenshot button on the left of the input box dims the learning area: drag to frame any part of it (the preview, an explanation, the chat) and confirm; the screenshots go with the question as images (3 per question by default, see **Settings → Chat**). The button is disabled when the question model does not accept images
@@ -86,8 +90,8 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 
 ### Sessions
 
-- One session per courseware; the sidebar creates, searches (by session name, file name and message text), renames and deletes sessions, with a two-step confirmation for deletion
-- Reopening a session returns to the page you left
+- One session per courseware; the sidebar creates, searches (by session name, file name and message text), renames and deletes sessions, with a two-step confirmation for deletion. Deleting a session never touches the courseware file
+- Reopening a session returns to the page you left. With **Settings → General → Reopen the last session at startup** (off by default) the app starts on the session it was closed on
 
 ### Learning memory
 
@@ -159,7 +163,7 @@ For portable mode on macOS, move `DeckRush.app` out of Downloads with Finder bef
 The data directory holds:
 
 - `deckrush.db` — SQLite database: sessions, explanations and messages (with the model's reasoning), translations, learning memory and settings (including API keys)
-- `documents/` — the original courseware files
+- `documents/` — courseware uploaded before 0.1.2 or opened in a browser during development (the desktop app now only records where each file is)
 - `attachments/` — screenshots sent with questions (removed with their session; screenshots never sent are cleaned up on the next start)
 - `browser/` — the window's browser profile
 - `port` — the last local port, reused so the window keeps its cached theme and language
@@ -202,6 +206,18 @@ Under **Feature models**, each feature can pick a model from a dropdown. Every f
 | Quotes per question | 4 | 1–20 |
 
 **Explain this page** always uses 5 pages on each side. Screenshots are sent as images; some model APIs limit the number of images per request.
+
+### Reading
+
+**Settings → Reading**:
+
+| Setting | Default |
+| --- | --- |
+| Show the explanation column | on |
+| Show the chat column | on |
+| Markdown heading depth (focus and explanations follow headings down to this level) | 3 (1–6) |
+
+**Settings → General → Reopen the last session at startup** (off by default) reopens the session the app was closed on; the new-version notice is only shown on the new-session page.
 
 ### Capability switches
 
