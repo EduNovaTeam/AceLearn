@@ -154,9 +154,26 @@ describe('learning storage routes', () => {
         expect(image.status).toBe(200);
         expect(image.headers.get('content-type')).toBe('image/png');
       }
-      // Only images, and only files that exist.
+      // Only images, audio and video, and only files that exist.
       expect((await asset('secret.txt')).status).toBe(404);
       expect((await asset('images/none.png')).status).toBe(404);
+
+      // Audio / video can be sought: a single byte range comes back as 206 with its Content-Range.
+      writeFileSync(join(folder, 'clip.mp4'), Buffer.from('0123456789'));
+      const whole = await asset('clip.mp4');
+      expect(whole.headers.get('content-type')).toBe('video/mp4');
+      expect(whole.headers.get('accept-ranges')).toBe('bytes');
+      expect(await whole.text()).toBe('0123456789');
+      const ranged = (range: string) => server.app.request(`/api/learning/sessions/${meta.id}/asset?src=clip.mp4`, { headers: { range } });
+      const middle = await ranged('bytes=2-5');
+      expect(middle.status).toBe(206);
+      expect(middle.headers.get('content-range')).toBe('bytes 2-5/10');
+      expect(await middle.text()).toBe('2345');
+      expect(await (await ranged('bytes=7-')).text()).toBe('789');
+      expect(await (await ranged('bytes=-3')).text()).toBe('789');
+      const beyond = await ranged('bytes=20-');
+      expect(beyond.status).toBe(416);
+      expect(beyond.headers.get('content-range')).toBe('bytes */10');
 
       // A binary file is not Markdown.
       writeFileSync(join(folder, 'binary.md'), Buffer.from([0x23, 0x00, 0x01]));

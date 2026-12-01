@@ -10,7 +10,7 @@ export const EXACT = {
   '找不到课件文件，它可能已被移动、改名或删除。': 'The courseware file cannot be found; it may have been moved, renamed or deleted.',
   '课件路径无效。': 'Invalid courseware path.',
   '课件页数无效。': 'Invalid page count.',
-  '图片不存在。': 'The image does not exist.',
+  '文件不存在。': 'The file does not exist.',
   '会话信息无效。': 'Invalid session information.',
   '会话不存在或已被删除。': 'The session does not exist or has been deleted.',
   '请求无效。': 'Invalid request.',

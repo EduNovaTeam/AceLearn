@@ -95,17 +95,33 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
     });
   });
 
-  /** GET /api/learning/sessions/:sessionId/asset?src=：Markdown 课件里相对路径的图片（相对课件所在目录，只限图片）。 */
+  /**
+   * GET /api/learning/sessions/:sessionId/asset?src=：Markdown 课件里相对路径的图片、音频与视频（相对课件所在目录，只限
+   * 这些媒体类型）。支持单段 Range，音视频可以拖动进度。
+   */
   app.get('/api/learning/sessions/:sessionId/asset', (c) => {
     const asset = markdownAsset(db, c.req.param('sessionId'), new URL(c.req.url).searchParams.get('src'));
-    if (!asset) return fail('图片不存在。', 404);
+    if (!asset) return fail('文件不存在。', 404);
+    const headers: Record<string, string> = {
+      'Content-Type': asset.mediaType,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, no-cache',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    const range = /^bytes=(\d*)-(\d*)$/.exec(c.req.header('range')?.trim() ?? '');
+    if (range && (range[1] || range[2]) && asset.size > 0) {
+      const start = range[1] ? Number(range[1]) : Math.max(0, asset.size - Number(range[2]));
+      const end = range[1] && range[2] ? Math.min(Number(range[2]), asset.size - 1) : asset.size - 1;
+      if (start > end || start >= asset.size) {
+        return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${asset.size}` } });
+      }
+      return new Response(Readable.toWeb(createReadStream(asset.path, { start, end })) as ReadableStream<Uint8Array>, {
+        status: 206,
+        headers: { ...headers, 'Content-Length': String(end - start + 1), 'Content-Range': `bytes ${start}-${end}/${asset.size}` },
+      });
+    }
     return new Response(Readable.toWeb(createReadStream(asset.path)) as ReadableStream<Uint8Array>, {
-      headers: {
-        'Content-Type': asset.mediaType,
-        'Content-Length': String(asset.size),
-        'Cache-Control': 'private, no-cache',
-        'X-Content-Type-Options': 'nosniff',
-      },
+      headers: { ...headers, 'Content-Length': String(asset.size) },
     });
   });
 

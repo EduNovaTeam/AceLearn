@@ -361,14 +361,17 @@ export function documentFile(db: Db, dataDir: string, sessionId: string): { path
   }
 }
 
-const IMAGE_TYPES: Record<string, string> = {
+const ASSET_TYPES: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
   '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.avif': 'image/avif', '.ico': 'image/x-icon',
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.ogv': 'video/ogg', '.mov': 'video/quicktime',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.m4a': 'audio/mp4',
+  '.flac': 'audio/flac', '.aac': 'audio/aac', '.opus': 'audio/ogg',
 };
 
 /**
- * Markdown 课件里相对路径的图片：相对课件文件所在目录，只提供图片类型。会话没有磁盘路径（浏览器上传的副本）、
- * 不是 Markdown、或图片不存在时为 null。
+ * Markdown 课件里相对路径的图片、音频与视频：相对课件文件所在目录，只提供这些媒体类型。会话没有磁盘路径（浏览器上传的
+ * 副本）、不是 Markdown、或文件不存在时为 null。
  */
 export function markdownAsset(db: Db, sessionId: string, src: unknown): { path: string; size: number; mediaType: string } | null {
   if (!isUuid(sessionId) || typeof src !== 'string' || !src) return null;
@@ -379,7 +382,7 @@ export function markdownAsset(db: Db, sessionId: string, src: unknown): { path: 
   try { decoded = decodeURIComponent(relative); } catch { decoded = relative; }
   for (const candidate of new Set([relative, decoded])) {
     const path = resolve(dirname(row.file_path), candidate);
-    const mediaType = IMAGE_TYPES[extname(path).toLowerCase()];
+    const mediaType = ASSET_TYPES[extname(path).toLowerCase()];
     if (!mediaType) continue;
     try {
       const stats = statSync(path);
