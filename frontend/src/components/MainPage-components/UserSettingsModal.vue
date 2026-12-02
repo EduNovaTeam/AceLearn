@@ -310,6 +310,87 @@
           </div>
         </div>
 
+        <div v-else-if="activeTab === 'search'" class="settings-panel">
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t('settings.search.enabled') }}</div>
+              <div class="setting-sub">{{ t('settings.search.enabledHelp') }}</div>
+            </div>
+            <NSwitch
+              :value="search.enabled"
+              :loading="saving"
+              data-testid="settings-search-enabled"
+              @update:value="(value) => saveSearch({ enabled: Boolean(value) })"
+            />
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t('settings.search.provider') }}</div>
+              <div class="setting-sub">{{ t('settings.search.providerHelp') }}</div>
+            </div>
+            <NSelect
+              class="model-select"
+              :value="search.provider"
+              :options="searchProviderOptions"
+              :loading="saving"
+              :aria-label="t('settings.search.provider')"
+              data-testid="settings-search-provider"
+              @update:value="(value) => saveSearch({ provider: value })"
+            />
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t('settings.search.maxResults') }}</div>
+              <div class="setting-sub">{{ t('settings.search.maxResultsHelp') }}</div>
+            </div>
+            <NInputNumber
+              class="chat-number"
+              :value="search.maxResults"
+              :min="SEARCH_MAX_RESULTS.min"
+              :max="SEARCH_MAX_RESULTS.max"
+              :precision="0"
+              :update-value-on-input="false"
+              :aria-label="t('settings.search.maxResults')"
+              data-testid="settings-search-maxResults"
+              @update:value="saveSearchResults"
+            />
+          </div>
+          <p v-if="search.enabled && !search.keys[search.provider]" class="search-warning" data-testid="settings-search-missing-key">
+            {{ t('settings.search.missingKey', { provider: t(`settings.search.provider.${search.provider}`) }) }}
+          </p>
+          <div class="settings-subheader">
+            <div class="setting-title">{{ t('settings.search.keys') }}</div>
+            <div class="setting-sub">{{ t('settings.search.keysHelp') }}</div>
+          </div>
+          <div v-for="provider in SEARCH_PROVIDERS" :key="provider" class="field search-key" :data-testid="`settings-search-key-row-${provider}`">
+            <span class="field-label">
+              {{ t(`settings.search.provider.${provider}`) }}
+              <a class="search-key-link" :href="SEARCH_KEY_PAGES[provider]" target="_blank" rel="noopener noreferrer">{{ t('settings.search.getKey') }}</a>
+            </span>
+            <div class="key-field">
+              <NInput
+                :type="keyVisible(`search-${provider}`) ? 'text' : 'password'"
+                :value="searchKeys[provider]"
+                :placeholder="t('settings.model.keyPlaceholder')"
+                autocomplete="off"
+                :data-testid="`settings-search-key-${provider}`"
+                @update:value="(value) => { searchKeys[provider] = value }"
+                @blur="() => saveSearchKey(provider)"
+                @keyup.enter="() => saveSearchKey(provider)"
+              />
+              <button
+                type="button"
+                class="key-toggle"
+                :aria-label="keyVisible(`search-${provider}`) ? t('settings.model.hideKey') : t('settings.model.showKey')"
+                :data-testid="`settings-search-key-reveal-${provider}`"
+                @click="toggleKey(`search-${provider}`)"
+              >
+                <n-icon :size="16" :component="keyVisible(`search-${provider}`) ? EyeOffOutline : EyeOutline" />
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div v-else-if="activeTab === 'reading'" class="settings-panel">
           <div v-for="key in ['showExplanation', 'showChat']" :key="key" class="setting-row">
             <div class="setting-row-text">
@@ -564,7 +645,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline, BanOutline, BookOutline, ChatbubblesOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
-  OptionsOutline, PersonCircleOutline, SparklesOutline, TrashOutline,
+  GlobeOutline, OptionsOutline, PersonCircleOutline, SparklesOutline, TrashOutline,
 } from '@vicons/ionicons5'
 import AppModal from '@/components/AppModal.vue'
 import ThemePicker from '@/components/MainPage-components/ThemePicker.vue'
@@ -574,6 +655,7 @@ import { auditActionLabel, formatRelative, useUserSettings } from '@/composables
 import { profileSlotLabel } from '@/utils/ProfileLabels.js'
 import { CHAT_LIMITS, chatSettings } from '@/lib/learning/chat-settings.js'
 import { MARKDOWN_HEADING_DEPTH, readingSettings } from '@/lib/learning/reading-settings.js'
+import { SEARCH_MAX_RESULTS, SEARCH_PROVIDERS, searchSettings } from '@/lib/learning/search-settings.js'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -662,6 +744,7 @@ const tabs = computed(() => [
   { label: t('settings.tabs.model'), key: 'model', icon: CubeOutline },
   { label: t('settings.tabs.chat'), key: 'chat', icon: ChatbubblesOutline },
   { label: t('settings.tabs.reading'), key: 'reading', icon: BookOutline },
+  { label: t('settings.tabs.search'), key: 'search', icon: GlobeOutline },
   { label: t('settings.tabs.memory'), key: 'memory', icon: PersonCircleOutline },
 ])
 
@@ -703,6 +786,36 @@ const headingDepthOptions = computed(() => Array.from(
 async function saveReading(key, value) {
   if (value === reading.value[key]) return
   await patch({ reading: { [key]: value } })
+}
+
+// ── 搜索 (web search switch, provider, result count and one API key per provider; saved on change / blur) ──
+const search = computed(() => searchSettings(settings.value))
+/** Where each provider hands out API keys. */
+const SEARCH_KEY_PAGES = {
+  bocha: 'https://open.bocha.cn/',
+  tavily: 'https://app.tavily.com/',
+  brave: 'https://api-dashboard.search.brave.com/',
+  exa: 'https://dashboard.exa.ai/api-keys',
+  deepseek: 'https://platform.deepseek.com/api_keys',
+}
+const searchProviderOptions = computed(() => SEARCH_PROVIDERS.map(value => ({ value, label: t(`settings.search.provider.${value}`) })))
+/** Key drafts: typing stays local until the field loses focus. */
+const searchKeys = reactive(Object.fromEntries(SEARCH_PROVIDERS.map(provider => [provider, ''])))
+
+async function saveSearch(change) {
+  if (Object.entries(change).every(([key, value]) => search.value[key] === value)) return
+  await patch({ search: change })
+}
+
+async function saveSearchResults(value) {
+  if (!Number.isInteger(value)) return
+  await saveSearch({ maxResults: value })
+}
+
+async function saveSearchKey(provider) {
+  const value = String(searchKeys[provider] ?? '')
+  if (value === search.value.keys[provider]) return
+  await patch({ search: { keys: { [provider]: value } } })
 }
 
 /** Every model feature; each one uses the default model until another row is picked. */
@@ -761,6 +874,7 @@ function syncRows(value) {
   for (const key of FEATURE_KEYS) {
     features[key] = value.features?.[key] || 'default'
   }
+  for (const provider of SEARCH_PROVIDERS) searchKeys[provider] = value.search?.keys?.[provider] ?? ''
   rowsSynced = true
 }
 
@@ -1126,6 +1240,20 @@ async function saveCompaction(value) {
 .model-select {
   width: 180px;
   flex: 0 0 auto;
+}
+/* 搜索: the provider key fields, one per row; the warning when the chosen provider has no key. */
+.search-key { padding: 6px 8px 2px; }
+.search-key-link {
+  margin-left: 8px;
+  font-weight: 400;
+  color: var(--nw-primary, #2f6bff);
+  text-decoration: none;
+}
+.search-key-link:hover { text-decoration: underline; }
+.search-warning {
+  margin: 4px 8px;
+  font-size: 12px;
+  color: var(--nw-warning, #d97706);
 }
 @media (max-width: 640px) {
   .model-fields,

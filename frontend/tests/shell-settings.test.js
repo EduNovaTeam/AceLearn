@@ -84,6 +84,7 @@ function makeSettings(overrides = {}) {
     },
     capabilities: { contextCompaction: true, memory: true, personalization: true },
     chat: { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 },
+    search: { enabled: false, provider: 'bocha', maxResults: 5, keys: { bocha: '', tavily: 'tvly-key', brave: '', exa: '', deepseek: '' } },
     ...overrides,
   }
 }
@@ -103,6 +104,11 @@ function applyPatch(base, patch) {
   if (patch.capabilities) Object.assign(next.capabilities, patch.capabilities)
   if (patch.chat) Object.assign(next.chat, patch.chat)
   if (patch.reading) Object.assign(next.reading, patch.reading)
+  if (patch.search) {
+    const { keys, ...rest } = patch.search
+    Object.assign(next.search, rest)
+    if (keys) Object.assign(next.search.keys, keys)
+  }
   return next
 }
 
@@ -210,6 +216,7 @@ describe('UserSettingsModal', () => {
       '模型',
       '对话',
       '阅读',
+      '搜索',
       '学习记忆',
     ])
     const select = wrapper.findComponent(NSelect)
@@ -303,6 +310,43 @@ describe('UserSettingsModal', () => {
     toggle.vm.$emit('update:value', true)
     await flushPromises()
     expect(mocks.save).toHaveBeenLastCalledWith({ reading: { themedDocuments: true } })
+  })
+
+  it('turns web search on, picks the provider and stores one masked key per provider on the 搜索 tab', async () => {
+    const wrapper = mountSettings()
+    await wrapper.find('[data-testid="settings-tab-search"]').trigger('click')
+    await nextTick()
+    const enabled = wrapper.findAllComponents(NSwitch).find(item => item.attributes('data-testid') === 'settings-search-enabled')
+    expect(enabled.props('value')).toBe(false)
+    enabled.vm.$emit('update:value', true)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ search: { enabled: true } })
+    // On, with the chosen provider (博查) still missing its key: the warning says so.
+    expect(wrapper.find('[data-testid="settings-search-missing-key"]').text()).toContain('博查')
+
+    const provider = wrapper.findAllComponents(NSelect).find(item => item.attributes('data-testid') === 'settings-search-provider')
+    expect(provider.props('options').map(option => option.value)).toEqual(['bocha', 'tavily', 'brave', 'exa', 'deepseek'])
+    provider.vm.$emit('update:value', 'tavily')
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ search: { provider: 'tavily' } })
+    expect(wrapper.find('[data-testid="settings-search-missing-key"]').exists()).toBe(false)
+
+    const tavily = wrapper.find('[data-testid="settings-search-key-tavily"] input')
+    expect(tavily.attributes('type')).toBe('password')
+    expect(tavily.element.value).toBe('tvly-key')
+    await wrapper.find('[data-testid="settings-search-key-reveal-tavily"]').trigger('click')
+    expect(wrapper.find('[data-testid="settings-search-key-tavily"] input').attributes('type')).toBe('text')
+
+    const exa = wrapper.find('[data-testid="settings-search-key-exa"] input')
+    await exa.setValue('exa-new')
+    await exa.trigger('blur')
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ search: { keys: { exa: 'exa-new' } } })
+    // Blurring a key field that did not change saves nothing.
+    const calls = mocks.save.mock.calls.length
+    await wrapper.find('[data-testid="settings-search-key-brave"] input').trigger('blur')
+    await flushPromises()
+    expect(mocks.save).toHaveBeenCalledTimes(calls)
   })
 
   it('lists the configured model rows; only non-default rows can be deleted', async () => {
