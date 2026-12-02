@@ -210,9 +210,7 @@
 .doc-translation-state.is-error { color: var(--nw-danger); }
 .doc-translation-error { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-/* ── Selection & quote highlights ─────────────────────────────────────── */
-.doc-preview ::selection,
-.page-explanation ::selection { background: color-mix(in srgb, var(--nw-primary) 34%, transparent); }
+/* ── Selection & quote highlights (the selection colour itself is global, App.vue) ── */
 ::highlight(deckrush-quote) { background-color: color-mix(in srgb, var(--nw-primary) 28%, transparent); }
 ::highlight(deckrush-flash) { background-color: color-mix(in srgb, var(--nw-warning, #f59e0b) 55%, transparent); }
 
@@ -266,7 +264,8 @@
   user-select: none;
 }
 .pdf-text-layer.selecting .endOfContent { top: 0; }
-.pdf-text-layer ::selection { background: color-mix(in srgb, var(--nw-primary) 38%, transparent); color: transparent; }
+/* The PDF text layer is invisible text over the page image: only the selection shows, in the global colour. */
+.pdf-text-layer ::selection { background: color-mix(in srgb, var(--nw-primary) 34%, transparent); color: transparent; }
 
 /* 「一键翻译」 PDF overlay: each translated block covers its original on the bitmap. Laid out in a fixed
    1000px-wide space scaled to the page (PdfPage); --font is the original size, --fit the shrink factor. */
@@ -298,7 +297,6 @@
   backdrop-filter: blur(8px);
 }
 .pdf-translation-text { font-size: calc(var(--font) * var(--fit, 1)); }
-.pdf-translation-layer ::selection { background: color-mix(in srgb, var(--nw-primary) 34%, transparent); }
 
 @media (prefers-reduced-motion: reduce) {
   .doc-explain-slot { animation: none; }

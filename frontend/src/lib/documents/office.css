@@ -31,7 +31,6 @@
   box-shadow: 0 8px 24px var(--nw-shadow, rgba(15, 23, 42, 0.10));
 }
 .office-docx .docx-wrapper > section.docx:last-child { margin-bottom: 0 !important; }
-.office-document ::selection { background: color-mix(in srgb, var(--nw-primary, #2f6bff) 32%, transparent); }
 /* Markdown: one continuous sheet; its heading sections are the "pages" (no gaps, margins kept inside each section). */
 .office-md {
   box-sizing: border-box;

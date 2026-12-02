@@ -51,6 +51,8 @@ body {
   color: var(--nw-text-primary, #1F2329);
 }
 *, *::before, *::after { box-sizing: border-box; }
+/* Text selection everywhere uses the preview's colour (the theme accent at 34%), in every theme. */
+::selection { background: color-mix(in srgb, var(--nw-primary, #2f6bff) 34%, transparent); }
 
 /* ── Global scrollbar (modern, weakened) ──────────────────────────────
    Thin tracks, transparent gutter, low-contrast thumb that darkens on
