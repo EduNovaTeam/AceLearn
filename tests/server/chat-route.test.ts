@@ -305,6 +305,59 @@ describe('POST /api/chat', () => {
     expect((requestBody(stub.requests.length - 1).tools ?? []).map(tool => tool.function.name)).toEqual(['read_pages']);
   });
 
+  it('offers web_search only when search is on, the chosen provider has a key and the model supports tools', async () => {
+    const searches: string[] = [];
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (!String(input).startsWith('https://api.tavily.com/')) return realFetch(input, init);
+      searches.push(JSON.parse(String(init?.body)).query);
+      return Response.json({ results: [{ title: '搜索结果标题', url: 'https://example.com/a', content: '搜索摘要' }] });
+    });
+    stub = await startModelStub((body, _index, res) => {
+      // The stub hands over the parsed OpenAI-compatible request body.
+      const upstream = body as UpstreamBody;
+      const offered = (upstream.tools ?? []).some(tool => tool.function.name === 'web_search');
+      const answered = upstream.messages?.some(message => message.role === 'tool');
+      if (offered && !answered) {
+        writeSse(res, [toolCallChunk('web_search', { query: '牛顿定律' }), chunk({}, 'tool_calls'), DONE]);
+        return;
+      }
+      writeSse(res, [textChunk('答案'), chunk({}, 'stop'), DONE]);
+    });
+    const toolNames = (index: number) => (requestBody(index).tools ?? []).map(tool => tool.function.name);
+
+    await configure(stub.url);
+    server.settings.patch({ search: { enabled: true, provider: 'tavily', keys: { bocha: 'b-key' } } });
+    expect(await (await chat(payload())).text()).toContain('答案');
+    expect(toolNames(0)).toEqual(['read_pages']);
+    expect(JSON.stringify(requestBody(0).messages)).not.toContain('web_search');
+
+    server.settings.patch({ search: { enabled: false, keys: { tavily: 't-key' } } });
+    expect(await (await chat(payload())).text()).toContain('答案');
+    expect(toolNames(1)).toEqual(['read_pages']);
+
+    server.settings.patch({ search: { enabled: true } });
+    expect(await (await chat(payload())).text()).toContain('答案');
+    expect(toolNames(2)).toEqual(['read_pages', 'web_search']);
+    expect(JSON.stringify(requestBody(2).messages)).toContain('web_search');
+    expect(searches).toEqual(['牛顿定律']);
+    const result = JSON.stringify((requestBody(3).messages ?? []).find(message => message.role === 'tool')?.content);
+    expect(result).toContain('搜索结果标题');
+    expect(result).toContain('https://example.com/a');
+    expect(requestBody(3).tools).toBeUndefined();
+
+    const calls = stub.requests.length;
+    await configure(stub.url, { toolCalls: false });
+    server.settings.patch({ search: { enabled: true, provider: 'tavily', keys: { tavily: 't-key' } } });
+    expect(await (await chat(payload())).text()).toContain('答案');
+    expect(requestBody(calls).tools).toBeUndefined();
+    expect(searches).toHaveLength(1);
+
+    await configure(stub.url);
+    expect(await (await chat(payload({ kind: 'explain', input: '讲解本页' }))).text()).toContain('答案');
+    expect(requestBody(calls + 1).tools).toBeUndefined();
+  });
+
   it('injects the memory section into the user message and records a learning event', async () => {
     stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('好'), chunk({}, 'stop'), DONE]));
     server.settings.patch({

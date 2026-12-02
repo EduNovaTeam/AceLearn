@@ -50,6 +50,7 @@ export interface ChatCapabilities {
   contextCompaction: boolean;
   memory?: boolean;
   personalization?: boolean;
+  search?: boolean;
 }
 
 export interface HistoryEntry {
@@ -193,7 +194,7 @@ interface AssembleOptions {
   inlineNearby: boolean;
   maxImages: number;
   memorySection: string;
-  memoryTools: { write: boolean; recall: boolean };
+  extraTools: { write: boolean; recall: boolean; search: boolean };
   screenshots: readonly string[];
 }
 
@@ -291,7 +292,7 @@ function assemble(
     request.kind,
     options.language,
     !options.inlineNearby,
-    request.kind === 'question' && !options.inlineNearby ? options.memoryTools : undefined,
+    request.kind === 'question' && !options.inlineNearby ? options.extraTools : undefined,
   );
 
   const estimable: EstimableMessage[] = [{ role: 'system', content: system }];
@@ -497,9 +498,10 @@ export async function prepareChatContext(db: Db, options: PrepareChatContextOpti
     inlineNearby: request.kind === 'question' && !capabilities.toolCalls,
     maxImages: configured.maxImages,
     memorySection: options.memorySection ?? '',
-    memoryTools: {
+    extraTools: {
       write: Boolean(capabilities.memory && capabilities.toolCalls),
       recall: Boolean(capabilities.personalization && capabilities.toolCalls),
+      search: Boolean(capabilities.search && capabilities.toolCalls),
     },
     screenshots: options.screenshots ?? [],
   };

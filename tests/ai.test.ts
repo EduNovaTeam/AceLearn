@@ -106,6 +106,13 @@ describe('static teaching rules', () => {
     expect(question).not.toContain('使用中文回答');
     expect(teachingRules('explain', 'en')).not.toContain('read_pages');
   });
+  it('adds the web search rules only when web_search is offered', () => {
+    for (const language of ['zh', 'en'] as const) {
+      expect(teachingRules('question', language)).not.toContain('web_search');
+      expect(teachingRules('question', language, true, { search: true })).toContain('web_search');
+    }
+    expect(teachingRules('question', 'zh', true, { search: true })).toContain('[标题](链接)');
+  });
   it('carries no product persona or branding', () => {
     for (const language of ['zh', 'en'] as const) {
       for (const kind of ['explain', 'question'] as const) {

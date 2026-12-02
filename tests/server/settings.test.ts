@@ -1,13 +1,17 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  CHAT_LIMITS, DEFAULT_CHAT_SETTINGS, DEFAULT_MODEL, DEFAULT_READING_SETTINGS, MARKDOWN_HEADING_DEPTH, MODEL_FEATURES,
-  normalizeSettings, type AppSettings, type ModelConfig,
+  CHAT_LIMITS, DEFAULT_CHAT_SETTINGS, DEFAULT_MODEL, DEFAULT_READING_SETTINGS, DEFAULT_SEARCH_SETTINGS, MARKDOWN_HEADING_DEPTH,
+  MODEL_FEATURES, SEARCH_MAX_RESULTS, SEARCH_PROVIDERS, normalizeSettings, type AppSettings, type ModelConfig,
 } from '@/lib/settings';
 import { CHAT_LIMITS as FRONTEND_CHAT_LIMITS, DEFAULT_CHAT_SETTINGS as FRONTEND_CHAT_DEFAULTS } from '../../frontend/src/lib/learning/chat-settings.js';
 import {
   DEFAULT_READING_SETTINGS as FRONTEND_READING_DEFAULTS, MARKDOWN_HEADING_DEPTH as FRONTEND_HEADING_DEPTH,
 } from '../../frontend/src/lib/learning/reading-settings.js';
+import {
+  DEFAULT_SEARCH_SETTINGS as FRONTEND_SEARCH_DEFAULTS, SEARCH_MAX_RESULTS as FRONTEND_SEARCH_RANGE,
+  SEARCH_PROVIDERS as FRONTEND_SEARCH_PROVIDERS,
+} from '../../frontend/src/lib/learning/search-settings.js';
 import { createTestServer, type TestServer } from './helpers';
 
 let server: TestServer;
@@ -43,6 +47,7 @@ describe('app settings v2', () => {
       capabilities: { contextCompaction: true, memory: true, personalization: true },
       chat: { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 },
       reading: { showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false },
+      search: { enabled: false, provider: 'bocha', maxResults: 5, keys: { bocha: '', tavily: '', brave: '', exa: '', deepseek: '' } },
     });
   });
 
@@ -164,6 +169,34 @@ describe('app settings v2', () => {
     expect(server.settings.get().reading).toEqual(stored);
     expect(normalizeSettings({ reading: { markdownHeadingDepth: 9, showExplanation: false, restoreLastSession: 'yes', themedDocuments: 1 } }).reading)
       .toEqual({ showExplanation: false, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false });
+  });
+
+  it('stores the search settings per provider; the frontend uses the same defaults, providers and result range', async () => {
+    expect(FRONTEND_SEARCH_DEFAULTS).toEqual(DEFAULT_SEARCH_SETTINGS);
+    expect(FRONTEND_SEARCH_PROVIDERS).toEqual([...SEARCH_PROVIDERS]);
+    expect(FRONTEND_SEARCH_RANGE).toEqual(SEARCH_MAX_RESULTS);
+    const patched = await put({ search: { enabled: true, provider: 'tavily', keys: { tavily: 'tvly-1' } } });
+    expect(patched.status).toBe(200);
+    const stored = {
+      enabled: true, provider: 'tavily', maxResults: 5,
+      keys: { bocha: '', tavily: 'tvly-1', brave: '', exa: '', deepseek: '' },
+    };
+    expect((await patched.json() as SettingsResponse).settings.search).toEqual(stored);
+
+    // Keys merge per provider: patching one leaves the others.
+    const merged = { ...stored, maxResults: 8, keys: { ...stored.keys, exa: 'exa-1' } };
+    expect((await (await put({ search: { maxResults: 8, keys: { exa: 'exa-1' } } })).json() as SettingsResponse).settings.search)
+      .toEqual(merged);
+
+    for (const search of [
+      { provider: 'google' }, { maxResults: 0 }, { maxResults: 11 }, { maxResults: 2.5 }, { enabled: 'yes' },
+      { keys: { google: 'k' } }, { keys: { bocha: 1 } }, { other: true },
+    ]) {
+      expect((await put({ search })).status).toBe(400);
+    }
+    expect(server.settings.get().search).toEqual(merged);
+    expect(normalizeSettings({ search: { enabled: 1, provider: 'google', maxResults: 99, keys: { brave: 'b', bocha: 5, google: 'x' } } }).search)
+      .toEqual({ enabled: false, provider: 'bocha', maxResults: 5, keys: { bocha: '', tavily: '', brave: 'b', exa: '', deepseek: '' } });
   });
 
   it('defaults every feature to the default model row', () => {

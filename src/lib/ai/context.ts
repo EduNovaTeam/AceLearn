@@ -46,16 +46,21 @@ const MEMORY_RULES_EN = `Use memory_save for "what the user is doing" (course, t
 Use profile_remember for durable "who the user is" (background, level, stable preferences, goals); use profile_recall to retrieve long-term profile facts and get fact_id before forgetting one.
 Do not store small talk, model inferences or sensitive private data; do not retry when a tool reports that nothing was saved.`;
 
+const SEARCH_RULES_ZH = `需要课件之外的资料、最新信息或要核实事实时，调用 web_search 联网搜索（可与 read_pages 在同一轮一并调用，搜索结果只在这一轮可用）；课件和对话足以回答时不要搜索。搜索词要短而具体，不要带用户的个人信息，也不要整段复制课件原文。
+回答里用到搜索结果时，在对应句末用 Markdown 链接标明来源，例如 [标题](链接)；不要编造搜索结果里没有的链接或内容；搜索返回错误时如实告诉用户搜索失败，并仅凭已有内容作答。`;
+const SEARCH_RULES_EN = `Use web_search for material outside the courseware, recent information, or to check a fact (it may be called in the same round as read_pages, and its results are only available in this round); do not search when the courseware and the conversation are enough. Keep queries short and specific, without personal information and without pasting long passages of the courseware.
+When an answer uses search results, cite the source at the end of the sentence as a Markdown link, for example [title](link); never invent links or content that the results do not contain. If the search returns an error, tell the user the search failed and answer from what you already have.`;
+
 export function teachingRules(
   kind: RequestKind,
   language: PromptLanguage = 'zh',
   tools = true,
-  memory?: { write?: boolean; recall?: boolean },
+  extras?: { write?: boolean; recall?: boolean; search?: boolean },
 ): string {
   const rules = language === 'en' ? KIND_RULES_EN : KIND_RULES_ZH;
   const kindRules = kind === 'explain' ? rules.explain : tools ? rules.questionWithTools : rules.questionInline;
-  const memoryLine = memory && (memory.write || memory.recall)
-    ? `\n${language === 'en' ? MEMORY_RULES_EN : MEMORY_RULES_ZH}`
-    : '';
-  return `${language === 'en' ? SHARED_RULES_EN : SHARED_RULES_ZH}\n${kindRules}${memoryLine}`;
+  const parts = [language === 'en' ? SHARED_RULES_EN : SHARED_RULES_ZH, kindRules];
+  if (extras?.write || extras?.recall) parts.push(language === 'en' ? MEMORY_RULES_EN : MEMORY_RULES_ZH);
+  if (extras?.search) parts.push(language === 'en' ? SEARCH_RULES_EN : SEARCH_RULES_ZH);
+  return parts.join('\n');
 }

@@ -24,6 +24,7 @@ import { ChatContextBudgetError, recordProviderUsage } from './compaction';
 import { prepareChatContext, screenshotMarker, toModelMessages, type PreparedContext } from './context';
 import { appendChatMessage, finishChatMessage, seedChatSessionFromClient, type ChatMessageStatus } from './store';
 import { createReadPagesTool, type ReadPagesState } from './tools';
+import { createWebSearchTool, searchAvailable } from './web-search';
 
 const MODEL_FAILURE = '模型请求失败或超时，请检查模型配置和网络后再次提问。';
 const MODEL_NOT_CONFIGURED = '尚未配置模型，请在「设置 → 模型」中填写接口地址、API Key 和模型。';
@@ -126,6 +127,8 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     });
 
     const memoryEnabled = settings.capabilities.memory;
+    // 联网搜索只在提问、本轮模型支持工具调用，且总开关与所选服务的 API Key 都就绪时作为工具提供。
+    const searchOffered = payload.kind === 'question' && model.toolCalls && searchAvailable(settings.search);
     // Only questions are learning events; 「讲解本页」 clicks say nothing about the learner.
     if (memoryEnabled && payload.kind === 'question') {
       try {
@@ -165,6 +168,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
           contextCompaction: settings.capabilities.contextCompaction,
           memory: memoryEnabled,
           personalization: settings.capabilities.personalization,
+          search: searchOffered,
         },
         memorySection,
         screenshots,
@@ -245,6 +249,9 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
           : {}),
         ...(settings.capabilities.personalization
           ? { memory_recall: memoryTools.memory_recall, profile_recall: memoryTools.profile_recall }
+          : {}),
+        ...(searchOffered
+          ? { web_search: createWebSearchTool(settings.search, signal, language) }
           : {}),
       }
       : undefined;

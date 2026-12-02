@@ -63,6 +63,32 @@ export const DEFAULT_READING_SETTINGS: ReadingSettings = {
   showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false,
 };
 
+/**
+ * 「设置 → 搜索」：联网搜索。总开关关闭时 web_search 不作为工具提供给模型；开启时用 provider 指定的服务，
+ * 每个服务各存一份 API Key（frontend/src/lib/learning/search-settings.js 与之一致）。
+ */
+export const SEARCH_PROVIDERS = ['bocha', 'tavily', 'brave', 'exa', 'deepseek'] as const;
+export type SearchProviderId = (typeof SEARCH_PROVIDERS)[number];
+export const SEARCH_MAX_RESULTS = { min: 1, max: 10 } as const;
+
+export interface SearchSettings {
+  /** 总开关：关闭时搜索不作为工具提供给模型。 */
+  enabled: boolean;
+  /** 使用哪个服务。 */
+  provider: SearchProviderId;
+  /** 每次搜索最多返回的结果条数。 */
+  maxResults: number;
+  /** 各服务的 API Key：本地单用户应用，原样存储与返回，不写日志。 */
+  keys: Record<SearchProviderId, string>;
+}
+
+export const DEFAULT_SEARCH_SETTINGS: SearchSettings = {
+  enabled: false,
+  provider: 'bocha',
+  maxResults: 5,
+  keys: { bocha: '', tavily: '', brave: '', exa: '', deepseek: '' },
+};
+
 export interface ModelFeatureSettings {
   explain: string;
   question: string;
@@ -102,6 +128,7 @@ export interface AppSettings {
   capabilities: AppCapabilities;
   chat: ChatSettings;
   reading: ReadingSettings;
+  search: SearchSettings;
 }
 
 export const DEFAULT_MODEL: ModelConfig = {
@@ -127,6 +154,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   capabilities: { contextCompaction: true, memory: true, personalization: true },
   chat: { ...DEFAULT_CHAT_SETTINGS },
   reading: { ...DEFAULT_READING_SETTINGS },
+  search: { ...DEFAULT_SEARCH_SETTINGS, keys: { ...DEFAULT_SEARCH_SETTINGS.keys } },
 };
 
 export class SettingsInputError extends Error {}
@@ -152,6 +180,8 @@ const modelsSchema = z.array(modelRowSchema)
 
 const chatNumber = (range: { readonly min: number; readonly max: number }, message: string) =>
   z.number(message).int(message).min(range.min, message).max(range.max, message);
+
+const searchKey = z.string().max(4_000, 'API Key 不能超过 4000 个字符。');
 
 const patchSchema = z.object({
   theme: z.string().trim().max(100, '主题名称不能超过 100 个字符。').min(1, '主题名称不能为空。').optional(),
@@ -183,6 +213,14 @@ const patchSchema = z.object({
     restoreLastSession: z.boolean('启动时恢复上次的会话必须是布尔值。'),
     themedDocuments: z.boolean('课件使用主题配色必须是布尔值。'),
   }).partial().strict().optional(),
+  search: z.object({
+    enabled: z.boolean('联网搜索开关必须是布尔值。'),
+    provider: z.enum(SEARCH_PROVIDERS, { message: '搜索服务必须是 bocha、tavily、brave、exa、deepseek 之一。' }),
+    maxResults: chatNumber(SEARCH_MAX_RESULTS, '每次搜索的结果条数必须是 1 到 10 之间的整数。'),
+    keys: z.object({
+      bocha: searchKey, tavily: searchKey, brave: searchKey, exa: searchKey, deepseek: searchKey,
+    }).partial().strict(),
+  }).partial().strict().optional(),
 }).strict();
 
 export type SettingsPatch = {
@@ -193,6 +231,7 @@ export type SettingsPatch = {
   capabilities?: Partial<AppSettings['capabilities']>;
   chat?: Partial<ChatSettings>;
   reading?: Partial<ReadingSettings>;
+  search?: Partial<Omit<SearchSettings, 'keys'>> & { keys?: Partial<SearchSettings['keys']> };
 };
 
 function validateModelList(models: ModelConfig[]): void {
@@ -243,6 +282,28 @@ function chatValue(raw: Record<string, unknown>, key: keyof ChatSettings, range:
   const value = raw[key];
   return typeof value === 'number' && Number.isInteger(value) && value >= range.min && value <= range.max
     ? value : DEFAULT_CHAT_SETTINGS[key];
+}
+
+/** 存储里读出的联网搜索设置：服务不认识、条数越界时回退默认值，密钥缺失按空处理。 */
+function normalizeSearch(value: unknown): SearchSettings {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const keysRaw = raw['keys'] && typeof raw['keys'] === 'object' && !Array.isArray(raw['keys'])
+    ? raw['keys'] as Record<string, unknown> : {};
+  const keys = { ...DEFAULT_SEARCH_SETTINGS.keys };
+  for (const id of SEARCH_PROVIDERS) {
+    const key = keysRaw[id];
+    if (typeof key === 'string') keys[id] = key.slice(0, 4_000);
+  }
+  const maxResults = raw['maxResults'];
+  return {
+    enabled: raw['enabled'] === true,
+    provider: (SEARCH_PROVIDERS as readonly string[]).includes(String(raw['provider']))
+      ? raw['provider'] as SearchProviderId : DEFAULT_SEARCH_SETTINGS.provider,
+    maxResults: typeof maxResults === 'number' && Number.isInteger(maxResults)
+      && maxResults >= SEARCH_MAX_RESULTS.min && maxResults <= SEARCH_MAX_RESULTS.max
+      ? maxResults : DEFAULT_SEARCH_SETTINGS.maxResults,
+    keys,
+  };
 }
 
 /** 校验并修补存储里读出的设置（旧形状/损坏字段回退默认值，不阻塞启动）。 */
@@ -302,6 +363,7 @@ export function normalizeSettings(value: unknown): AppSettings {
       restoreLastSession: readingRaw['restoreLastSession'] === true,
       themedDocuments: readingRaw['themedDocuments'] === true,
     },
+    search: normalizeSearch(raw['search']),
   };
 }
 
@@ -328,5 +390,10 @@ export function mergeSettings(current: AppSettings, patch: SettingsPatch): AppSe
     capabilities: { ...current.capabilities, ...(patch.capabilities ?? {}) },
     chat: { ...current.chat, ...(patch.chat ?? {}) },
     reading: { ...current.reading, ...(patch.reading ?? {}) },
+    search: {
+      ...current.search,
+      ...(patch.search ?? {}),
+      keys: { ...current.search.keys, ...(patch.search?.keys ?? {}) },
+    },
   };
 }

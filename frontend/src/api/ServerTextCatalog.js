@@ -107,6 +107,9 @@ export const EXACT = {
   '截图已随问题发送，不能删除。': 'The screenshot was already sent with a question and cannot be deleted.',
   '讲解不能附带截图。': 'Explanations cannot carry screenshots.',
   '截图重复。': 'Duplicate screenshots.',
+  '搜索服务返回了无法解析的内容。': 'The search service returned content that could not be read.',
+  '搜索词为空。': 'The search query is empty.',
+  '尚未填写这项搜索服务的 API Key。': 'No API key has been entered for this search service.',
 };
 
 /** [RegExp, (...groups) => English] for messages with variable parts. */
