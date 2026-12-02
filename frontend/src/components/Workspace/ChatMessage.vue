@@ -93,6 +93,7 @@ const thinking = computed(() => (props.status === 'pending' || props.status === 
   color: var(--nw-text-primary);
   word-break: break-word;
   text-align: left;
+  min-width: 0;
 }
 .reply-skeleton { margin: 4px 0 6px 0; }
 .msg-empty { margin: 0; font-size: 12px; color: var(--nw-text-tertiary); }

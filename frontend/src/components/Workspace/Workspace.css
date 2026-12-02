@@ -372,7 +372,8 @@
   color: var(--nw-text-secondary);
 }
 .markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0.5em 0; }
-.markdown th, .markdown td { border: 1px solid var(--nw-border); padding: 6px 10px; font-size: 0.95em; }
+/* Cells keep a minimum width and still wrap; a table wider than the column scrolls inside itself. Chat text sets word-break: break-word, which would shrink every column to one character, so cells break at word boundaries only. */
+.markdown th, .markdown td { min-width: 7em; border: 1px solid var(--nw-border); padding: 6px 10px; font-size: 0.95em; word-break: normal; overflow-wrap: normal; }
 .markdown th { background: var(--nw-bg-alt); font-weight: 600; }
 .markdown code {
   background: var(--nw-inline-code-bg);
