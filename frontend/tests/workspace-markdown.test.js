@@ -1,18 +1,41 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { computed } from 'vue'
 import MarkdownContent from '@/components/Workspace/MarkdownContent.vue'
 import { normalizeMathDelimiters } from '@/lib/learning/math-delimiters.js'
+import { PAGE_COUNT, PAGE_LABEL } from '@/lib/learning/page-label.js'
 import { locale } from '@/i18n/Index.js'
 
 beforeEach(() => { locale.value = 'zh-CN' })
 
 let wrapper = null
-function render(props) {
-  wrapper = mount(MarkdownContent, { props })
+function render(props, provide = {}) {
+  wrapper = mount(MarkdownContent, { props, global: { provide } })
   return wrapper
 }
 const text = element => element.textContent.replace(/\s+/g, ' ')
 afterEach(() => { wrapper?.unmount(); wrapper = null })
+
+it('renders [[p:n]] for an existing page as a link that reveals that page, and leaves others as text', async () => {
+  const content = '见 [[p:2]] 与 [[p:9]]，代码 `[[p:1]]` 不变。'
+  const view = render({ content }, { [PAGE_COUNT]: computed(() => 3), [PAGE_LABEL]: page => `第 ${page} 页` })
+  const links = view.findAll('a.page-link')
+  expect(links.map(link => link.text())).toEqual(['第 2 页'])
+  expect(links[0].attributes('target')).toBeUndefined()
+  expect(text(view.element)).toContain('[[p:9]]')
+  expect(view.element.querySelector('code').textContent).toBe('[[p:1]]')
+  await links[0].trigger('click')
+  expect(view.emitted('reveal-page')).toEqual([[2]])
+})
+
+it('names a page link after the Markdown section and keeps [[p:n]] as text outside a learning area', () => {
+  const sections = render({ content: '回顾 [[p:1]]' }, { [PAGE_COUNT]: computed(() => 2), [PAGE_LABEL]: () => '引言' })
+  expect(sections.find('a.page-link').text()).toBe('引言')
+  sections.unmount()
+  const plain = render({ content: '回顾 [[p:1]]' })
+  expect(plain.find('a.page-link').exists()).toBe(false)
+  expect(text(plain.element)).toContain('[[p:1]]')
+})
 
 it('streams ordinary text while withholding unfinished equations', async () => {
   const view = render({ content: '推导：$x^', streaming: true })

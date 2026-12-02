@@ -54,6 +54,33 @@ export function codeBlock(hljs, code, info) {
 }
 
 /**
+ * `[[p:5]]` in model output (the format the teaching rules ask for when an answer points at a courseware page) becomes
+ * a page link; MarkdownContent turns its click into a jump. `label(page)` gives the link text, `pages` the page count:
+ * a page outside 1..pages is left as literal text. Outside code spans and blocks only (an inline rule).
+ */
+export function usePageLinks(md, { label, pages }) {
+  md.inline.ruler.before('link', 'page_link', (state, silent) => {
+    const start = state.pos
+    if (state.src.charCodeAt(start) !== 0x5b || state.src.charCodeAt(start + 1) !== 0x5b) return false
+    const match = /^\[\[p:(\d{1,5})\]\]/.exec(state.src.slice(start))
+    if (!match) return false
+    const page = Number(match[1])
+    if (page < 1 || page > pages()) return false
+    if (!silent) {
+      const token = state.push('page_link', '', 0)
+      token.meta = { page }
+    }
+    state.pos += match[0].length
+    return true
+  })
+  md.renderer.rules.page_link = (tokens, index) => {
+    const { page } = tokens[index].meta
+    return `<a href="#deckrush-page-${page}" class="page-link">${escapeHtml(label(page))}</a>`
+  }
+  return md
+}
+
+/**
  * @param {{ breaks: boolean, highlighter?: import('highlight.js').HLJSApi }} options `breaks`: a single newline becomes
  *   <br> (chat text) or stays a soft break (documents, as CommonMark). `highlighter`: highlight.js with the languages
  *   to color (the common set by default; courseware passes the full one).

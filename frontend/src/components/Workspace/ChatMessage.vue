@@ -6,12 +6,23 @@
   The default slot renders under the assistant reply.
 -->
 <template>
-  <div class="msg" :class="role" data-testid="message" :data-page="pageNumber" :data-status="status">
+  <div class="msg" :class="role" data-testid="message" :data-page="pageNumber" :data-status="status" :data-message-id="messageId || undefined">
     <div v-if="role === 'assistant'" class="doc">
       <GenerationFeedback v-if="waiting" :has-visible-content="false" />
       <ReasoningSection v-if="reasoning.trim()" :reasoning="reasoning" :active="thinking" />
       <n-skeleton v-if="waiting || (thinking && !answerVisible)" class="reply-skeleton" text :repeat="3" />
-      <MarkdownContent v-if="answerVisible" :content="content" :streaming="status === 'pending' || status === 'streaming'" />
+      <!-- A finished answer is a quote source (its text only, not the reasoning); one still streaming is not. -->
+      <div
+        v-if="answerVisible"
+        class="answer-body"
+        v-bind="quotable ? { 'data-quote-root': '', 'data-quote-kind': 'answer', 'data-quote-page': pageNumber, 'data-quote-message': messageId } : {}"
+      >
+        <MarkdownContent
+          :content="content"
+          :streaming="status === 'pending' || status === 'streaming'"
+          @reveal-page="(page) => emit('reveal-page', page)"
+        />
+      </div>
       <p v-else-if="!waiting && !thinking && (status === 'stopped' || status === 'error')" class="msg-empty">
         {{ status === 'stopped' ? t('chat.noAnswer') : t('chat.failedAnswer') }}
       </p>
@@ -69,6 +80,8 @@ const props = defineProps({
   quotes: { type: Array, default: () => [] },
   /** Image addresses of the screenshots sent with this question. */
   screenshots: { type: Array, default: () => [] },
+  /** Message id: a finished answer becomes a quote source under it. */
+  messageId: { type: String, default: '' },
 })
 const emit = defineEmits(['reveal-page', 'reveal-quote'])
 const pageLabel = usePageLabel()
@@ -79,6 +92,7 @@ const waiting = computed(() => (props.status === 'pending' || props.status === '
 // Reasoning is still arriving (or the answer has not started yet) while streaming.
 const thinking = computed(() => (props.status === 'pending' || props.status === 'streaming')
   && !answerVisible.value)
+const quotable = computed(() => !!props.messageId && props.status === 'completed' && props.pageNumber > 0)
 </script>
 
 <style scoped>

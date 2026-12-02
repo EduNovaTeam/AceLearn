@@ -240,24 +240,109 @@ test('the chat column collapses to a 44px strip and back, giving its room to the
   await expect.poll(async () => (await page.getByTestId('chat-slot').boundingBox())!.width).toBeCloseTo(widened, 0);
 });
 
-test('scrolling up a long answer shows 「回到底部」 above the transparent input area', async ({ page }) => {
+test('a new answer is brought to the top of the feed from its start and stays there while it streams; 「回到底部」 still works', async ({ page }) => {
   await uploadDocument(page, { name: '长回答.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Long') });
   const input = page.getByRole('textbox', { name: '你的问题' });
-  await input.fill('滚动回答');
+  const viewport = page.getByTestId('chat-viewport');
+  const answerTop = (index: number) => page.evaluate((nth) => {
+    const feed = document.querySelector('[data-testid="chat-viewport"]')!;
+    const answer = document.querySelectorAll('[data-testid="message"].assistant')[nth];
+    return answer.getBoundingClientRect().top - feed.getBoundingClientRect().top - parseFloat(getComputedStyle(feed).paddingTop);
+  }, index);
+
+  // A short first answer: room is left under it so its top still reaches the top of the feed.
+  await input.fill('第一个问题');
   await input.press('Enter');
   await expect(page.locator('[data-testid="message"].assistant').first()).toHaveAttribute('data-status', 'completed', { timeout: 20_000 });
+  await expect.poll(() => answerTop(0)).toBeLessThan(16);
+  await expect.poll(() => answerTop(0)).toBeGreaterThan(-1);
+
+  // A long answer: pinned at its start while it streams, not followed to its end.
+  await input.fill('滚动回答');
+  await input.press('Enter');
+  const long = page.locator('[data-testid="message"].assistant').nth(1);
+  await expect(long).toHaveAttribute('data-status', 'streaming', { timeout: 10_000 });
+  await expect.poll(() => answerTop(1)).toBeLessThan(16);
+  await expect(long).toHaveAttribute('data-status', 'completed', { timeout: 20_000 });
+  expect(Math.abs(await answerTop(1))).toBeLessThan(16);
   await expect(page.locator('.composer-dock')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
 
-  const viewport = page.getByTestId('chat-viewport');
   const jump = page.getByTestId('jump-to-bottom');
-  await expect(jump).toHaveCount(0);
-  await viewport.evaluate((element) => { element.scrollTop = 0; element.dispatchEvent(new Event('scroll')); });
   await expect(jump).toBeVisible();
   await expect(jump).toHaveAttribute('aria-label', '回到底部');
   await jump.click();
   await expect.poll(() => viewport.evaluate(element => Math.round(element.scrollHeight - element.clientHeight - element.scrollTop)))
     .toBeLessThan(40);
   await expect(jump).toHaveCount(0);
+});
+
+test('[[p:n]] in an answer is a page link that jumps the preview; a finished answer can be quoted', async ({ page }) => {
+  await uploadDocument(page, { name: '页面链接.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Links') });
+  const input = page.getByRole('textbox', { name: '你的问题' });
+  await input.fill('页面链接');
+  await input.press('Enter');
+  const answer = page.locator('[data-testid="message"].assistant').first();
+  await expect(answer).toHaveAttribute('data-status', 'completed', { timeout: 20_000 });
+  // The system prompt asks for the [[p:n]] format.
+  const system = (await provider(page)).requests[0].messages[0].content;
+  expect(String(system)).toContain('[[p:5]]');
+
+  const links = answer.locator('a.page-link');
+  await expect(links).toHaveCount(1);
+  await expect(links).toHaveText('第 2 页');
+  // A page the courseware does not have stays literal text.
+  await expect(answer.getByTestId('message-content')).toContainText('[[p:9]]');
+  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-focused-page', '1');
+  const url = page.url();
+  await links.click();
+  await expect.poll(() => page.getByTestId('document-preview').getAttribute('data-focused-page')).toBe('2');
+  expect(page.url()).toBe(url);
+
+  // Select the first two characters of the finished answer, as a mouse drag would.
+  const box = (await answer.getByTestId('message-content').boundingBox())!;
+  await page.mouse.move(box.x + 4, box.y + 4);
+  await page.mouse.down();
+  await page.evaluate(() => {
+    const root = document.querySelector('[data-testid="message"].assistant [data-quote-root][data-quote-kind="answer"]')!;
+    const node = document.createTreeWalker(root, NodeFilter.SHOW_TEXT).nextNode()!;
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, 2);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.mouse.up();
+  const quoteButton = page.getByTestId('quote-selection');
+  await expect(quoteButton).toBeVisible();
+  await quoteButton.click();
+  const pending = page.getByTestId('pending-quotes');
+  await expect(pending.getByTestId('quote-chip')).toHaveAttribute('data-kind', 'answer');
+  await expect(pending.getByTestId('quote-chip').locator('.quote-chip-text')).toHaveText('回到');
+
+  await input.fill('继续解释');
+  await input.press('Enter');
+  await expect.poll(async () => (await provider(page)).requests.length).toBe(2);
+  expect(JSON.stringify((await provider(page)).requests[1].messages.at(-1)?.content)).toContain('【引用 1 · 之前的回答】');
+  await expect(page.locator('[data-testid="message"].assistant').nth(1)).toHaveAttribute('data-status', 'completed', { timeout: 20_000 });
+
+  // The sent chip reveals and flashes the quoted answer text.
+  const sent = page.locator('[data-testid="message"].user').nth(1).getByTestId('quote-chip');
+  await page.getByTestId('chat-viewport').evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await sent.click();
+  await expect.poll(() => page.evaluate(() => CSS.highlights.has('deckrush-flash'))).toBe(true);
+});
+
+test('an answer still streaming offers no 「引用」 for its text', async ({ page }) => {
+  await uploadDocument(page, { name: '流式.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Streaming') });
+  const input = page.getByRole('textbox', { name: '你的问题' });
+  await input.fill('慢速回答');
+  await input.press('Enter');
+  const answer = page.locator('[data-testid="message"].assistant').first();
+  await expect(answer.getByTestId('message-content')).toContainText('部分回答 1');
+  await expect(answer.locator('[data-quote-root]')).toHaveCount(0);
+  await page.getByTestId('composer-send').click();
+  await expect(answer).toHaveAttribute('data-status', 'stopped');
+  await expect(answer.locator('[data-quote-root]')).toHaveCount(0);
 });
 
 test('the model\'s thinking sits collapsed above the answer as 「思考过程」, expands to its text and survives a refresh', async ({ page }) => {

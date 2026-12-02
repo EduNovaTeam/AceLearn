@@ -46,6 +46,7 @@
           <MarkdownContent
             :content="item.message.content"
             :streaming="item.message.status === 'pending' || item.message.status === 'streaming'"
+            @reveal-page="(target) => emit('reveal-page', target)"
           />
           <p v-if="!item.message.content && item.message.status !== 'pending' && item.message.status !== 'streaming'" class="page-explanation-note">
             {{ t('explanation.empty') }}

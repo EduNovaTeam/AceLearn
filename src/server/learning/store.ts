@@ -62,9 +62,12 @@ const SettingsPatch = z.object({
   sidebarPinned: z.boolean().optional(), explanationPanel: Panel.optional(), chatPanel: Panel.optional(), translation: Translation.optional(),
   lastSessionId: Uuid.nullable().optional(),
 }).refine(patch => Object.values(patch).some(value => value !== undefined));
-/** `layer: 'translation'`：引用的是预览里的译文（开启「一键翻译」时选中的文字），不是课件原文。 */
+/**
+ * `layer: 'translation'`：引用的是预览里的译文（开启「一键翻译」时选中的文字），不是课件原文。
+ * `kind: 'answer'`：引用的是对话栏里一条已完成的回答（messageId 指向它）。
+ */
 const Quote = z.object({
-  id: z.string().max(64), text: z.string().max(600), kind: z.enum(['page', 'explanation']), page: Page, start: Offset,
+  id: z.string().max(64), text: z.string().max(600), kind: z.enum(['page', 'explanation', 'answer']), page: Page, start: Offset,
   length: Offset, messageId: Uuid.optional(), layer: z.literal('translation').optional(),
 });
 /** 随提问发送的截图 id（见 attachments.ts）。 */

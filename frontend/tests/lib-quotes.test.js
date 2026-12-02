@@ -59,6 +59,23 @@ describe('composeInput', () => {
     expect(composeInput('问题', [{ id: 'q3', text: '译文', kind: 'page', page: 2, start: 0, length: 2, layer: 'translation' }]))
       .toBe('【引用 1 · 第 2 页讲义译文】\n译文\n\n【问题】\n问题')
   })
+
+  it('names a quoted chat answer as an earlier answer, without a page', () => {
+    expect(composeInput('问题', [{ id: 'q4', text: '之前说的', kind: 'answer', page: 2, messageId: 'a1', start: 0, length: 4 }]))
+      .toBe('【引用 1 · 之前的回答】\n之前说的\n\n【问题】\n问题')
+  })
+
+  it('turns a selection in a finished answer into an answer quote resolved by its message', () => {
+    const first = quoteRoot('第一条回答的正文', { kind: 'answer', message: 'a1' })
+    const second = quoteRoot('第二条回答的正文', { kind: 'answer', message: 'a2' })
+    const boundary = document.createElement('div')
+    boundary.append(first, second)
+    document.body.append(boundary)
+    const quote = quoteFromSelection(select(second.firstChild, 3, second.firstChild, 5), boundary)
+    expect(quote).toMatchObject({ kind: 'answer', page: 2, messageId: 'a2', start: 3, length: 2, text: '回答' })
+    expect(resolveQuote(boundary, quote).toString()).toBe('回答')
+    boundary.remove()
+  })
 })
 
 describe('sameQuote', () => {

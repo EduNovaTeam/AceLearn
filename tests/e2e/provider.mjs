@@ -60,7 +60,7 @@ createServer(async (req, res) => {
   const slow = input.includes('慢速'), wait = input.includes('等待'), feedback = state.feedback;
   const splitMath = input.includes('分段公式');
   const mathOnly = input.includes('仅公式');
-  const parts = input.includes('替换讲解') ? ['新的完整讲解：这是替换后的版本。'] : mathOnly ? ['$', '\\frac{x', '}{2}', '$'] : input.includes('滚动回答') ? Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 段：${'阅读内容。'.repeat(70)}\n\n`) : splitMath ? ['先说明原理。\n\n', '$', '\\frac{x', '}{2}', '$', '\n\n公式之后继续说明。\n\n', '\\[\\sqrt{'] : slow ? Array.from({ length: 30 }, (_, i) => `部分回答 ${i + 1}。`) : ['本页主题：理解公式与图表。\n\n', '关键内容：\\(x^2+y^2\\)。\n\n\\[\nE=\\int_{-\\infty}^{\\infty}|x(t)|^2\\,dt\n\\]\n\n', '简要总结：结合原文继续提问。'];
+  const parts = input.includes('替换讲解') ? ['新的完整讲解：这是替换后的版本。'] : mathOnly ? ['$', '\\frac{x', '}{2}', '$'] : input.includes('页面链接') ? ['回到 [[p:2]] 的定义，', '再对照 [[p:9]]。'] : input.includes('滚动回答') ? Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 段：${'阅读内容。'.repeat(70)}\n\n`) : splitMath ? ['先说明原理。\n\n', '$', '\\frac{x', '}{2}', '$', '\n\n公式之后继续说明。\n\n', '\\[\\sqrt{'] : slow ? Array.from({ length: 30 }, (_, i) => `部分回答 ${i + 1}。`) : ['本页主题：理解公式与图表。\n\n', '关键内容：\\(x^2+y^2\\)。\n\n\\[\nE=\\int_{-\\infty}^{\\infty}|x(t)|^2\\,dt\n\\]\n\n', '简要总结：结合原文继续提问。'];
   if (wait || feedback) await new Promise(resolve => setTimeout(resolve, input.includes('等待动画') ? 6500 : wait ? 1800 : 900));
   // 「展示思考」: stream thinking (reasoning_content, as DeepSeek-style APIs do) before the answer text.
   if (input.includes('展示思考')) {

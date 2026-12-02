@@ -7,9 +7,10 @@ export const QUOTE_HIGHLIGHT = 'deckrush-quote'
 export const FLASH_HIGHLIGHT = 'deckrush-flash'
 
 /**
- * @typedef {{ id: string, text: string, kind: 'page'|'explanation', page: number,
+ * @typedef {{ id: string, text: string, kind: 'page'|'explanation'|'answer', page: number,
  *   messageId?: string, start: number, length: number, layer?: 'translation' }} Quote
  *   `layer: 'translation'`：选自预览里的译文（「一键翻译」），不是课件原文。
+ *   `kind: 'answer'`：选自对话栏里一条已完成的回答（messageId 是该回答，page 是它所针对的页）。
  */
 
 const collapse = (text) => String(text || '').replace(/\s+/g, ' ').trim()
@@ -23,8 +24,8 @@ export function quoteLabel(text) {
 /** Model input for a question with quotes; the quotes precede the question. */
 export function composeInput(text, quotes) {
   if (!quotes?.length) return text
-  const source = quote => (quote.kind === 'explanation' ? '讲解' : quote.layer === 'translation' ? '讲义译文' : '讲义原文')
-  const parts = quotes.map((quote, index) => `【引用 ${index + 1} · 第 ${quote.page} 页${source(quote)}】\n${quote.text}`)
+  const source = quote => (quote.kind === 'explanation' ? '讲解' : quote.kind === 'answer' ? '之前的回答' : quote.layer === 'translation' ? '讲义译文' : '讲义原文')
+  const parts = quotes.map((quote, index) => `【引用 ${index + 1} · ${quote.kind === 'answer' ? '' : `第 ${quote.page} 页`}${source(quote)}】\n${quote.text}`)
   return `${parts.join('\n\n')}\n\n【问题】\n${text}`
 }
 
@@ -112,7 +113,7 @@ export function quoteFromSelection(selection, boundary) {
   return {
     id: crypto.randomUUID(),
     text: text.slice(0, QUOTE_MAX_LENGTH),
-    kind: root.dataset.quoteKind === 'explanation' ? 'explanation' : 'page',
+    kind: ['explanation', 'answer'].includes(root.dataset.quoteKind) ? root.dataset.quoteKind : 'page',
     page: Number(root.dataset.quotePage),
     ...(root.dataset.quoteMessage ? { messageId: root.dataset.quoteMessage } : {}),
     ...(root.dataset.quoteLayer === 'translation' ? { layer: 'translation' } : {}),
@@ -124,7 +125,7 @@ export function quoteFromSelection(selection, boundary) {
 export function quoteRootSelector(quote) {
   const layer = quote.layer === 'translation' ? '[data-quote-layer="translation"]' : ':not([data-quote-layer])'
   const base = `[data-quote-root][data-quote-kind="${quote.kind}"][data-quote-page="${quote.page}"]${layer}`
-  return quote.kind === 'explanation' && quote.messageId ? `${base}[data-quote-message="${quote.messageId}"]` : base
+  return quote.kind !== 'page' && quote.messageId ? `${base}[data-quote-message="${quote.messageId}"]` : base
 }
 
 /** Live DOM range of a quote inside `boundary`, or null while its page / explanation is not rendered. */

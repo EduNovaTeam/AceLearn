@@ -19,6 +19,7 @@
           <ChatMessage
             v-for="message in visibleMessages"
             :key="message.id"
+            :message-id="message.id"
             :role="message.role"
             :content="message.content"
             :reasoning="message.reasoning ?? ''"
@@ -31,6 +32,8 @@
             @reveal-quote="(quote) => emit('reveal-quote', quote)"
           ><slot name="actions" :message="message" /></ChatMessage>
         </div>
+        <!-- Room below a short new answer so its top can still reach the top of the feed. -->
+        <div ref="roomEl" class="answer-room" :style="{ height: `${answerRoom}px` }" />
         <div class="composer-spacer" :style="{ height: `${dockHeight + 8}px` }" />
       </div>
       <div ref="dockEl" class="composer-dock">
@@ -102,6 +105,7 @@ import { NButton, NIcon } from 'naive-ui'
 import { ArrowDownOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
 import { usePageLabel } from '@/lib/learning/page-label.js'
+import { resolveQuote } from '@/lib/learning/quotes.js'
 import { attachmentUrl } from '@/api/Index.js'
 import ChatMessage from './ChatMessage.vue'
 import ChatComposer from './ChatComposer.vue'
@@ -137,8 +141,9 @@ const emit = defineEmits(['send', 'stop', 'reveal-page', 'reveal-quote', 'remove
 const visibleMessages = computed(() => props.messages.filter(message => message.kind !== 'explain'))
 const pageLabel = usePageLabel()
 
-// Follow new content while the reader stays at the bottom; scrolling up keeps the history in place.
-const FOLLOW_THRESHOLD = 40
+// A new answer is brought to the top of the feed once (its reasoning first) and then left alone while it streams, so
+// it is read from its start; the reader scrolls on, or uses 「回到底部」.
+// Opening the thread or switching conversations shows its end instead.
 // 「回到底部」 shows once the reader is this far above the end of the thread.
 const JUMP_THRESHOLD = 240
 const scrollEl = ref(null)
@@ -146,53 +151,131 @@ const dockEl = ref(null)
 const composer = ref(null)
 const dockHeight = ref(0)
 const showJump = ref(false)
-let following = true
+/** Empty space under the thread that lets the pinned answer's top reach the top of the feed. */
+const answerRoom = ref(0)
+const roomEl = ref(null)
+/** The answer whose top stays at the top of the feed while it is short (null = none). */
+let pinnedAnswer = null
 let dockObserver = null
+let feedObserver = null
 
 function onScroll() {
   const element = scrollEl.value
   if (!element) return
-  const distance = element.scrollHeight - element.clientHeight - element.scrollTop
-  following = distance < FOLLOW_THRESHOLD
-  showJump.value = distance > JUMP_THRESHOLD
+  showJump.value = element.scrollHeight - element.clientHeight - element.scrollTop > JUMP_THRESHOLD
 }
+
+function answerElement(id) {
+  // Message ids are UUIDs: safe inside an attribute selector as they are.
+  return scrollEl.value?.querySelector(`[data-testid="message"][data-message-id="${id}"]`) ?? null
+}
+
+/** Scroll offset that puts `element`'s top at the top of the feed. */
+function topOffset(element) {
+  const box = scrollEl.value.getBoundingClientRect()
+  const padding = parseFloat(getComputedStyle(scrollEl.value).paddingTop) || 0
+  return scrollEl.value.scrollTop + element.getBoundingClientRect().top - box.top - padding
+}
+
+/**
+ * Room needed below the thread so the pinned answer's top can sit at the top (0 once it fills the view). Measured from
+ * where the room starts, not from scrollHeight: scrollHeight never drops below the view height, so it hides how short
+ * the content really is.
+ */
+function measureRoom() {
+  const element = pinnedAnswer && answerElement(pinnedAnswer)
+  const scroller = scrollEl.value
+  if (!element || !scroller || !roomEl.value) {
+    answerRoom.value = 0
+    return
+  }
+  const roomStart = scroller.scrollTop + roomEl.value.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+  const after = dockHeight.value + 8 + (parseFloat(getComputedStyle(scroller).paddingBottom) || 0)
+  answerRoom.value = Math.max(0, Math.ceil(topOffset(element) + scroller.clientHeight - roomStart - after))
+}
+
+async function revealAnswer(id) {
+  pinnedAnswer = id
+  await nextTick()
+  const element = answerElement(id)
+  if (!element || !scrollEl.value) return
+  measureRoom()
+  await nextTick()
+  const smooth = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  scrollEl.value.scrollTo({ top: topOffset(element), behavior: smooth ? 'smooth' : 'auto' })
+}
+
 async function scrollToBottom() {
+  pinnedAnswer = null
+  answerRoom.value = 0
   await nextTick()
   const element = scrollEl.value
   if (element) element.scrollTop = element.scrollHeight
+  onScroll()
 }
 function jumpToBottom() {
-  following = true
+  pinnedAnswer = null
+  answerRoom.value = 0
   showJump.value = false
   const element = scrollEl.value
   const smooth = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  element?.scrollTo({ top: element.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+  void nextTick(() => element?.scrollTo({ top: element.scrollHeight, behavior: smooth ? 'smooth' : 'auto' }))
 }
-const contentSignature = computed(() => visibleMessages.value.map(message => `${message.id}:${message.content.length}:${message.status}`).join('|'))
-watch(contentSignature, () => { if (following) void scrollToBottom() }, { flush: 'post' })
-watch(dockHeight, () => { if (following) void scrollToBottom() })
+
+// An answer that has just started in this conversation is brought to the top once; later growth only resizes the room
+// under it. Answers already there (opening, switching, restoring the thread) are never pulled up.
+const lastAnswer = computed(() => visibleMessages.value.findLast(message => message.role === 'assistant') ?? null)
+let answersSeen = new Set()
+function rememberAnswers() {
+  answersSeen = new Set(visibleMessages.value.filter(message => message.role === 'assistant').map(message => message.id))
+}
+watch(() => lastAnswer.value?.id, (id) => {
+  const fresh = lastAnswer.value?.status === 'pending' || lastAnswer.value?.status === 'streaming'
+  if (id && fresh && !answersSeen.has(id)) void revealAnswer(id)
+  rememberAnswers()
+}, { flush: 'post' })
 watch(() => props.conversationId, () => {
-  following = true
+  rememberAnswers()
   showJump.value = false
   void scrollToBottom()
 })
 
 function onSubmit(text) {
-  following = true
   emit('send', text)
 }
 
 function focus() { composer.value?.focus() }
-defineExpose({ focus })
+
+/** Scroll a quoted answer's text to the middle of the feed. Returns its range, or null when it is gone. */
+function revealQuote(quote) {
+  const element = scrollEl.value
+  const range = element ? resolveQuote(element, quote) : null
+  if (!range || !element) return null
+  pinnedAnswer = null
+  const rect = range.getBoundingClientRect(), box = element.getBoundingClientRect()
+  const smooth = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  element.scrollTo({ top: element.scrollTop + rect.top + rect.height / 2 - (box.top + box.height / 2), behavior: smooth ? 'smooth' : 'auto' })
+  return range
+}
+defineExpose({ focus, revealQuote })
 
 onMounted(() => {
   dockObserver = new ResizeObserver(() => {
     dockHeight.value = Math.round(dockEl.value?.getBoundingClientRect().height ?? 0)
   })
   dockObserver.observe(dockEl.value)
+  // The pinned answer grows while streaming (and the view resizes): keep just enough room under it.
+  feedObserver = new ResizeObserver(() => { if (pinnedAnswer) measureRoom() })
+  feedObserver.observe(scrollEl.value)
+  const list = scrollEl.value?.querySelector('.msg-list')
+  if (list) feedObserver.observe(list)
+  rememberAnswers()
   void scrollToBottom()
 })
-onBeforeUnmount(() => dockObserver?.disconnect())
+onBeforeUnmount(() => {
+  dockObserver?.disconnect()
+  feedObserver?.disconnect()
+})
 </script>
 
 <style scoped>

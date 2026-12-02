@@ -137,7 +137,7 @@ import { useQuoteSelection } from '@/composables/useQuoteSelection.js'
 import { chatSettings } from '@/lib/learning/chat-settings.js'
 import { readingSettings } from '@/lib/learning/reading-settings.js'
 import { pageExplanation } from '@/lib/learning/explanations.js'
-import { PAGE_LABEL } from '@/lib/learning/page-label.js'
+import { PAGE_COUNT, PAGE_LABEL } from '@/lib/learning/page-label.js'
 import {
   FLASH_HIGHLIGHT, paintHighlight, QUOTE_HIGHLIGHT, resolveQuote, sameQuote,
 } from '@/lib/learning/quotes.js'
@@ -232,6 +232,7 @@ function pageLabel(page) {
   return markdown.value.title(page) || t('explanation.preamble')
 }
 provide(PAGE_LABEL, pageLabel)
+provide(PAGE_COUNT, computed(() => workspace.value.totalPages))
 /**
  * The unit the explanation column shows: the focused page; for Markdown, when the focused heading has no explanation
  * yet, one made earlier at another heading depth for the same spot (a deeper or an enclosing heading) is shown.
@@ -305,7 +306,7 @@ function flash(range) {
   flashTimer = setTimeout(() => paintHighlight(FLASH_HIGHLIGHT, []), 900)
 }
 
-/** Bring a quote's source into view and flash it: a page in the preview, or that page's explanation. */
+/** Bring a quote's source into view and flash it: a page in the preview, that page's explanation, or a chat answer. */
 async function revealQuote(quote) {
   let range = null
   if (quote.kind === 'explanation') {
@@ -313,6 +314,10 @@ async function revealQuote(quote) {
     if (props.app.explanationPanel.collapsed) props.coordinator.setExplanationPanel({ collapsed: false })
     await nextTick()
     range = await explanation.value?.revealQuote(quote) ?? null
+  } else if (quote.kind === 'answer') {
+    if (props.app.chatPanel.collapsed) props.coordinator.setChatPanel({ collapsed: false })
+    await nextTick()
+    range = chat.value?.revealQuote(quote) ?? null
   } else {
     range = await preview.value?.revealQuote(quote) ?? null
   }
