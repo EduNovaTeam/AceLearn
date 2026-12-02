@@ -110,6 +110,7 @@ export const EXACT = {
   '搜索服务返回了无法解析的内容。': 'The search service returned content that could not be read.',
   '搜索词为空。': 'The search query is empty.',
   '尚未填写这项搜索服务的 API Key。': 'No API key has been entered for this search service.',
+  '搜索服务的顺序必须恰好包含每个服务一次。': 'The search service order must list every service exactly once.',
 };
 
 /** [RegExp, (...groups) => English] for messages with variable parts. */

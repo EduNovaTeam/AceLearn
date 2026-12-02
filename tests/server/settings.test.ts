@@ -47,7 +47,7 @@ describe('app settings v2', () => {
       capabilities: { contextCompaction: true, memory: true, personalization: true },
       chat: { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 },
       reading: { showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false },
-      search: { enabled: false, provider: 'bocha', maxResults: 5, keys: { bocha: '', tavily: '', brave: '', exa: '', deepseek: '' } },
+      search: { enabled: false, order: ['bocha', 'tavily', 'brave', 'exa', 'deepseek'], maxResults: 5, keys: { bocha: '', tavily: '', brave: '', exa: '', deepseek: '' } },
     });
   });
 
@@ -171,32 +171,36 @@ describe('app settings v2', () => {
       .toEqual({ showExplanation: false, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false });
   });
 
-  it('stores the search settings per provider; the frontend uses the same defaults, providers and result range', async () => {
+  it('stores the search settings: one key per service and a fallback order; the frontend uses the same defaults', async () => {
     expect(FRONTEND_SEARCH_DEFAULTS).toEqual(DEFAULT_SEARCH_SETTINGS);
     expect(FRONTEND_SEARCH_PROVIDERS).toEqual([...SEARCH_PROVIDERS]);
     expect(FRONTEND_SEARCH_RANGE).toEqual(SEARCH_MAX_RESULTS);
-    const patched = await put({ search: { enabled: true, provider: 'tavily', keys: { tavily: 'tvly-1' } } });
+    const order = ['deepseek', 'tavily', 'bocha', 'exa', 'brave'];
+    const patched = await put({ search: { enabled: true, order, keys: { tavily: 'tvly-1' } } });
     expect(patched.status).toBe(200);
     const stored = {
-      enabled: true, provider: 'tavily', maxResults: 5,
+      enabled: true, order, maxResults: 5,
       keys: { bocha: '', tavily: 'tvly-1', brave: '', exa: '', deepseek: '' },
     };
     expect((await patched.json() as SettingsResponse).settings.search).toEqual(stored);
 
-    // Keys merge per provider: patching one leaves the others.
+    // Keys merge per service: patching one leaves the others.
     const merged = { ...stored, maxResults: 8, keys: { ...stored.keys, exa: 'exa-1' } };
     expect((await (await put({ search: { maxResults: 8, keys: { exa: 'exa-1' } } })).json() as SettingsResponse).settings.search)
       .toEqual(merged);
 
     for (const search of [
-      { provider: 'google' }, { maxResults: 0 }, { maxResults: 11 }, { maxResults: 2.5 }, { enabled: 'yes' },
+      { order: ['bocha', 'tavily', 'brave', 'exa'] }, { order: ['bocha', 'bocha', 'brave', 'exa', 'deepseek'] },
+      { order: ['bocha', 'tavily', 'brave', 'exa', 'google'] }, { provider: 'tavily' },
+      { maxResults: 0 }, { maxResults: 11 }, { maxResults: 2.5 }, { enabled: 'yes' },
       { keys: { google: 'k' } }, { keys: { bocha: 1 } }, { other: true },
     ]) {
       expect((await put({ search })).status).toBe(400);
     }
     expect(server.settings.get().search).toEqual(merged);
-    expect(normalizeSettings({ search: { enabled: 1, provider: 'google', maxResults: 99, keys: { brave: 'b', bocha: 5, google: 'x' } } }).search)
-      .toEqual({ enabled: false, provider: 'bocha', maxResults: 5, keys: { bocha: '', tavily: '', brave: 'b', exa: '', deepseek: '' } });
+    // A stored order loses unknown and repeated services and gets the missing ones appended.
+    expect(normalizeSettings({ search: { enabled: 1, order: ['exa', 'google', 'exa', 'brave'], maxResults: 99, keys: { brave: 'b', bocha: 5, google: 'x' } } }).search)
+      .toEqual({ enabled: false, order: ['exa', 'brave', 'bocha', 'tavily', 'deepseek'], maxResults: 5, keys: { bocha: '', tavily: '', brave: 'b', exa: '', deepseek: '' } });
   });
 
   it('defaults every feature to the default model row', () => {

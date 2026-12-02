@@ -234,11 +234,11 @@ Under **Feature models**, each feature can pick a model from a dropdown. Every f
 | Setting | Default |
 | --- | --- |
 | Web search | off |
-| Search service | Bocha (choices: Bocha, Tavily, Brave Search, Exa, DeepSeek) |
+| Search services and order | Bocha → Tavily → Brave Search → Exa → DeepSeek (drag to reorder) |
 | Results per search | 5 (1–10) |
 | API keys | empty; one per service |
 
-When on, the model can search the web for material outside the courseware while answering a question and cites its sources as links. Search is offered only while the switch is on, the chosen service has an API key and the question model supports tool calls; when off, the model never sees the search tool.
+When on, the model can search the web for material outside the courseware while answering a question and cites its sources as links. Each search tries the services from top to bottom: services without an API key are skipped, and when one fails (network, key, quota, timeout) the next one is tried. Search is offered only while the switch is on, at least one service has an API key and the question model supports tool calls; when off, the model never sees the search tool.
 
 ### Capability switches
 

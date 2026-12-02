@@ -64,8 +64,8 @@ export const DEFAULT_READING_SETTINGS: ReadingSettings = {
 };
 
 /**
- * 「设置 → 搜索」：联网搜索。总开关关闭时 web_search 不作为工具提供给模型；开启时用 provider 指定的服务，
- * 每个服务各存一份 API Key（frontend/src/lib/learning/search-settings.js 与之一致）。
+ * 「设置 → 搜索」：联网搜索。总开关关闭时 web_search 不作为工具提供给模型；开启时按 order 从上到下，依次用填了
+ * API Key 的服务搜索，出错就换下一个（frontend/src/lib/learning/search-settings.js 与之一致）。
  */
 export const SEARCH_PROVIDERS = ['bocha', 'tavily', 'brave', 'exa', 'deepseek'] as const;
 export type SearchProviderId = (typeof SEARCH_PROVIDERS)[number];
@@ -74,8 +74,8 @@ export const SEARCH_MAX_RESULTS = { min: 1, max: 10 } as const;
 export interface SearchSettings {
   /** 总开关：关闭时搜索不作为工具提供给模型。 */
   enabled: boolean;
-  /** 使用哪个服务。 */
-  provider: SearchProviderId;
+  /** 尝试顺序：全部服务各出现一次，从上到下回退；没填 API Key 的服务跳过。 */
+  order: SearchProviderId[];
   /** 每次搜索最多返回的结果条数。 */
   maxResults: number;
   /** 各服务的 API Key：本地单用户应用，原样存储与返回，不写日志。 */
@@ -84,7 +84,7 @@ export interface SearchSettings {
 
 export const DEFAULT_SEARCH_SETTINGS: SearchSettings = {
   enabled: false,
-  provider: 'bocha',
+  order: [...SEARCH_PROVIDERS],
   maxResults: 5,
   keys: { bocha: '', tavily: '', brave: '', exa: '', deepseek: '' },
 };
@@ -154,7 +154,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   capabilities: { contextCompaction: true, memory: true, personalization: true },
   chat: { ...DEFAULT_CHAT_SETTINGS },
   reading: { ...DEFAULT_READING_SETTINGS },
-  search: { ...DEFAULT_SEARCH_SETTINGS, keys: { ...DEFAULT_SEARCH_SETTINGS.keys } },
+  search: { ...DEFAULT_SEARCH_SETTINGS, order: [...DEFAULT_SEARCH_SETTINGS.order], keys: { ...DEFAULT_SEARCH_SETTINGS.keys } },
 };
 
 export class SettingsInputError extends Error {}
@@ -215,7 +215,9 @@ const patchSchema = z.object({
   }).partial().strict().optional(),
   search: z.object({
     enabled: z.boolean('联网搜索开关必须是布尔值。'),
-    provider: z.enum(SEARCH_PROVIDERS, { message: '搜索服务必须是 bocha、tavily、brave、exa、deepseek 之一。' }),
+    order: z.array(z.enum(SEARCH_PROVIDERS, { message: '搜索服务必须是 bocha、tavily、brave、exa、deepseek 之一。' }))
+      .refine(order => order.length === SEARCH_PROVIDERS.length && new Set(order).size === order.length,
+        '搜索服务的顺序必须恰好包含每个服务一次。'),
     maxResults: chatNumber(SEARCH_MAX_RESULTS, '每次搜索的结果条数必须是 1 到 10 之间的整数。'),
     keys: z.object({
       bocha: searchKey, tavily: searchKey, brave: searchKey, exa: searchKey, deepseek: searchKey,
@@ -284,7 +286,7 @@ function chatValue(raw: Record<string, unknown>, key: keyof ChatSettings, range:
     ? value : DEFAULT_CHAT_SETTINGS[key];
 }
 
-/** 存储里读出的联网搜索设置：服务不认识、条数越界时回退默认值，密钥缺失按空处理。 */
+/** 存储里读出的联网搜索设置：顺序去掉不认识与重复的服务、补上缺的，条数越界时回退默认值，密钥缺失按空处理。 */
 function normalizeSearch(value: unknown): SearchSettings {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const keysRaw = raw['keys'] && typeof raw['keys'] === 'object' && !Array.isArray(raw['keys'])
@@ -294,11 +296,13 @@ function normalizeSearch(value: unknown): SearchSettings {
     const key = keysRaw[id];
     if (typeof key === 'string') keys[id] = key.slice(0, 4_000);
   }
+  const listed = (Array.isArray(raw['order']) ? raw['order'] : [])
+    .filter((id): id is SearchProviderId => (SEARCH_PROVIDERS as readonly unknown[]).includes(id));
+  const order = [...new Set([...listed, ...SEARCH_PROVIDERS])];
   const maxResults = raw['maxResults'];
   return {
     enabled: raw['enabled'] === true,
-    provider: (SEARCH_PROVIDERS as readonly string[]).includes(String(raw['provider']))
-      ? raw['provider'] as SearchProviderId : DEFAULT_SEARCH_SETTINGS.provider,
+    order,
     maxResults: typeof maxResults === 'number' && Number.isInteger(maxResults)
       && maxResults >= SEARCH_MAX_RESULTS.min && maxResults <= SEARCH_MAX_RESULTS.max
       ? maxResults : DEFAULT_SEARCH_SETTINGS.maxResults,

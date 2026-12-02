@@ -305,7 +305,7 @@ describe('POST /api/chat', () => {
     expect((requestBody(stub.requests.length - 1).tools ?? []).map(tool => tool.function.name)).toEqual(['read_pages']);
   });
 
-  it('offers web_search only when search is on, the chosen provider has a key and the model supports tools', async () => {
+  it('offers web_search only when search is on, some service has a key and the model supports tools', async () => {
     const searches: string[] = [];
     const realFetch = globalThis.fetch;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -327,7 +327,8 @@ describe('POST /api/chat', () => {
     const toolNames = (index: number) => (requestBody(index).tools ?? []).map(tool => tool.function.name);
 
     await configure(stub.url);
-    server.settings.patch({ search: { enabled: true, provider: 'tavily', keys: { bocha: 'b-key' } } });
+    // On, but no service has a key: no search tool.
+    server.settings.patch({ search: { enabled: true, keys: { bocha: '  ' } } });
     expect(await (await chat(payload())).text()).toContain('答案');
     expect(toolNames(0)).toEqual(['read_pages']);
     expect(JSON.stringify(requestBody(0).messages)).not.toContain('web_search');
@@ -348,7 +349,7 @@ describe('POST /api/chat', () => {
 
     const calls = stub.requests.length;
     await configure(stub.url, { toolCalls: false });
-    server.settings.patch({ search: { enabled: true, provider: 'tavily', keys: { tavily: 't-key' } } });
+    server.settings.patch({ search: { enabled: true, keys: { tavily: 't-key' } } });
     expect(await (await chat(payload())).text()).toContain('答案');
     expect(requestBody(calls).tools).toBeUndefined();
     expect(searches).toHaveLength(1);

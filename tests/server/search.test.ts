@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SearchProviderId } from '@/lib/settings';
+import { DEFAULT_SEARCH_SETTINGS, type SearchSettings } from '@/lib/settings';
+import { createWebSearchTool, searchProviders } from '@/server/chat/web-search';
 import { SearchError, webSearch } from '@/server/search/providers';
+import { moveProvider } from '../../frontend/src/lib/learning/search-settings.js';
 
 interface Sent { url: string; method: string; headers: Record<string, string>; body: { query?: string } | undefined }
 
@@ -112,5 +115,44 @@ describe('web search providers', () => {
     vi.restoreAllMocks();
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed'));
     await expect(search('exa')).rejects.toThrow('无法连接搜索服务');
+  });
+});
+
+describe('web_search fallback order', () => {
+  const settings = (order: SearchProviderId[], keys: Partial<SearchSettings['keys']>): SearchSettings => ({
+    ...DEFAULT_SEARCH_SETTINGS, enabled: true, order, keys: { ...DEFAULT_SEARCH_SETTINGS.keys, ...keys },
+  });
+  const run = async (search: SearchSettings) => {
+    const tool = createWebSearchTool(search, new AbortController().signal, 'zh');
+    return tool.execute!({ query: '牛顿' }, { toolCallId: 'c1', messages: [], context: {} });
+  };
+
+  it('tries the services from top to bottom, skips those without a key and stops at the first that answers', async () => {
+    const tried: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const host = new URL(String(input)).host;
+      tried.push(host);
+      if (host === 'api.exa.ai') return new Response('{}', { status: 429 });
+      return Response.json({ results: [{ title: 'D', url: 'https://d.example', summary: '摘要' }] });
+    });
+    const search = settings(['exa', 'bocha', 'deepseek', 'tavily', 'brave'], { exa: 'e', deepseek: 'd', tavily: 't' });
+    expect(searchProviders(search)).toEqual(['exa', 'deepseek', 'tavily']);
+    expect(await run(search)).toMatchObject({ provider: 'deepseek', results: [{ title: 'D', url: 'https://d.example' }] });
+    expect(tried).toEqual(['api.exa.ai', 'api.deepseek.com']);
+  });
+
+  it('reports every failure when no service answers', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 401 }));
+    const result = await run(settings(['tavily', 'bocha', 'brave', 'exa', 'deepseek'], { tavily: 't', brave: 'b' }));
+    expect(result).toMatchObject({ results: [] });
+    expect(result).toHaveProperty('error', expect.stringContaining('tavily：搜索服务拒绝了 API Key（401）'));
+    expect(result).toHaveProperty('error', expect.stringContaining('brave：搜索服务拒绝了 API Key（401）'));
+  });
+
+  it('moves a service to a new position without losing or repeating any', () => {
+    const order = ['bocha', 'tavily', 'brave', 'exa', 'deepseek'];
+    expect(moveProvider(order, 'deepseek', 0)).toEqual(['deepseek', 'bocha', 'tavily', 'brave', 'exa']);
+    expect(moveProvider(order, 'bocha', 4)).toEqual(['tavily', 'brave', 'exa', 'deepseek', 'bocha']);
+    expect(moveProvider(order, 'brave', 9)).toEqual(['bocha', 'tavily', 'exa', 'deepseek', 'brave']);
   });
 });

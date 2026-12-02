@@ -325,21 +325,6 @@
           </div>
           <div class="setting-row">
             <div class="setting-row-text">
-              <div class="setting-title">{{ t('settings.search.provider') }}</div>
-              <div class="setting-sub">{{ t('settings.search.providerHelp') }}</div>
-            </div>
-            <NSelect
-              class="model-select"
-              :value="search.provider"
-              :options="searchProviderOptions"
-              :loading="saving"
-              :aria-label="t('settings.search.provider')"
-              data-testid="settings-search-provider"
-              @update:value="(value) => saveSearch({ provider: value })"
-            />
-          </div>
-          <div class="setting-row">
-            <div class="setting-row-text">
               <div class="setting-title">{{ t('settings.search.maxResults') }}</div>
               <div class="setting-sub">{{ t('settings.search.maxResultsHelp') }}</div>
             </div>
@@ -355,40 +340,68 @@
               @update:value="saveSearchResults"
             />
           </div>
-          <p v-if="search.enabled && !search.keys[search.provider]" class="search-warning" data-testid="settings-search-missing-key">
-            {{ t('settings.search.missingKey', { provider: t(`settings.search.provider.${search.provider}`) }) }}
+          <p v-if="search.enabled && !searchReady" class="search-warning" data-testid="settings-search-missing-key">
+            {{ t('settings.search.missingKey') }}
           </p>
           <div class="settings-subheader">
-            <div class="setting-title">{{ t('settings.search.keys') }}</div>
-            <div class="setting-sub">{{ t('settings.search.keysHelp') }}</div>
+            <div class="setting-title">{{ t('settings.search.providers') }}</div>
+            <div class="setting-sub">{{ t('settings.search.providersHelp') }}</div>
           </div>
-          <div v-for="provider in SEARCH_PROVIDERS" :key="provider" class="field search-key" :data-testid="`settings-search-key-row-${provider}`">
-            <span class="field-label">
-              {{ t(`settings.search.provider.${provider}`) }}
-              <a class="search-key-link" :href="SEARCH_KEY_PAGES[provider]" target="_blank" rel="noopener noreferrer">{{ t('settings.search.getKey') }}</a>
-            </span>
-            <div class="key-field">
-              <NInput
-                :type="keyVisible(`search-${provider}`) ? 'text' : 'password'"
-                :value="searchKeys[provider]"
-                :placeholder="t('settings.model.keyPlaceholder')"
-                autocomplete="off"
-                :data-testid="`settings-search-key-${provider}`"
-                @update:value="(value) => { searchKeys[provider] = value }"
-                @blur="() => saveSearchKey(provider)"
-                @keyup.enter="() => saveSearchKey(provider)"
-              />
-              <button
-                type="button"
-                class="key-toggle"
-                :aria-label="keyVisible(`search-${provider}`) ? t('settings.model.hideKey') : t('settings.model.showKey')"
-                :data-testid="`settings-search-key-reveal-${provider}`"
-                @click="toggleKey(`search-${provider}`)"
-              >
-                <n-icon :size="16" :component="keyVisible(`search-${provider}`) ? EyeOffOutline : EyeOutline" />
-              </button>
-            </div>
-          </div>
+          <ol class="search-providers" data-testid="settings-search-order" :aria-label="t('settings.search.providers')">
+            <li
+              v-for="(provider, index) in searchOrder"
+              :key="provider"
+              class="field search-key"
+              :class="{ 'is-dragging': dragProvider === provider, 'is-drop-target': dropIndex === index && dragProvider !== provider }"
+              :data-testid="`settings-search-key-row-${provider}`"
+              :data-provider="provider"
+              @dragover.prevent="onProviderDragOver(index)"
+              @drop.prevent="onProviderDrop(index)"
+            >
+              <div class="search-key-head">
+                <span
+                  class="search-drag"
+                  draggable="true"
+                  role="button"
+                  tabindex="0"
+                  :title="t('settings.search.drag')"
+                  :aria-label="t('settings.search.dragLabel', { provider: t(`settings.search.provider.${provider}`), position: index + 1 })"
+                  :data-testid="`settings-search-drag-${provider}`"
+                  @dragstart="(event) => onProviderDragStart(event, provider)"
+                  @dragend="onProviderDragEnd"
+                  @keydown.up.prevent="moveSearchProvider(provider, index - 1)"
+                  @keydown.down.prevent="moveSearchProvider(provider, index + 1)"
+                >
+                  <n-icon :size="16" :component="ReorderThreeOutline" />
+                </span>
+                <span class="search-rank">{{ index + 1 }}</span>
+                <span class="field-label">{{ t(`settings.search.provider.${provider}`) }}</span>
+                <span v-if="!search.keys[provider]?.trim()" class="search-skip">{{ t('settings.search.skipped') }}</span>
+                <a class="search-key-link" :href="SEARCH_KEY_PAGES[provider]" target="_blank" rel="noopener noreferrer">{{ t('settings.search.getKey') }}</a>
+              </div>
+              <div class="key-field">
+                <NInput
+                  :type="keyVisible(`search-${provider}`) ? 'text' : 'password'"
+                  :value="searchKeys[provider]"
+                  :placeholder="t('settings.model.keyPlaceholder')"
+                  autocomplete="off"
+                  :data-testid="`settings-search-key-${provider}`"
+                  @update:value="(value) => { searchKeys[provider] = value }"
+                  @blur="() => saveSearchKey(provider)"
+                  @keyup.enter="() => saveSearchKey(provider)"
+                />
+                <button
+                  type="button"
+                  class="key-toggle"
+                  :aria-label="keyVisible(`search-${provider}`) ? t('settings.model.hideKey') : t('settings.model.showKey')"
+                  :data-testid="`settings-search-key-reveal-${provider}`"
+                  @click="toggleKey(`search-${provider}`)"
+                >
+                  <n-icon :size="16" :component="keyVisible(`search-${provider}`) ? EyeOffOutline : EyeOutline" />
+                </button>
+              </div>
+            </li>
+          </ol>
         </div>
 
         <div v-else-if="activeTab === 'reading'" class="settings-panel">
@@ -641,11 +654,11 @@
 
 <script setup>
 import { t } from '@/i18n/Index.js'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline, BanOutline, BookOutline, ChatbubblesOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
-  GlobeOutline, OptionsOutline, PersonCircleOutline, SparklesOutline, TrashOutline,
+  GlobeOutline, OptionsOutline, PersonCircleOutline, ReorderThreeOutline, SparklesOutline, TrashOutline,
 } from '@vicons/ionicons5'
 import AppModal from '@/components/AppModal.vue'
 import ThemePicker from '@/components/MainPage-components/ThemePicker.vue'
@@ -655,7 +668,7 @@ import { auditActionLabel, formatRelative, useUserSettings } from '@/composables
 import { profileSlotLabel } from '@/utils/ProfileLabels.js'
 import { CHAT_LIMITS, chatSettings } from '@/lib/learning/chat-settings.js'
 import { MARKDOWN_HEADING_DEPTH, readingSettings } from '@/lib/learning/reading-settings.js'
-import { SEARCH_MAX_RESULTS, SEARCH_PROVIDERS, searchSettings } from '@/lib/learning/search-settings.js'
+import { moveProvider, SEARCH_MAX_RESULTS, SEARCH_PROVIDERS, searchSettings } from '@/lib/learning/search-settings.js'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -798,7 +811,52 @@ const SEARCH_KEY_PAGES = {
   exa: 'https://dashboard.exa.ai/api-keys',
   deepseek: 'https://platform.deepseek.com/api_keys',
 }
-const searchProviderOptions = computed(() => SEARCH_PROVIDERS.map(value => ({ value, label: t(`settings.search.provider.${value}`) })))
+/** The order shown (follows the stored order; a drop shows the new order at once and saves it). */
+const searchOrder = ref([...SEARCH_PROVIDERS])
+const searchReady = computed(() => search.value.order.some(provider => search.value.keys[provider]?.trim()))
+const dragProvider = ref('')
+const dropIndex = ref(-1)
+watch(() => search.value.order, (order) => { if (!dragProvider.value) searchOrder.value = [...order] }, { immediate: true })
+
+function onProviderDragStart(event, provider) {
+  dragProvider.value = provider
+  event.dataTransfer.effectAllowed = 'move'
+  // Some engines start a drag only when data is set; the provider id is harmless.
+  event.dataTransfer.setData('text/plain', provider)
+  const row = event.currentTarget.closest('li')
+  if (row) event.dataTransfer.setDragImage(row, 16, 16)
+}
+
+function onProviderDragOver(index) {
+  if (dragProvider.value) dropIndex.value = index
+}
+
+function onProviderDrop(index) {
+  const provider = dragProvider.value
+  onProviderDragEnd()
+  if (provider) void moveSearchProvider(provider, index)
+}
+
+function onProviderDragEnd() {
+  dragProvider.value = ''
+  dropIndex.value = -1
+}
+
+/** Moves a provider to position `to` (drag-and-drop, or ↑ / ↓ on its handle) and saves the order. */
+async function moveSearchProvider(provider, to) {
+  const stored = search.value.order
+  if (to < 0 || to >= stored.length) return
+  const order = moveProvider(stored, provider, to)
+  if (order.join() === stored.join()) return
+  searchOrder.value = order
+  const result = await patch({ search: { order } })
+  if (!result.ok) {
+    searchOrder.value = [...search.value.order]
+    return
+  }
+  await nextTick()
+  document.querySelector(`[data-testid="settings-search-drag-${provider}"]`)?.focus()
+}
 /** Key drafts: typing stays local until the field loses focus. */
 const searchKeys = reactive(Object.fromEntries(SEARCH_PROVIDERS.map(provider => [provider, ''])))
 
@@ -1255,6 +1313,53 @@ async function saveCompaction(value) {
   font-size: 12px;
   color: var(--nw-warning, #d97706);
 }
+.search-providers {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.search-providers .search-key {
+  margin: 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--nw-border-soft, #eef0f3);
+  border-radius: 10px;
+  background: var(--nw-bg-base, #fff);
+  transition: border-color 120ms, opacity 120ms;
+}
+.search-providers .search-key.is-dragging { opacity: 0.45; }
+.search-providers .search-key.is-drop-target { border-color: var(--nw-primary, #2f6bff); }
+.search-key-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.search-drag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--nw-text-tertiary, #8a94a6);
+  cursor: grab;
+}
+.search-drag:hover, .search-drag:focus-visible { color: var(--nw-primary, #2f6bff); background: var(--nw-hover-surface, #f6f7f9); outline: none; }
+.search-drag:active { cursor: grabbing; }
+.search-rank {
+  min-width: 18px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--nw-text-tertiary, #8a94a6);
+}
+.search-skip {
+  font-size: 11.5px;
+  color: var(--nw-text-tertiary, #8a94a6);
+}
+.search-key-head .search-key-link { margin-left: auto; }
 @media (max-width: 640px) {
   .model-fields,
   .model-capabilities {

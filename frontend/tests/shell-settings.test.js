@@ -84,7 +84,7 @@ function makeSettings(overrides = {}) {
     },
     capabilities: { contextCompaction: true, memory: true, personalization: true },
     chat: { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 },
-    search: { enabled: false, provider: 'bocha', maxResults: 5, keys: { bocha: '', tavily: 'tvly-key', brave: '', exa: '', deepseek: '' } },
+    search: { enabled: false, order: ['bocha', 'tavily', 'brave', 'exa', 'deepseek'], maxResults: 5, keys: { bocha: '', tavily: '', brave: '', exa: '', deepseek: '' } },
     ...overrides,
   }
 }
@@ -312,7 +312,7 @@ describe('UserSettingsModal', () => {
     expect(mocks.save).toHaveBeenLastCalledWith({ reading: { themedDocuments: true } })
   })
 
-  it('turns web search on, picks the provider and stores one masked key per provider on the 搜索 tab', async () => {
+  it('turns web search on, reorders the services by drag or arrow keys and stores one masked key per service on the 搜索 tab', async () => {
     const wrapper = mountSettings()
     await wrapper.find('[data-testid="settings-tab-search"]').trigger('click')
     await nextTick()
@@ -321,32 +321,44 @@ describe('UserSettingsModal', () => {
     enabled.vm.$emit('update:value', true)
     await flushPromises()
     expect(mocks.save).toHaveBeenLastCalledWith({ search: { enabled: true } })
-    // On, with the chosen provider (博查) still missing its key: the warning says so.
-    expect(wrapper.find('[data-testid="settings-search-missing-key"]').text()).toContain('博查')
+    // On, but no service has a key yet: the warning says so, and every row says it is skipped.
+    expect(wrapper.find('[data-testid="settings-search-missing-key"]').exists()).toBe(true)
+    expect(wrapper.findAll('.search-skip')).toHaveLength(5)
 
-    const provider = wrapper.findAllComponents(NSelect).find(item => item.attributes('data-testid') === 'settings-search-provider')
-    expect(provider.props('options').map(option => option.value)).toEqual(['bocha', 'tavily', 'brave', 'exa', 'deepseek'])
-    provider.vm.$emit('update:value', 'tavily')
+    const rows = () => wrapper.findAll('[data-testid="settings-search-order"] > li').map(row => row.attributes('data-provider'))
+    expect(rows()).toEqual(['bocha', 'tavily', 'brave', 'exa', 'deepseek'])
+    // Drag DeepSeek onto the first row: it moves to the top and the new order is saved.
+    const dataTransfer = { setData() {}, setDragImage() {}, effectAllowed: '' }
+    await wrapper.find('[data-testid="settings-search-drag-deepseek"]').trigger('dragstart', { dataTransfer })
+    await wrapper.find('[data-testid="settings-search-key-row-bocha"]').trigger('dragover')
+    await wrapper.find('[data-testid="settings-search-key-row-bocha"]').trigger('drop')
     await flushPromises()
-    expect(mocks.save).toHaveBeenLastCalledWith({ search: { provider: 'tavily' } })
-    expect(wrapper.find('[data-testid="settings-search-missing-key"]').exists()).toBe(false)
+    expect(mocks.save).toHaveBeenLastCalledWith({ search: { order: ['deepseek', 'bocha', 'tavily', 'brave', 'exa'] } })
+    expect(rows()).toEqual(['deepseek', 'bocha', 'tavily', 'brave', 'exa'])
+    // ↓ on a handle moves that service one place down; ↑ on the top one does nothing.
+    await wrapper.find('[data-testid="settings-search-drag-deepseek"]').trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ search: { order: ['bocha', 'deepseek', 'tavily', 'brave', 'exa'] } })
+    const calls = mocks.save.mock.calls.length
+    await wrapper.find('[data-testid="settings-search-drag-bocha"]').trigger('keydown', { key: 'ArrowUp' })
+    await flushPromises()
+    expect(mocks.save).toHaveBeenCalledTimes(calls)
 
     const tavily = wrapper.find('[data-testid="settings-search-key-tavily"] input')
     expect(tavily.attributes('type')).toBe('password')
-    expect(tavily.element.value).toBe('tvly-key')
+    await tavily.setValue('tvly-new')
+    await tavily.trigger('blur')
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ search: { keys: { tavily: 'tvly-new' } } })
+    expect(wrapper.find('[data-testid="settings-search-missing-key"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="settings-search-key-row-tavily"] .search-skip').exists()).toBe(false)
     await wrapper.find('[data-testid="settings-search-key-reveal-tavily"]').trigger('click')
     expect(wrapper.find('[data-testid="settings-search-key-tavily"] input').attributes('type')).toBe('text')
-
-    const exa = wrapper.find('[data-testid="settings-search-key-exa"] input')
-    await exa.setValue('exa-new')
-    await exa.trigger('blur')
-    await flushPromises()
-    expect(mocks.save).toHaveBeenLastCalledWith({ search: { keys: { exa: 'exa-new' } } })
     // Blurring a key field that did not change saves nothing.
-    const calls = mocks.save.mock.calls.length
+    const saved = mocks.save.mock.calls.length
     await wrapper.find('[data-testid="settings-search-key-brave"] input').trigger('blur')
     await flushPromises()
-    expect(mocks.save).toHaveBeenCalledTimes(calls)
+    expect(mocks.save).toHaveBeenCalledTimes(saved)
   })
 
   it('lists the configured model rows; only non-default rows can be deleted', async () => {
