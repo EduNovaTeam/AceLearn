@@ -84,7 +84,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - Select text in the preview or in an explanation and click **Quote**; the quotes are sent with the question (4 by default, see **Settings → Chat**)
 - The screenshot button on the left of the input box dims the learning area: drag to frame any part of it (the preview, an explanation, the chat) and confirm; the screenshots go with the question as images (3 per question by default, see **Settings → Chat**). The button is disabled when the question model does not accept images
 - When the model needs more context it can read the text of the pages before and after the current one through a tool call (5 on each side by default, see **Settings → Chat**), with at most two model requests per question
-- With a thinking model, the reasoning is saved with the answer and shown collapsed above it as **Reasoning**
+- With a thinking model, the reasoning is saved with the answer and shown collapsed above it as **Reasoning**. While the model calls a tool (reading nearby pages, searching the web, learning memory) the row shows what it is doing (for example **Reading page 1, page 3** or **Web search: … · Bocha · 5 results**), and expanding it lists each call in order between the reasoning passages, with clickable web-search results
 - Long conversations are compacted: older turns are summarized once the history exceeds its budget, and the latest turns stay verbatim
 
 ### Translation
