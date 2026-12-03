@@ -66,7 +66,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
   - Obsidian links and embeds (`[[note|alias]]`, `![[image.png|200]]`), image sizes (`![alt|200](image.png)`)
   - images, audio and video next to the file
 - Links to other local files are shown but cannot be opened from the preview; web links open in the system browser
-- Ctrl/⌘ + wheel or pinch zooms from 20% to 400% around the pointer; clicking the page number in the bottom-left corner jumps to a typed page
+- Ctrl/⌘ + wheel or pinch zooms from 20% to 400% around the pointer; the percentage at the top-left counts against the preview width as it is now, so resizing the window or the side columns only changes that number (pages keep their size) — click it to fit the pages to the current width; clicking the page number in the bottom-left corner jumps to a typed page
 - Both side columns can be dragged wider or narrower and collapsed; their widths and collapsed state are remembered. **Settings → Reading** can hide either column
 
 ### Explanations

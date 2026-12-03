@@ -138,14 +138,14 @@ test('the bottom-left page number jumps to a typed page', async ({ page }) => {
   await expect(page.getByTestId('page-explanation')).toHaveAttribute('data-page', '3');
 });
 
-test('dragging or collapsing the side columns never rescales the pages; the percentage fits the new width', async ({ page }) => {
+test('dragging or collapsing the side columns never rescales the pages; the percentage is recomputed for the new width', async ({ page }) => {
   await scrollToPage(page, 2);
   await expect(page.getByTestId('page-focus')).toHaveAttribute('data-page', '2');
   const area = (await page.getByTestId('learning-area').boundingBox())!;
   const before = await columns(page);
   const width = await pageWidth(page);
 
-  // 拖讲解栏分隔线加宽 80px：预览区变窄，页面大小不变、仍是 100%，聚焦页不变。
+  // 拖讲解栏分隔线加宽 80px：预览区变窄，页面大小不变，百分比按新的铺满宽度重新计算。
   const separator = page.getByTestId('explanation-slot').getByRole('separator');
   const grip = (await separator.boundingBox())!;
   await page.mouse.move(grip.x + grip.width / 2, grip.y + 300);
@@ -154,7 +154,10 @@ test('dragging or collapsing the side columns never rescales the pages; the perc
   await page.mouse.up();
   await expect.poll(async () => Math.round((await columns(page)).preview.width)).toBe(Math.round(before.preview.width - 80));
   expect(await pageWidth(page)).toBe(width);
-  await expect(page.getByTestId('document-zoom')).toHaveText('100%');
+  // 预览区变窄、页宽不变 ⇒ 百分比变大。
+  const narrowed = await previewState(page);
+  await expect(page.getByTestId('document-zoom')).toHaveText(`${Math.round((width / Math.max(120, narrowed.width - 48)) * 100)}%`);
+  expect(Math.round((width / Math.max(120, narrowed.width - 48)) * 100)).toBeGreaterThan(100);
   await expect(page.getByTestId('page-focus')).toHaveAttribute('data-page', '2');
   await separator.dblclick();
   await expect.poll(async () => Math.round((await columns(page)).preview.width)).toBe(Math.round(before.preview.width));
@@ -168,7 +171,7 @@ test('dragging or collapsing the side columns never rescales the pages; the perc
   expect(chatButton.x - chatBox.x).toBeLessThanOrEqual(12);
   expect(chatButton.y - chatBox.y).toBeLessThanOrEqual(12);
 
-  // 收起成 44px 竖栏：预览区变宽，页面仍不缩放。
+  // 收起成 44px 竖栏：预览区变宽，页面仍不缩放，百分比继续按更宽的预览区变小。
   await page.getByTestId('explanation-collapse').click();
   await expect.poll(async () => Math.round((await columns(page)).explanation.width)).toBe(44);
   await expect(page.getByTestId('explanation-expand')).toBeVisible();
@@ -177,6 +180,9 @@ test('dragging or collapsing the side columns never rescales the pages; the perc
   await expect(page.getByTestId('chat-expand')).toBeVisible();
   await expect.poll(async () => Math.round((await columns(page)).preview.width)).toBe(Math.round(area.width - 88));
   expect(await pageWidth(page)).toBe(width);
+  const collapsed = await previewState(page);
+  await expect(page.getByTestId('document-zoom')).toHaveText(`${Math.round((width / Math.max(120, collapsed.width - 48)) * 100)}%`);
+  expect(Math.round((width / Math.max(120, collapsed.width - 48)) * 100)).toBeLessThan(Math.round((width / Math.max(120, narrowed.width - 48)) * 100));
   // 宽度变化中保持视图中心所在的页：聚焦页仍是第 2 页。
   await expect(page.getByTestId('page-focus')).toHaveAttribute('data-page', '2');
   expect(Math.abs(await pageOffsetFromCentre(page, 2))).toBeLessThanOrEqual(2);

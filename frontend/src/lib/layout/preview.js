@@ -1,6 +1,7 @@
 // 文件预览区几何：整份讲义的页面纵向排成一列、水平居中，普通滚动阅读（不是画布：没有平移世界、
-// 点阵与文档拖动）。缩放 100% = 打开课件（或点击百分比）时页面宽度铺满预览区（两侧各留 SIDE_PADDING）；
-// 之后预览区变宽变窄不改变页面大小，只有缩放会。内容坐标即滚动内容内的 CSS 像素，
+// 点阵与文档拖动）。缩放 100% = 页面宽度铺满预览区（两侧各留 SIDE_PADDING）；打开课件与点击百分比
+// 时按当时的预览区宽度重定 100%，之后预览区变宽变窄不改变页面大小、只改左上角那个百分比
+// （见 zoomPercent），只有缩放会改变页面大小。内容坐标即滚动内容内的 CSS 像素，
 // 滚动位置 = 视口左上角在内容中的坐标。
 
 export const MIN_ZOOM = 0.2
@@ -31,6 +32,16 @@ export function pageWidthAt(base, zoom) {
 /** 两列对照（原件 | 译文）时每列的 100% 页宽：两列加间距铺满单列的 100% 宽度。 */
 export function pairedBase(base) {
   return Math.max(MIN_PAGE_WIDTH, (base - COLUMN_GAP) / 2)
+}
+
+/**
+ * 左上角的百分比：当前页宽相对「预览区此刻铺满」的宽度。预览区变宽变窄时页面大小不变，
+ * 这个数字跟着重新计算；测量之前（viewWidth 为 0）按 100% 显示。
+ */
+export function zoomPercent(pageWidth, viewWidth, paired = false) {
+  if (!(viewWidth > 0) || !(pageWidth > 0)) return 100
+  const fit = paired ? pairedBase(fitWidth(viewWidth)) : fitWidth(viewWidth)
+  return Math.round((pageWidth / fit) * 100)
 }
 
 /**

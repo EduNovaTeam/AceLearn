@@ -3,10 +3,10 @@
   scrolling column of pages, centred; the wheel or a two-finger swipe scrolls
   it, Ctrl/⌘ + wheel or a pinch zooms about the pointer (20%–400%). 100% is the
   width that fills the preview when the session opens; afterwards resizing or
-  collapsing the side columns (or the window) never changes the page size, only
-  zooming does, and clicking the percentage fits the pages to the current width
-  again. Text on pages stays selectable (LearningArea turns a finished
-  selection into a quote).
+  collapsing the side columns (or the window) never changes the page size — the
+  percentage in the bubble is recomputed against the preview as it is now — and
+  clicking the percentage fits the pages to the current width again. Text on
+  pages stays selectable (LearningArea turns a finished selection into a quote).
 
   Focus: the page nearest the vertical centre of the preview is focused
   automatically; clicking a page pins focus to it, clicking the margin (or the
@@ -197,7 +197,7 @@ import { t } from '@/i18n/Index.js'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import {
   anchorAt, anchorPoint, centerPage, clamp, clampZoom, COLUMN_GAP, fitWidth, pageAt, pageBandAt, pageRows, pageWidthAt,
-  pairColumn, pairedBase, placeColumn, revealTop, scaleColumn, SIDE_PADDING, stackPages, TOP_PADDING,
+  pairColumn, pairedBase, placeColumn, revealTop, scaleColumn, SIDE_PADDING, stackPages, TOP_PADDING, zoomPercent,
 } from '@/lib/layout/preview.js'
 import { pdfPageRatios } from '@/lib/pdf/layout.js'
 import { resolveQuote } from '@/lib/learning/quotes.js'
@@ -278,7 +278,8 @@ const ready = computed(() => !!placed.value && restored.value)
 const contentStyle = computed(() => (placed.value
   ? { width: `${placed.value.width}px`, height: `${placed.value.height}px` }
   : { width: '100%', height: '100%' }))
-const zoomLabel = computed(() => `${Math.round(zoom.value * 100)}%`)
+/** 百分比按「预览区此刻的宽度」算：区域变大变小只改这个数字，页面大小不变。 */
+const zoomLabel = computed(() => `${zoomPercent(pageWidth.value, size.value.width, paired.value)}%`)
 
 // ── Focus ────────────────────────────────────────────────────────────────
 // Markdown has no pages: its heading sections are laid out like pages, and a position belongs to the nearest

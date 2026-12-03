@@ -3,8 +3,8 @@ import {
   CHAT_PANEL, COLLAPSED_SLOT, EXPLANATION_PANEL, PREVIEW_MIN, panelLayout, panelPreferences,
 } from '@/lib/layout/panels.js'
 import {
-  anchorAt, anchorPoint, BOTTOM_PADDING, centerPage, fitWidth, pageAt, pageBandAt, pageWidthAt, placeColumn, revealTop,
-  scaleColumn, SIDE_PADDING, stackPages, TOP_PADDING,
+  anchorAt, anchorPoint, BOTTOM_PADDING, centerPage, fitWidth, pairedBase, pageAt, pageBandAt, pageWidthAt, placeColumn,
+  revealTop, scaleColumn, SIDE_PADDING, stackPages, TOP_PADDING, zoomPercent,
 } from '@/lib/layout/preview.js'
 
 const open = (width) => ({ collapsed: false, width })
@@ -66,6 +66,22 @@ describe('preview pages', () => {
     expect(pageWidthAt(800, 1)).toBe(800)
     expect(pageWidthAt(800, 0.5)).toBe(400)
     expect(pageWidthAt(800, 99)).toBe(3200)
+  })
+
+  it('counts the percentage against the preview as it is now, so resizing only changes the number', () => {
+    // 打开时：页宽就是铺满宽度。
+    expect(zoomPercent(800, 848)).toBe(100)
+    // 页宽不变、预览区变宽 / 变窄：百分比重新计算。
+    expect(zoomPercent(800, 1648)).toBe(50)
+    expect(zoomPercent(800, 448)).toBe(200)
+    expect(zoomPercent(1200, 1248)).toBe(100)
+    // 两列对照：参照是每列的 100% 宽度（两列加间距铺满）。
+    expect(zoomPercent(pairedBase(fitWidth(848)), 848, true)).toBe(100)
+    // 两列时那 16px 间距不按比例缩放，所以是 49% 而不是正好 50%。
+    expect(zoomPercent(pairedBase(fitWidth(848)), 1648, true)).toBe(49)
+    // 还没测量、或没有页面时按 100%。
+    expect(zoomPercent(800, 0)).toBe(100)
+    expect(zoomPercent(0, 848)).toBe(100)
   })
 
   it('stacks PDF pages with a gap and falls back to A4 for a missing ratio', () => {
