@@ -4,6 +4,7 @@
  */
 import {
   consumeStream, createUIMessageStream, createUIMessageStreamResponse, isStepCount, streamText,
+  type ModelMessage,
 } from 'ai';
 import type { Hono } from 'hono';
 import type { PromptLanguage } from '@/lib/ai/context';
@@ -21,7 +22,9 @@ import { renderMemorySection } from '@/server/memory/inject';
 import { recordUserTurn } from '@/server/memory/record';
 import { createMemoryTools } from '@/server/memory/tools';
 import { ChatContextBudgetError, recordProviderUsage } from './compaction';
-import { prepareChatContext, screenshotMarker, toModelMessages, type PreparedContext } from './context';
+import {
+  prepareChatContext, screenshotMarker, toModelMessages, type PrepareChatContextOptions, type PreparedContext,
+} from './context';
 import { appendChatMessage, finishChatMessage, seedChatSessionFromClient, type ChatMessageStatus } from './store';
 import { createReadPagesTool, type ReadPagesState } from './tools';
 import { createWebSearchTool, searchAvailable } from './web-search';
@@ -45,34 +48,64 @@ interface TurnRecord { sessionId: string; conversationId: string; userMessageId:
 
 interface SettleSource {
   text: PromiseLike<string>;
-  totalUsage: PromiseLike<{ inputTokens?: number } | undefined>;
+  totalUsage: PromiseLike<{ inputTokens?: number; outputTokens?: number } | undefined>;
   finishReason: PromiseLike<unknown>;
 }
 
-/** 回答结束（完成、出错或客户端中断）后写回正文与最终状态，并校准 checkpoint 用量。 */
-async function settleTurn(
+/** 本轮（含被打断后的续写）累计的正文与用量。 */
+interface AnswerTotals { text: string; promptTokens: number; completionTokens: number; reason: string }
+
+/** 续写指令：紧接被打断处继续，避免模型重写整段。 */
+const CONTINUE_PROMPT = '请紧接上文继续写，从被打断的地方接着写；不要重复已经写过的内容，也不要重新开头。';
+
+/** 一轮回答因输出上限被截断时最多续写几次（0 = 不续写，直接按截断结束）。 */
+function outputContinuations(): number {
+  return envInt('CHAT_OUTPUT_CONTINUATIONS', 2, 0, 5);
+}
+
+/** 把一次模型请求的正文与用量并入本轮累计。 */
+async function addAttempt(totals: AnswerTotals, result: SettleSource): Promise<void> {
+  const [text, usage, reason] = await Promise.allSettled([result.text, result.totalUsage, result.finishReason]);
+  if (text.status === 'fulfilled') totals.text += text.value;
+  if (usage.status === 'fulfilled' && usage.value) {
+    totals.promptTokens += usage.value.inputTokens ?? 0;
+    totals.completionTokens += usage.value.outputTokens ?? 0;
+  }
+  totals.reason = reason.status === 'fulfilled' ? String(reason.value) : 'error';
+}
+
+/** 续写的请求：先强制压缩一次历史（被输出上限截断通常是上下文吃满），再把已写出的正文作为 assistant 前缀重发。 */
+async function continuationPrompt(db: AppContext['db'], options: PrepareChatContextOptions,
+  partial: string): Promise<{ system: string; messages: ModelMessage[] } | null> {
+  try {
+    const compacted = await prepareChatContext(db, { ...options, forceCompaction: true });
+    const { system, messages } = toModelMessages(compacted);
+    return { system, messages: [...messages, { role: 'assistant', content: partial }, { role: 'user', content: CONTINUE_PROMPT }] };
+  } catch (cause) {
+    console.warn('[CHAT] 压缩后仍无法续写，本轮按截断结束：', cause);
+    return null;
+  }
+}
+
+/** 回答结束（完成、出错、客户端中断或续写次数用尽）后写回正文与最终状态，并校准 checkpoint 用量。 */
+async function settleAnswer(
   db: AppContext['db'],
   turn: TurnRecord,
   modelId: string,
   prepared: PreparedContext,
-  result: SettleSource,
+  totals: AnswerTotals,
   clientAbort: AbortController,
 ): Promise<void> {
-  const [textResult, usageResult, reasonResult] = await Promise.allSettled([result.text, result.totalUsage, result.finishReason]);
-  const text = textResult.status === 'fulfilled' ? textResult.value : '';
-  const usage = usageResult.status === 'fulfilled' ? usageResult.value : undefined;
-  const reason = reasonResult.status === 'fulfilled' ? String(reasonResult.value) : 'error';
-  const status: ChatMessageStatus = reason === 'length' || (clientAbort.signal.aborted && reason !== 'stop')
+  const status: ChatMessageStatus = totals.reason === 'length' || (clientAbort.signal.aborted && totals.reason !== 'stop')
     ? 'stopped'
-    : reason === 'stop' ? 'done' : 'failed';
-  finishChatMessage(db, turn.answerMessageId, { text, status });
-  const promptTokens = usage?.inputTokens ?? 0;
-  if (promptTokens > 0) {
+    : totals.reason === 'stop' ? 'done' : 'failed';
+  finishChatMessage(db, turn.answerMessageId, { text: totals.text, status });
+  if (totals.promptTokens > 0) {
     try {
       recordProviderUsage(db, turn.sessionId, turn.conversationId, {
         modelName: modelId,
         promptMessages: [{ role: 'system', content: prepared.system }, ...prepared.history, { role: 'user', content: prepared.current.text }],
-        promptTokens,
+        promptTokens: totals.promptTokens,
         throughMessageId: turn.userMessageId,
       });
     } catch (cause) {
@@ -152,32 +185,33 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
       }
     }
 
+    const contextOptions: PrepareChatContextOptions = {
+      db,
+      sessionId: payload.sessionId,
+      currentUserMessageId: userMessageId,
+      request: payload,
+      modelId: model.modelId,
+      contextWindowTokens: model.contextWindowTokens,
+      language,
+      capabilities: {
+        imageInput: model.imageInput,
+        toolCalls: model.toolCalls,
+        contextCompaction: settings.capabilities.contextCompaction,
+        memory: memoryEnabled,
+        personalization: settings.capabilities.personalization,
+        search: searchOffered,
+      },
+      memorySection,
+      screenshots,
+      compaction: {
+        modelName: compactionModel.modelId,
+        contextWindowTokens: compactionModel.contextWindowTokens,
+        runner: createCompactionRunner(() => context.settings.resolve('compaction') ?? model),
+      },
+    };
     let prepared: PreparedContext;
     try {
-      prepared = await prepareChatContext(db, {
-        db,
-        sessionId: payload.sessionId,
-        currentUserMessageId: userMessageId,
-        request: payload,
-        modelId: model.modelId,
-        contextWindowTokens: model.contextWindowTokens,
-        language,
-        capabilities: {
-          imageInput: model.imageInput,
-          toolCalls: model.toolCalls,
-          contextCompaction: settings.capabilities.contextCompaction,
-          memory: memoryEnabled,
-          personalization: settings.capabilities.personalization,
-          search: searchOffered,
-        },
-        memorySection,
-        screenshots,
-        compaction: {
-          modelName: compactionModel.modelId,
-          contextWindowTokens: compactionModel.contextWindowTokens,
-          runner: createCompactionRunner(() => context.settings.resolve('compaction') ?? model),
-        },
-      });
+      prepared = await prepareChatContext(db, contextOptions);
     } catch (cause) {
       answer('failed');
       if (cause instanceof ChatContextBudgetError) return fail(cause.message, 503);
@@ -197,8 +231,9 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     };
 
     if (payload.kind === 'explain') {
+      let first;
       try {
-        const result = streamText({
+        first = streamText({
           model: activeModel,
           system,
           messages,
@@ -207,22 +242,42 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
           abortSignal: signal,
           ...modelRequestOptions(model),
         });
-        const stream = createUIMessageStream({
-          execute: ({ writer }) => {
-            // Explanations show no thinking; only chat answers keep the model's reasoning.
-            writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE, sendReasoning: false }));
-            void settleTurn(db, turn, model.modelId, prepared, result, clientAbort).catch(cause => console.warn('[CHAT] settle failed:', cause));
-          },
-          onError: () => MODEL_FAILURE,
-        });
-        return createUIMessageStreamResponse({
-          stream,
-          consumeSseStream: ({ stream: sse }) => consumeStream({ stream: sse, abortSignal: clientAbort.signal }),
-          headers: STREAM_HEADERS,
-        });
       } catch (cause) {
         return failTurn(cause);
       }
+      const stream = createUIMessageStream({
+        execute: async ({ writer }) => {
+          const totals: AnswerTotals = { text: '', promptTokens: 0, completionTokens: 0, reason: 'error' };
+          try {
+            let result = first;
+            for (let attempt = 0; ; attempt += 1) {
+              // Explanations show no thinking; only chat answers keep the model's reasoning.
+              writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE, sendReasoning: false }));
+              await addAttempt(totals, result);
+              if (totals.reason !== 'length' || attempt >= outputContinuations()) break;
+              const next = await continuationPrompt(db, contextOptions, totals.text);
+              if (!next) break;
+              result = streamText({
+                model: activeModel,
+                system: next.system,
+                messages: next.messages,
+                maxOutputTokens: configured.explainOutputTokens,
+                maxRetries: 0,
+                abortSignal: signal,
+                ...modelRequestOptions(model),
+              });
+            }
+          } finally {
+            await settleAnswer(db, turn, model.modelId, prepared, totals, clientAbort);
+          }
+        },
+        onError: () => MODEL_FAILURE,
+      });
+      return createUIMessageStreamResponse({
+        stream,
+        consumeSseStream: ({ stream: sse }) => consumeStream({ stream: sse, abortSignal: clientAbort.signal }),
+        headers: STREAM_HEADERS,
+      });
     }
 
     const toolState: ReadPagesState = {
@@ -255,8 +310,9 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
           : {}),
       }
       : undefined;
+    let first;
     try {
-      const result = streamText({
+      first = streamText({
         model: activeModel,
         system,
         messages,
@@ -273,20 +329,41 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
           : {}),
         ...modelRequestOptions(model),
       });
-      const stream = createUIMessageStream({
-        execute: ({ writer }) => {
-          writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE, sendReasoning: true }));
-          void settleTurn(db, turn, model.modelId, prepared, result, clientAbort).catch(cause => console.warn('[CHAT] settle failed:', cause));
-        },
-        onError: () => MODEL_FAILURE,
-      });
-      return createUIMessageStreamResponse({
-        stream,
-        consumeSseStream: ({ stream: sse }) => consumeStream({ stream: sse, abortSignal: clientAbort.signal }),
-        headers: STREAM_HEADERS,
-      });
     } catch (cause) {
       return failTurn(cause);
     }
+    const stream = createUIMessageStream({
+      execute: async ({ writer }) => {
+        const totals: AnswerTotals = { text: '', promptTokens: 0, completionTokens: 0, reason: 'error' };
+        try {
+          let result = first;
+          for (let attempt = 0; ; attempt += 1) {
+            writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE, sendReasoning: true }));
+            await addAttempt(totals, result);
+            if (totals.reason !== 'length' || attempt >= outputContinuations()) break;
+            const next = await continuationPrompt(db, contextOptions, totals.text);
+            if (!next) break;
+            // 续写不再提供工具：模型接着把回答写完。
+            result = streamText({
+              model: activeModel,
+              system: next.system,
+              messages: next.messages,
+              maxOutputTokens: configured.outputTokens,
+              maxRetries: 0,
+              abortSignal: signal,
+              ...modelRequestOptions(model),
+            });
+          }
+        } finally {
+          await settleAnswer(db, turn, model.modelId, prepared, totals, clientAbort);
+        }
+      },
+      onError: () => MODEL_FAILURE,
+    });
+    return createUIMessageStreamResponse({
+      stream,
+      consumeSseStream: ({ stream: sse }) => consumeStream({ stream: sse, abortSignal: clientAbort.signal }),
+      headers: STREAM_HEADERS,
+    });
   });
 }

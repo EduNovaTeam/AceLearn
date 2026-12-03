@@ -215,6 +215,8 @@ Under **Feature models**, each feature can pick a model from a dropdown. Every f
 
 **Explain this page** always uses 5 pages on each side. Screenshots are sent as images; some model APIs limit the number of images per request.
 
+When a single answer is cut off by the model's output budget (`max_tokens` reached, `finish_reason` is `length`), the app does not leave it half-written: it first compacts the history with the "Context compaction" model, then sends the text written so far back as context and asks the model to continue from where it stopped, up to two continuations by default (`CHAT_OUTPUT_CONTINUATIONS`, 0 disables it). If the continuation is cut off again the answer ends there, is marked "stopped", and keeps the text it has.
+
 ### Reading
 
 **Settings → Reading**:

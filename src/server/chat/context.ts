@@ -98,6 +98,11 @@ export interface PrepareChatContextOptions {
   memorySection?: string;
   /** 本轮提问附带的截图（data URL，对话输入框的「截图」）；只随这一轮发送。 */
   screenshots?: readonly string[];
+  /**
+   * 续写前强制压缩一次历史（不看历史软阈值）：本轮回答因输出上限被截断时，
+   * 用压缩后的历史重发，给续写腾出上下文空间。
+   */
+  forceCompaction?: boolean;
 }
 
 interface HistoryBudgetEntry extends EstimableMessage { role: 'user' | 'assistant'; content: string }
@@ -423,8 +428,9 @@ async function persistCompaction(
  * 是否需要压缩、压到哪里（保护最近 3 个用户轮 + 最后一个完整轮）。
  * 历史预算是降成本的软目标：没有可压缩的旧消息时返回 null，原样回答（硬上限是模型输入预算）。
  */
-function compactionPlan(checkpoint: CheckpointSnapshot, rows: readonly StoredMessage[], pageNumber: number, budget: number) {
-  const over = estimateMessages(historyMessages(checkpoint, visibleRows(rows, pageNumber))) > budget;
+function compactionPlan(checkpoint: CheckpointSnapshot, rows: readonly StoredMessage[], pageNumber: number, budget: number,
+  force = false) {
+  const over = force || estimateMessages(historyMessages(checkpoint, visibleRows(rows, pageNumber))) > budget;
   const rewrite = checkpointNeedsRewrite(checkpoint, budget);
   const cutoff = over ? selectCompactionCutoff(rows, recentUserTurns()) : null;
   return cutoff === null && !rewrite ? null : { cutoff };
@@ -435,9 +441,10 @@ async function compactInMemory(
   options: TrimOptions,
   pageNumber: number,
   initial: { checkpoint: CheckpointSnapshot; rows: readonly StoredMessage[] },
+  force = false,
 ): Promise<{ checkpoint: CheckpointSnapshot; rows: readonly StoredMessage[] }> {
   const { checkpoint, rows } = initial;
-  const plan = compactionPlan(checkpoint, rows, pageNumber, options.budget);
+  const plan = compactionPlan(checkpoint, rows, pageNumber, options.budget, force);
   if (!plan) return initial;
   const sourceRows = plan.cutoff === null ? [] : rows.filter(row => row.id <= (plan.cutoff as number));
   const sourceMessages = compactionSource(sourceRows);
@@ -542,14 +549,15 @@ export async function prepareChatContext(db: Db, options: PrepareChatContextOpti
   let compacted = false;
   let lastConflict: unknown;
 
+  const force = options.forceCompaction === true;
   for (let attempt = 0; attempt < maxCompactionAttempts(); attempt += 1) {
     const loaded = loadCheckpointSnapshot(db, options.sessionId, request.conversationId, options.currentUserMessageId);
     try {
       if (!loaded.checkpoint.canUpdate) {
-        const trimmed = await compactInMemory(trim, request.pageNumber, loaded);
+        const trimmed = await compactInMemory(trim, request.pageNumber, loaded, force);
         return finish(trimmed.checkpoint, trimmed.rows);
       }
-      const plan = compacted ? null : compactionPlan(loaded.checkpoint, loaded.rows, request.pageNumber, budget);
+      const plan = compacted ? null : compactionPlan(loaded.checkpoint, loaded.rows, request.pageNumber, budget, force);
       if (!plan) return finish(loaded.checkpoint, loaded.rows);
       await persistCompaction(trim, loaded.checkpoint, loaded.rows, plan.cutoff);
       compacted = true;

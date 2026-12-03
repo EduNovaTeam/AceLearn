@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHAT_CONTEXT_COMPACTION_SYSTEM } from '@/server/chat/prompts';
 import { DEFAULT_MODEL, type ModelConfig } from '@/lib/settings';
 import { parseMessageContent } from '@/server/chat/store';
 import { saveAttachment } from '@/server/learning/attachments';
@@ -158,6 +159,51 @@ describe('POST /api/chat', () => {
       { role: 'user', status: 'done', text: '讲解本页', kind: 'explain', page: 2, requestId: 'req' },
       { role: 'assistant', status: 'done', text: '讲解正文', kind: 'explain', page: 2, requestId: 'req' },
     ]));
+  });
+
+  it('compacts the history and continues the answer once the output budget cuts it off', async () => {
+    stub = await startModelStub((_body, index, res) => {
+      if (index === 0) writeSse(res, [textChunk('前半段。'), chunk({}, 'length'), DONE]);
+      else if (index === 1) writeSse(res, [textChunk('压缩后的检查点'), chunk({}, 'stop'), DONE]);
+      else writeSse(res, [textChunk('后半段。'), chunk({}, 'stop'), DONE]);
+    });
+    await configure(stub.url);
+    const history = [1, 2, 3, 4].flatMap(round => ['user', 'assistant'].map((role, offset) => ({
+      id: `h${round}${role}`, documentId, sequence: (round - 1) * 2 + offset, role,
+      pageNumber: 1, kind: 'question', content: role === 'user' ? `问题 ${round}` : `回答 ${round}`,
+      status: 'completed', requestId: `turn-${round}`,
+    })));
+    const response = await chat(payload({ kind: 'explain', input: '讲解本页', history }));
+    expect(response.status).toBe(200);
+
+    // 截断 → 先压缩历史（第二个请求是压缩模型），再用压缩后的历史续写（第三个请求）。
+    await vi.waitFor(() => expect(stub?.requests).toHaveLength(3));
+    expect(JSON.stringify(requestBody(1).messages)).toContain(CHAT_CONTEXT_COMPACTION_SYSTEM);
+    const continuation = requestBody(2);
+    const messages = continuation.messages ?? [];
+    expect(messages.at(-1)).toMatchObject({
+      role: 'user', content: '请紧接上文继续写，从被打断的地方接着写；不要重复已经写过的内容，也不要重新开头。',
+    });
+    expect(messages.at(-2)).toMatchObject({ role: 'assistant', content: '前半段。' });
+    expect(JSON.stringify(messages)).toContain('压缩后的检查点');
+    expect(JSON.stringify(messages)).not.toContain('问题 1');
+
+    const streamed = await response.text();
+    expect(streamed).toContain('前半段。');
+    expect(streamed).toContain('后半段。');
+    await vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({
+      role: 'assistant', status: 'done', text: '前半段。后半段。',
+    }));
+  });
+
+  it('stops after the continuation budget when every attempt is cut off again', async () => {
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('又一段。'), chunk({}, 'length'), DONE]));
+    await configure(stub.url);
+    const response = await chat(payload({ kind: 'question', input: '本页是什么？' }));
+    await response.text();
+    // 首次请求 + 默认两次续写后放弃：正文保留，状态按截断记为 stopped。
+    expect(stub.requests).toHaveLength(3);
+    await vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({ role: 'assistant', status: 'stopped', text: '又一段。又一段。又一段。' }));
   });
 
   it('answers questions through at most two model requests and the second request offers no tools', async () => {
