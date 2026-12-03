@@ -9,9 +9,16 @@
 //   chatPanel: import('../layout/panels.js').PanelPreferences|null }} AppSettings
 // @typedef {{ id: string, documentId: string, sequence: number, role: 'user'|'assistant', pageNumber: number,
 //   kind: RequestKind, content: string, status: MessageStatus, requestId: string, error?: string,
-//   reasoning?: string, quotes?: import('./quotes.js').Quote[], attachments?: string[], conversationId?: string }} LearningMessage
+//   reasoning?: string, tools?: ToolCall[], quotes?: import('./quotes.js').Quote[], attachments?: string[],
+//   conversationId?: string }} LearningMessage
 //   `attachments`：随提问发送的截图 id（/api/learning/sessions/:id/attachments/:attachmentId）。
 //   `conversationId`：提问所在的对话（对话栏的标签页）；讲解属于整个会话，没有。
+//   `tools`：回答过程中模型的工具调用（思考过程里按时间显示；不发给模型）。
+// @typedef {{ id: string, name: string, status: 'running'|'done'|'failed', after: number, query?: string,
+//   pages?: { page: number, ok?: boolean }[], provider?: string, results?: { title: string, url: string, site?: string }[],
+//   error?: string }} ToolCall
+//   `after`：调用之前已有多少字的思考（思考过程按它把调用插回原位）；`pages` 是 read_pages 读的页与是否读到；
+//   `results` 是 web_search 的结果（只留标题、链接、站点）。
 // @typedef {{ pageNumber: number, text: string, image?: string }} PageMaterial
 // @typedef {{ sessionId: string, conversationId: string, sessionTitle?: string, documentId: string, requestId: string,
 //   pageNumber: number, totalPages: number, kind: RequestKind, input: string,

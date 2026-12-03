@@ -295,6 +295,34 @@ describe('learning storage routes', () => {
     expect((await opened(String(meta.id))).messages.at(-1)).not.toHaveProperty('reasoning');
   });
 
+  it('round-trips the tool calls of an answer and rejects malformed ones', async () => {
+    const { meta } = await upload();
+    const tools = [
+      { id: 'call_1', name: 'read_pages', status: 'done', after: 4, pages: [{ page: 2, ok: true }] },
+      {
+        id: 'call_2', name: 'web_search', status: 'done', after: 4, query: '牛顿第二定律', provider: 'bocha',
+        results: [{ title: '牛顿运动定律', url: 'https://example.com/newton', site: '示例百科' }],
+      },
+      { id: 'call_3', name: 'web_search', status: 'failed', after: 9, query: '加速度', error: '所有搜索服务都失败了。' },
+    ];
+    const answer = message(meta, { role: 'assistant', content: '答案', reasoning: '先读第二页。再搜一下。', tools });
+    const put = (messages: unknown[]) => server.app.request(`/api/learning/sessions/${meta.id}/messages`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages }),
+    });
+    expect((await put([answer])).status).toBe(200);
+    expect((await opened(String(meta.id))).messages).toEqual([{ ...answer, tools }]);
+
+    for (const bad of [
+      [{ ...tools[0], status: 'unknown' }], [{ ...tools[0], after: -1 }], [{ ...tools[0], pages: [{ page: 0 }] }],
+      Array.from({ length: 31 }, (_, index) => ({ ...tools[0], id: `call_${index}` })),
+    ]) {
+      expect((await put([{ ...answer, tools: bad }])).status).toBe(400);
+    }
+    // Without tool calls the field is absent.
+    expect((await put([{ ...answer, tools: undefined }])).status).toBe(200);
+    expect((await opened(String(meta.id))).messages[0]).not.toHaveProperty('tools');
+  });
+
   it('deleting a session removes its courseware, messages and model context', async () => {
     const { meta: kept } = await upload();
     const { meta: removed } = await upload();

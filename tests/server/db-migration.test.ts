@@ -92,7 +92,7 @@ const MODEL_CONTEXT_TABLES = `
   );
 `;
 
-/** 旧库逐版本升级到当前结构（v6）：补列、补表且保留已有数据。 */
+/** 旧库逐版本升级到当前结构（v8）：补列、补表且保留已有数据。 */
 describe('database migration', () => {
   it('upgrades a v1 database to the current schema without touching existing rows', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'deckrush-migration-'));
@@ -124,14 +124,14 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(7);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'profile_facts'")?.name)
           .toBe('profile_facts');
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'translations'")?.name)
           .toBe('translations');
-        expect(db.get<{ id: string; reasoning: string | null; attachments_json: string | null }>('SELECT id, reasoning, attachments_json FROM messages')).toEqual({
-          id: 'old-message', reasoning: null, attachments_json: null,
-        });
+        expect(db.get<{ id: string; reasoning: string | null; attachments_json: string | null; tools_json: string | null }>(
+          'SELECT id, reasoning, attachments_json, tools_json FROM messages',
+        )).toEqual({ id: 'old-message', reasoning: null, attachments_json: null, tools_json: null });
         db.run("UPDATE messages SET reasoning = '旧思考' WHERE id = 'old-message'");
         expect(db.get<{ reasoning: string }>("SELECT reasoning FROM messages WHERE id = 'old-message'")?.reasoning).toBe('旧思考');
         expect(db.get<{ sidebar_pinned: number; translation_json: string | null }>(
@@ -160,7 +160,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(7);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
         expect(db.get<{ title: string }>("SELECT title FROM sessions WHERE id = 'session-1'")?.title).toBe('旧会话');
         expect(db.get<{ sidebar_pinned: number; chat_panel_json: string; translation_json: string | null }>(
           'SELECT sidebar_pinned, chat_panel_json, translation_json FROM learning_settings WHERE id = 1',
@@ -199,7 +199,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(7);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
         expect(db.get<{ content: string; attachments_json: string | null }>("SELECT content, attachments_json FROM messages WHERE id = 'message-1'"))
           .toEqual({ content: '旧问题', attachments_json: null });
         db.run("INSERT INTO attachments (id, session_id, media_type, byte_size, created_at) VALUES ('shot-1', 'session-1', 'image/png', 10, 5)");
@@ -240,7 +240,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(7);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
         expect(db.all('SELECT id, session_id, position, created_at FROM conversations')).toEqual([
           { id: 'session-1', session_id: 'session-1', position: 0, created_at: 1 },
         ]);
@@ -273,6 +273,7 @@ describe('database migration', () => {
       const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
       legacy.exec(`
         ${SESSIONS_TABLE}
+        ${MESSAGES_TABLE}
         ${LEGACY_SETTINGS_TABLE}
         ALTER TABLE learning_settings ADD COLUMN translation_json TEXT;
         PRAGMA user_version = 6;
@@ -281,11 +282,36 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(7);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
         expect(db.get('SELECT id, file_name, file_path FROM sessions')).toEqual({ id: 'session-1', file_name: '旧课件.pdf', file_path: null });
         expect(db.get('SELECT sidebar_pinned, chat_panel_json, last_session_id FROM learning_settings')).toEqual({
           sidebar_pinned: 0, chat_panel_json: '{"collapsed":true,"width":512}', last_session_id: null,
         });
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('adds the tool-call record to a v7 database; existing answers keep their reasoning and have no tool calls', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'deckrush-migration-'));
+    try {
+      const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
+      legacy.exec(`
+        ${SESSIONS_TABLE}
+        ${MESSAGES_TABLE}
+        INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, reasoning, status, request_id, updated_at)
+        VALUES ('answer-1', 'session-1', 0, 'assistant', 1, 'question', '旧回答', '旧思考', 'completed', 'request-1', 1);
+        PRAGMA user_version = 7;
+      `);
+      legacy.close();
+
+      const db = openDatabase(dataDir);
+      try {
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
+        expect(db.get('SELECT content, reasoning, tools_json FROM messages')).toEqual({ content: '旧回答', reasoning: '旧思考', tools_json: null });
       } finally {
         db.close();
       }

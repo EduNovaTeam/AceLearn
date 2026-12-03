@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createUIMessageStreamResponse } from 'ai'
-import { streamAnswer } from '@/lib/learning/transport.js'
+import { collectTools, streamAnswer } from '@/lib/learning/transport.js'
 import { locale } from '@/i18n/Index.js'
 
 beforeEach(() => { locale.value = 'zh-CN' })
@@ -72,4 +72,50 @@ it('leaves reasoning untouched when the stream has none', async () => {
   const reasoning = vi.fn()
   await streamAnswer(request, new AbortController().signal, vi.fn(), reasoning)
   expect(reasoning.mock.calls.at(-1)).toEqual([''])
+})
+
+it('reports tool calls in order, placed after the reasoning that preceded them, with their results', async () => {
+  fetchStream([
+    { type: 'start', messageId: 'm' },
+    { type: 'reasoning-start', id: 'r1' },
+    { type: 'reasoning-delta', id: 'r1', delta: '先读第二页' },
+    { type: 'reasoning-end', id: 'r1' },
+    { type: 'tool-input-available', toolCallId: 'c1', toolName: 'read_pages', input: { pages: [2, 9] } },
+    { type: 'tool-input-available', toolCallId: 'c2', toolName: 'web_search', input: { query: '牛顿第二定律' } },
+    { type: 'tool-output-available', toolCallId: 'c1', output: { pages: [{ page: 2, text: '第二页正文' }, { page: 9, unavailable_reason: '超出' }] } },
+    { type: 'tool-output-available', toolCallId: 'c2', output: {
+      provider: 'bocha',
+      results: [{ title: '牛顿定律', url: 'https://example.com/a', snippet: '很长的摘要', site: '甲站' }, { title: '无链接' }],
+    } },
+    { type: 'finish-step' },
+    { type: 'start-step' },
+    { type: 'reasoning-start', id: 'r2' },
+    { type: 'reasoning-delta', id: 'r2', delta: '再作答' },
+    { type: 'reasoning-end', id: 'r2' },
+    { type: 'text-start', id: 't' },
+    { type: 'text-delta', id: 't', delta: '答案' },
+    { type: 'text-end', id: 't' },
+    { type: 'finish', finishReason: 'stop' },
+  ])
+  const tools = vi.fn()
+  await streamAnswer({ ...request, kind: 'question' }, new AbortController().signal, vi.fn(), vi.fn(), tools)
+  // While the calls run they are reported as running.
+  expect(tools.mock.calls.some(([calls]) => calls.length === 2 && calls.every(call => call.status === 'running'))).toBe(true)
+  expect(tools.mock.calls.at(-1)).toEqual([[
+    { id: 'c1', name: 'read_pages', status: 'done', after: 5, pages: [{ page: 2, ok: true }, { page: 9, ok: false }] },
+    {
+      id: 'c2', name: 'web_search', status: 'done', after: 5, query: '牛顿第二定律', provider: 'bocha',
+      results: [{ title: '牛顿定律', url: 'https://example.com/a', site: '甲站' }],
+    },
+  ]])
+})
+
+it('marks a failed tool call and a search that returned only an error as failed', () => {
+  expect(collectTools([
+    { type: 'tool-web_search', toolCallId: 'a', state: 'output-available', input: { query: 'q' }, output: { results: [], error: '所有搜索服务都失败了。' } },
+    { type: 'tool-read_pages', toolCallId: 'b', state: 'output-error', input: { pages: [1] }, errorText: 'boom' },
+  ])).toEqual([
+    { id: 'a', name: 'web_search', status: 'failed', after: 0, query: 'q', results: [], error: '所有搜索服务都失败了。' },
+    { id: 'b', name: 'read_pages', status: 'failed', after: 0, pages: [{ page: 1 }], error: 'boom' },
+  ])
 })

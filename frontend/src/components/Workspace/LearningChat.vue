@@ -23,6 +23,7 @@
             :role="message.role"
             :content="message.content"
             :reasoning="message.reasoning ?? ''"
+            :tools="message.tools ?? []"
             :page-number="message.pageNumber ?? 0"
             :status="message.status"
             :error="message.error ?? undefined"

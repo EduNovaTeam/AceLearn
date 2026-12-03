@@ -33,14 +33,21 @@ createServer(async (req, res) => {
   const offered = new Set((payload.tools ?? []).map(tool => tool.function?.name));
   const toolStep = payload.messages.at(-1)?.role !== 'tool';
   // 「记住偏好」/「记住进度」: on the first step, call profile_remember / memory_save when that tool is offered.
+  // 「读取前后页」: think, then call read_pages for pages 1 and 3 (slowly, so the running call can be seen).
   const memoryCall = !toolStep ? null
     : input.includes('记住偏好') && offered.has('profile_remember')
       ? { name: 'profile_remember', arguments: { fact_type: 'example_preference', content: '用户希望讲解时多举生活中的例子', confidence: 0.9 } }
       : input.includes('记住进度') && offered.has('memory_save')
         ? { name: 'memory_save', arguments: { summary: '用户正在复习第 2 页的推导过程', tags: ['当前进度'] } }
-        : null;
+        : input.includes('读取前后页') && offered.has('read_pages')
+          ? { name: 'read_pages', arguments: { pages: [1, 3] }, thought: '需要对照前后页的定义。' }
+          : null;
   if (memoryCall) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+    if (memoryCall.thought) {
+      res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: { reasoning_content: memoryCall.thought }, finish_reason: null }] })}\n\n`);
+      await new Promise(resolve => setTimeout(resolve, 600));
+    }
     const call = { index: 0, id: `call_${state.requests.length}`, type: 'function', function: { name: memoryCall.name, arguments: JSON.stringify(memoryCall.arguments) } };
     res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [call] }, finish_reason: null }] })}\n\n`);
     res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
@@ -49,6 +56,8 @@ createServer(async (req, res) => {
     res.end();
     return;
   }
+  // The answer after 「读取前后页」 waits a moment so the finished call is visible before the text starts.
+  if (!toolStep && input.includes('读取前后页')) await new Promise(resolve => setTimeout(resolve, 1200));
   if (input.includes('失败')) { res.statusCode = 500; res.end(JSON.stringify({ error: { message: 'test failure' } })); return; }
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   res.flushHeaders();

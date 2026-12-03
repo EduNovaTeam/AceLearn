@@ -72,6 +72,16 @@ const Quote = z.object({
 });
 /** 随提问发送的截图 id（见 attachments.ts）。 */
 const Attachments = z.array(Uuid).max(CHAT_LIMITS.screenshots.max);
+/** 回答过程中的一次工具调用（前端 transport.js 的 toolRecord，边界同 TOOL_LIMITS）：只留展示所需，不含页面正文与摘要。 */
+const ToolCall = z.object({
+  id: z.string().min(1).max(100), name: z.string().min(1).max(64), status: z.enum(['running', 'done', 'failed']),
+  after: z.number().int().min(0).max(200_000), query: z.string().max(200).optional(),
+  pages: z.array(z.object({ page: Page, ok: z.boolean().optional() })).max(20).optional(),
+  provider: z.string().max(32).optional(),
+  results: z.array(z.object({ title: z.string().max(300), url: z.string().max(2_000), site: z.string().max(200).optional() })).max(10).optional(),
+  error: z.string().max(500).optional(),
+});
+const ToolCalls = z.array(ToolCall).max(30);
 /** 浏览器提交的一条界面消息（形状同前端 LearningMessage）。 */
 const Message = z.object({
   id: Uuid, documentId: Uuid, sequence: z.number().int().min(0).max(1_000_000), role: z.enum(['user', 'assistant']),
@@ -81,6 +91,7 @@ const Message = z.object({
   /** 提问所在的对话；讲解属于整个会话，不带。 */
   conversationId: Uuid.optional(),
   reasoning: z.string().max(200_000).optional(),
+  tools: ToolCalls.optional(),
 });
 
 export type PanelPreferences = z.output<typeof Panel>;
@@ -218,6 +229,7 @@ function messageView(row: Record<string, unknown>, documentId: string): MessageV
     } catch { quotes = undefined; }
   }
   const attachments = storedJson(Attachments, row['attachments_json']);
+  const tools = storedJson(ToolCalls, row['tools_json']);
   return {
     id: String(row['id']), documentId, sequence: Number(row['sequence']), role: row['role'] as MessageView['role'],
     pageNumber: Number(row['page_number']), kind: row['kind'] as MessageView['kind'], content: String(row['content']),
@@ -227,6 +239,7 @@ function messageView(row: Record<string, unknown>, documentId: string): MessageV
     ...(attachments?.length ? { attachments } : {}),
     ...(typeof row['conversation_id'] === 'string' ? { conversationId: row['conversation_id'] } : {}),
     ...(typeof row['reasoning'] === 'string' && row['reasoning'] ? { reasoning: row['reasoning'] } : {}),
+    ...(tools?.length ? { tools } : {}),
   };
 }
 
@@ -332,7 +345,7 @@ export function openSession(db: Db, dataDir: string, sessionId: string, now = Da
     if (!row) return null;
     const documentId = String(row.document_id);
     const messages = db.all(
-      `SELECT id, conversation_id, sequence, role, page_number, kind, content, quotes_json, attachments_json, reasoning, status,
+      `SELECT id, conversation_id, sequence, role, page_number, kind, content, quotes_json, attachments_json, reasoning, tools_json, status,
          error, request_id
        FROM messages WHERE session_id = ? ORDER BY sequence ASC, id ASC`,
       [sessionId],
@@ -486,16 +499,17 @@ export function saveMessages(db: Db, sessionId: string, values: unknown, now = D
       }
       const { changes } = db.run(
         `INSERT INTO messages (id, session_id, conversation_id, sequence, role, page_number, kind, content, quotes_json,
-           attachments_json, reasoning, status, error, request_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           attachments_json, reasoning, tools_json, status, error, request_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET sequence = excluded.sequence, role = excluded.role, page_number = excluded.page_number,
            kind = excluded.kind, content = excluded.content, quotes_json = excluded.quotes_json,
-           attachments_json = excluded.attachments_json, reasoning = excluded.reasoning, status = excluded.status,
-           error = excluded.error, request_id = excluded.request_id, updated_at = excluded.updated_at
+           attachments_json = excluded.attachments_json, reasoning = excluded.reasoning, tools_json = excluded.tools_json,
+           status = excluded.status, error = excluded.error, request_id = excluded.request_id, updated_at = excluded.updated_at
          WHERE messages.session_id = excluded.session_id AND messages.conversation_id IS excluded.conversation_id`,
         [message.id, sessionId, conversationId, message.sequence, message.role, message.pageNumber, message.kind, message.content,
           message.quotes?.length ? JSON.stringify(message.quotes) : null, attachments.length ? JSON.stringify(attachments) : null,
-          message.reasoning || null, message.status, message.error || null, message.requestId, now],
+          message.reasoning || null, message.tools?.length ? JSON.stringify(message.tools) : null, message.status,
+          message.error || null, message.requestId, now],
       );
       if (!changes) throw new LearningConflictError('消息归属不可修改。');
     }

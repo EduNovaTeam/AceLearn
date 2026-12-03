@@ -9,7 +9,7 @@
   <div class="msg" :class="role" data-testid="message" :data-page="pageNumber" :data-status="status" :data-message-id="messageId || undefined">
     <div v-if="role === 'assistant'" class="doc">
       <GenerationFeedback v-if="waiting" :has-visible-content="false" />
-      <ReasoningSection v-if="reasoning.trim()" :reasoning="reasoning" :active="thinking" />
+      <ReasoningSection v-if="reasoning.trim() || tools.length" :reasoning="reasoning" :tools="tools" :active="thinking" />
       <n-skeleton v-if="waiting || (thinking && !answerVisible)" class="reply-skeleton" text :repeat="3" />
       <!-- A finished answer is a quote source (its text only, not the reasoning); one still streaming is not. -->
       <div
@@ -73,6 +73,8 @@ const props = defineProps({
   content: { type: String, default: '' },
   /** Persisted model reasoning for this answer ('' when the model returned none). */
   reasoning: { type: String, default: '' },
+  /** The answer's tool calls, shown in the reasoning timeline (empty when the model called none). */
+  tools: { type: Array, default: () => [] },
   /** 提问针对的页（0 = 没有页）。 */
   pageNumber: { type: Number, default: 0 },
   status: { type: String, required: true },
@@ -88,7 +90,7 @@ const pageLabel = usePageLabel()
 
 const answerVisible = computed(() => !!normalizeMathDelimiters(props.content, true, true).trim())
 const waiting = computed(() => (props.status === 'pending' || props.status === 'streaming')
-  && !answerVisible.value && !props.reasoning.trim())
+  && !answerVisible.value && !props.reasoning.trim() && !props.tools.length)
 // Reasoning is still arriving (or the answer has not started yet) while streaming.
 const thinking = computed(() => (props.status === 'pending' || props.status === 'streaming')
   && !answerVisible.value)

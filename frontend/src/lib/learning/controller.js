@@ -21,7 +21,8 @@ import { composeInput, storedQuotes } from './quotes.js'
  *   `phase` 是汇总（任一通道在忙即非 idle）；`phases.explain` 是任一页的讲解状态，`explainPhases` 列出正在讲解的页；
  *   `phases.question` 是打开的对话的提问状态，`questionPhases` 列出所有正在回答的对话。
  * @typedef {{ prepare(snapshot: Pick<import('./types.js').ChatRequest, 'documentId'|'pageNumber'|'totalPages'|'input'|'kind'>, signal: AbortSignal, range: { before: number, after: number }): Promise<Pick<import('./types.js').ChatRequest, 'currentPage'|'nearbyPages'>>,
- *   stream(request: import('./types.js').ChatRequest, signal: AbortSignal, text: (content: string) => void): Promise<void>,
+ *   stream(request: import('./types.js').ChatRequest, signal: AbortSignal, text: (content: string) => void,
+ *     reasoning?: (text: string) => void, tools?: (calls: import('./types.js').ToolCall[]) => void): Promise<void>,
  *   session?(): { id: string, title?: string }|null }} GenerationDependencies
  */
 
@@ -223,6 +224,7 @@ export class LearningController {
         content: request.content,
         status,
         ...(request.reasoning ? { reasoning: request.reasoning } : {}),
+        ...(request.tools?.length ? { tools: request.tools } : {}),
         ...(error ? { error } : {}),
       }
       : message))
@@ -302,7 +304,7 @@ export class LearningController {
     const id = crypto.randomUUID()
     const request = {
       id, kind, lane, page, conversationId, documentId: workspace.documentId, answerId: crypto.randomUUID(), valid: true,
-      abort: new AbortController(), content: '', reasoning: '',
+      abort: new AbortController(), content: '', reasoning: '', tools: [],
     }
     this.active.set(lane, request)
     // The model sees this conversation's questions and the session's explanations.
@@ -349,6 +351,10 @@ export class LearningController {
       }, reasoning => {
         if (!this.isCurrent(request)) return
         request.reasoning = typeof reasoning === 'string' ? reasoning : ''
+        this.scheduleFlush(request)
+      }, tools => {
+        if (!this.isCurrent(request) || !Array.isArray(tools)) return
+        request.tools = tools
         this.scheduleFlush(request)
       })
       if (this.isCurrent(request)) await this.finalize(request, 'completed')

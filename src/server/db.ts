@@ -13,7 +13,7 @@ import type { ImageMediaType } from '@/lib/images';
 export type DbValue = string | number | bigint | null | Uint8Array;
 export type DbRow = Record<string, unknown>;
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS messages (
   quotes_json TEXT,
   attachments_json TEXT,
   reasoning TEXT,
+  tools_json TEXT,
   status TEXT NOT NULL,
   error TEXT,
   request_id TEXT NOT NULL,
@@ -321,7 +322,8 @@ CREATE INDEX IF NOT EXISTS attachments_session ON attachments (session_id);
 /**
  * 逐版本迁移：从 v1 起补 reasoning 列，从 v2 起补学习记忆/画像表，从 v3 起补翻译设置与译文缓存，
  * 从 v4 起补消息的截图引用与截图表，从 v5 起补对话（每个会话原有的问答归入第一个对话，它的 id 沿用会话 id，
- * 检查点改为按对话存），从 v6 起补课件的磁盘路径（空 = 课件副本在数据目录里）与上次停留的会话。
+ * 检查点改为按对话存），从 v6 起补课件的磁盘路径（空 = 课件副本在数据目录里）与上次停留的会话，
+ * 从 v7 起补回答的工具调用记录（思考过程里显示）。
  */
 const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   2: ['ALTER TABLE messages ADD COLUMN reasoning TEXT'],
@@ -348,6 +350,7 @@ const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
     'ALTER TABLE sessions ADD COLUMN file_path TEXT',
     'ALTER TABLE learning_settings ADD COLUMN last_session_id TEXT',
   ],
+  8: ['ALTER TABLE messages ADD COLUMN tools_json TEXT'],
 };
 
 export interface RunResult { changes: number; lastInsertRowid: number }

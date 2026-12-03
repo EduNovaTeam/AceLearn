@@ -367,3 +367,36 @@ test('the model\'s thinking sits collapsed above the answer as 「思考过程�
   await restored.getByTestId('message-reasoning-toggle').click();
   await expect(restored.getByTestId('message-reasoning-content')).toContainText('再确认公式');
 });
+
+test('tool calls show live in the thinking row and sit in the reasoning timeline where they happened, also after a refresh', async ({ page }) => {
+  await uploadDocument(page, { name: '工具调用.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Tools') });
+  const input = page.getByRole('textbox', { name: '你的问题' });
+  await input.fill('读取前后页再回答');
+  await input.press('Enter');
+  const answer = page.locator('[data-testid="message"].assistant').first();
+  const toggle = answer.getByTestId('message-reasoning-toggle');
+  // First the thinking label, then the page reading takes its place until the model goes on.
+  await expect(toggle).toContainText(/思考中 · 已推理 \d+ 字/);
+  await expect(toggle).toHaveText('读取第 1 页、第 3 页');
+  await expect(answer).toHaveAttribute('data-status', 'completed', { timeout: 15_000 });
+  await expect(toggle).toHaveText('思考过程 · 1 次工具调用');
+  const request = (await provider(page)).requests;
+  expect(request).toHaveLength(2);
+
+  await toggle.click();
+  const call = answer.getByTestId('tool-call');
+  await expect(call).toHaveAttribute('data-tool', 'read_pages');
+  await expect(call).toHaveAttribute('data-status', 'done');
+  await expect(call).toContainText('读取第 1 页、第 3 页');
+  await expect(call).toContainText('已完成');
+  // The call comes after the reasoning that led to it.
+  expect(await answer.getByTestId('message-reasoning-content').evaluate(panel => [...panel.children].map(node => node.tagName)))
+    .toEqual(['PRE', 'DIV']);
+
+  await page.reload();
+  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
+  const restored = page.locator('[data-testid="message"].assistant').first();
+  await expect(restored.getByTestId('message-reasoning-toggle')).toHaveText('思考过程 · 1 次工具调用');
+  await restored.getByTestId('message-reasoning-toggle').click();
+  await expect(restored.getByTestId('tool-call')).toContainText('读取第 1 页、第 3 页');
+});
