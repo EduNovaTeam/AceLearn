@@ -30,7 +30,7 @@ test('default page centres the courseware upload; the file creates one session a
   const promotion = page.locator('.upload-promotion');
   await expect(promotion).toHaveText('使用更多更新更好的功能，试试 育星速学！');
   const link = promotion.getByRole('link', { name: '育星速学！', exact: true });
-  await expect(link).toHaveAttribute('href', 'https://app.suxue.pro');
+  await expect(link).toHaveAttribute('href', 'https://suxue.pro');
   await expect(link).toHaveAttribute('target', '_blank');
   await expect(link).toHaveCSS('text-decoration-line', 'underline');
   await expect(promotion).toHaveCSS('text-decoration-line', 'none');

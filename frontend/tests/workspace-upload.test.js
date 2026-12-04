@@ -56,7 +56,7 @@ describe('UploadPanel', () => {
     const link = promotion.find('a')
     expect(promotion.text()).toBe('使用更多更新更好的功能，试试 育星速学！')
     expect(link.text()).toBe('育星速学！')
-    expect(link.attributes()).toMatchObject({ href: 'https://app.suxue.pro', target: '_blank', rel: 'noopener noreferrer' })
+    expect(link.attributes()).toMatchObject({ href: 'https://suxue.pro', target: '_blank', rel: 'noopener noreferrer' })
     locale.value = 'en'
     await flushPromises()
     expect(promotion.text()).toBe('For more, newer and better features, try 育星速学!')

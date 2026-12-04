@@ -45,7 +45,7 @@
         </n-spin>
       </n-card>
       <p class="upload-promotion">
-        {{ t('upload.promotion') }} <a href="https://app.suxue.pro" target="_blank" rel="noopener noreferrer">{{ t('upload.promotionLink') }}</a>
+        {{ t('upload.promotion') }} <a href="https://suxue.pro" target="_blank" rel="noopener noreferrer">{{ t('upload.promotionLink') }}</a>
       </p>
     </div>
   </div>
