@@ -14,7 +14,7 @@ const allowedOrigins = (process.env['DECKRUSH_ALLOWED_ORIGINS'] ?? '')
   .split(',').map((origin) => origin.trim()).filter(Boolean);
 
 const running = await startServer({ dataDir, port, staticDir, allowedOrigins });
-console.log(`DeckRush server listening on ${running.url} (data: ${dataDir})`);
+console.log(`AceLearn server listening on ${running.url} (data: ${dataDir})`);
 
 let stopping = false;
 const shutdown = (): void => {

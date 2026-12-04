@@ -4,8 +4,8 @@
  * 失败、超时或标签不是 vX.Y.Z 时视为没有新版本，不打扰用户。每次启动只查一次（主进程缓存结果）。
  */
 export const UPDATE_CHANNEL = 'deckrush:update-check';
-export const RELEASES_PAGE = 'https://github.com/EduNovaTeam/DeckRush/releases';
-const LATEST_RELEASE_API = 'https://api.github.com/repos/EduNovaTeam/DeckRush/releases/latest';
+const RELEASES_PAGE = 'https://github.com/EduNovaTeam/AceLearn/releases';
+const LATEST_RELEASE_API = 'https://api.github.com/repos/EduNovaTeam/AceLearn/releases/latest';
 const TIMEOUT_MS = 10_000;
 
 export interface AvailableUpdate { version: string; url: string }
@@ -30,7 +30,7 @@ export async function checkForUpdate(fetch: Fetch, currentVersion: string): Prom
   if (!current) return null;
   try {
     const response = await fetch(LATEST_RELEASE_API, {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': `DeckRush/${currentVersion}` },
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': `AceLearn/${currentVersion}` },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!response.ok) return null;

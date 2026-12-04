@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { checkForUpdate, isNewer, parseVersion, RELEASES_PAGE, type Fetch } from '@/main/update';
+import { checkForUpdate, isNewer, parseVersion, type Fetch } from '@/main/update';
 
 const released = (tag: unknown, status = 200): Fetch =>
   vi.fn(async () => new Response(JSON.stringify({ tag_name: tag }), { status }));
@@ -8,10 +8,11 @@ const released = (tag: unknown, status = 200): Fetch =>
 describe('startup update check', () => {
   it('reports a higher release with its release page and asks GitHub for the latest release only', async () => {
     const fetch = released('v0.2.0');
-    expect(await checkForUpdate(fetch, '0.1.1')).toEqual({ version: '0.2.0', url: `${RELEASES_PAGE}/tag/v0.2.0` });
+    expect(await checkForUpdate(fetch, '0.1.1')).toEqual({ version: '0.2.0', url: 'https://github.com/EduNovaTeam/AceLearn/releases/tag/v0.2.0' });
     expect(fetch).toHaveBeenCalledTimes(1);
     const [url, init] = vi.mocked(fetch).mock.calls[0];
-    expect(url).toBe('https://api.github.com/repos/EduNovaTeam/DeckRush/releases/latest');
+    expect(url).toBe('https://api.github.com/repos/EduNovaTeam/AceLearn/releases/latest');
+    expect(new Headers(init.headers).get('User-Agent')).toBe('AceLearn/0.1.1');
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 

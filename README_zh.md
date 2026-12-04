@@ -1,4 +1,4 @@
-<h1 align="center"><img src="build/icon.svg" width="112" alt="DeckRush"/><br>DeckRush</h1>
+<h1 align="center"><img src="build/icon.svg" width="112" alt="AceLearn"/><br>AceLearn</h1>
 
 <p align="center">
 	<a href="README.md">English</a>
@@ -14,17 +14,17 @@
 	<img src="https://img.shields.io/badge/Language-TypeScript-3178c6?logo=typescript&logoColor=white" alt="TypeScript">
 	<img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-informational?logo=electron&logoColor=white" alt="Platform">
 	<img src="https://img.shields.io/badge/License-AGPL--3.0-blue?logo=opensourceinitiative&logoColor=white" alt="License">
-	<img src="https://img.shields.io/github/stars/EduNovaTeam/DeckRush?style=flat&label=Stars&color=FFC700&logo=github&logoColor=white" alt="Stars">
-	<img src="https://img.shields.io/github/forks/EduNovaTeam/DeckRush?style=flat&label=Forks&color=60adff&logo=git-fork&logoColor=white" alt="Forks">
-	<img src="https://img.shields.io/github/v/release/EduNovaTeam/DeckRush?color=32cd32&label=Release&logo=github-actions&logoColor=white" alt="Release">
-	<img src="https://img.shields.io/github/last-commit/EduNovaTeam/DeckRush?color=rebeccapurple&logo=git&logoColor=white" alt="Last Commit">
-	<img src="https://img.shields.io/github/commit-activity/m/EduNovaTeam/DeckRush?style=flat&color=FF69B4&logo=github" alt="Commit Activity">
-	<img src="https://img.shields.io/github/languages/code-size/EduNovaTeam/DeckRush?style=flat&color=blueviolet" alt="Code Size">
+	<img src="https://img.shields.io/github/stars/EduNovaTeam/AceLearn?style=flat&label=Stars&color=FFC700&logo=github&logoColor=white" alt="Stars">
+	<img src="https://img.shields.io/github/forks/EduNovaTeam/AceLearn?style=flat&label=Forks&color=60adff&logo=git-fork&logoColor=white" alt="Forks">
+	<img src="https://img.shields.io/github/v/release/EduNovaTeam/AceLearn?color=32cd32&label=Release&logo=github-actions&logoColor=white" alt="Release">
+	<img src="https://img.shields.io/github/last-commit/EduNovaTeam/AceLearn?color=rebeccapurple&logo=git&logoColor=white" alt="Last Commit">
+	<img src="https://img.shields.io/github/commit-activity/m/EduNovaTeam/AceLearn?style=flat&color=FF69B4&logo=github&logoColor=white" alt="Commit Activity">
+	<img src="https://img.shields.io/github/languages/code-size/EduNovaTeam/AceLearn?style=flat&color=blueviolet&logo=github&logoColor=white" alt="Code Size">
 </p>
 
 ## 项目概述
 
-DeckRush 是一个在本机运行的课件速读桌面应用。
+AceLearn 是一个在本机运行的课件速读桌面应用。
 打开一份 PDF、PowerPoint（`.pptx`）或 Word（`.docx`）课件后，学习区分为三栏：
 
 - **讲解栏**：流式生成当前聚焦页的讲解，每页一份；
@@ -118,13 +118,13 @@ DeckRush 是一个在本机运行的课件速读桌面应用。
 
 ### 发行包
 
-DeckRush 不需要安装。发行包附在 [GitHub Releases](https://github.com/EduNovaTeam/DeckRush/releases) 中；首个版本发布前，请按[从源码构建](#从源码构建)自行打包。
+可从 [GitHub Releases](https://github.com/EduNovaTeam/AceLearn/releases) 下载便携发行包。v0.1.3 及以前的发行包保留原文件名 `DeckRush`，之后的构建使用 `AceLearn`。
 
 | 系统 | 文件 | 运行方式 |
 | --- | --- | --- |
-| Windows 10 / 11（x64） | `DeckRush-<版本>-win-x64-portable.exe` | 双击运行 |
-| macOS（Apple 芯片 / Intel） | `DeckRush-<版本>-mac-arm64.zip` / `-mac-x64.zip` | 解压后打开 `DeckRush.app` |
-| Linux（x64） | `DeckRush-<版本>-linux-x86_64.AppImage` | `chmod +x` 后运行 |
+| Windows 10 / 11（x64） | `AceLearn-<版本>-win-x64-portable.exe` | 双击运行 |
+| macOS（Apple 芯片 / Intel） | `AceLearn-<版本>-mac-arm64.zip` / `-mac-x64.zip` | 解压后打开 `AceLearn.app` |
+| Linux（x64） | `AceLearn-<版本>-linux-x86_64.AppImage` | `chmod +x` 后运行 |
 
 每个版本都附带 `SHA256SUMS`，可用来校验下载的文件（例如 `sha256sum --check --ignore-missing SHA256SUMS`）。
 
@@ -136,8 +136,8 @@ DeckRush 不需要安装。发行包附在 [GitHub Releases](https://github.com/
 ### 从源码构建
 
 ```bash
-git clone https://github.com/EduNovaTeam/DeckRush.git
-cd DeckRush
+git clone https://github.com/EduNovaTeam/AceLearn.git
+cd AceLearn
 npm ci
 npm run install:web   # 安装 frontend/ 的依赖（同时复制 PDF.js 资源）
 npm run dist          # 生成当前系统的发行包到 release/
@@ -157,16 +157,18 @@ npm run dist          # 生成当前系统的发行包到 release/
 
 1. 命令行参数 `--data-dir <路径>`
 2. 环境变量 `DECKRUSH_DATA_DIR`
-3. **便携模式**：程序旁边名为 `data` 的文件夹——Windows 是 `.exe` 所在文件夹，Linux 是 `.AppImage` 所在文件夹，macOS 是 `DeckRush.app` 所在文件夹
+3. **便携模式**：程序旁边名为 `data` 的文件夹——Windows 是 `.exe` 所在文件夹，Linux 是 `.AppImage` 所在文件夹，macOS 是 `AceLearn.app` 所在文件夹
 4. 系统默认位置：
 
 | 系统 | 默认位置 |
 | --- | --- |
-| Windows | `%APPDATA%\DeckRush` |
-| macOS | `~/Library/Application Support/DeckRush` |
-| Linux | `~/.config/DeckRush` |
+| Windows | `%APPDATA%\AceLearn` |
+| macOS | `~/Library/Application Support/AceLearn` |
+| Linux | `~/.config/AceLearn` |
 
-在 macOS 上使用便携模式时，请先用访达把 `DeckRush.app` 从「下载」移到别的位置再打开，否则系统会在一个临时位置运行它，旁边的 `data` 文件夹不会生效。
+从 DeckRush 升级时，如果原 `DeckRush` 目录有数据库、同级 `AceLearn` 目录还没有数据库，应用会继续使用原目录，不搬动文件。原有的 `DECKRUSH_*` 环境变量仍然有效。
+
+在 macOS 上使用便携模式时，请先用访达把 `AceLearn.app` 从「下载」移到别的位置再打开，否则系统会在一个临时位置运行它，旁边的 `data` 文件夹不会生效。
 
 数据目录中包含：
 
@@ -258,7 +260,7 @@ npm run dist          # 生成当前系统的发行包到 release/
 - 课件原件、会话、讲解与对话（含模型的思考过程）、截图、学习记忆、设置（含 API Key）都只保存在本机的数据目录中；API Key 以明文存放在本机数据库里，只在设置界面中按需显示。
 - 只有在你点击「讲解本页」、发送问题或开启翻译时，才会把所需的页面文字、页面截图、问题附带的截图、对话历史和相关的学习记忆发送给你配置的模型接口，翻译只发送所翻译页面上的文字；开启记录学习记忆时，应用还会在后台把积累的对话交给「记忆提取」「记忆整理」所选的模型来整理记忆。
 - 应用内的服务只监听本机回环地址（127.0.0.1），并拒绝来自其他网页的请求。
-- 桌面版每次启动会向 GitHub 查询一次 DeckRush 的最新正式版本（`api.github.com/repos/EduNovaTeam/DeckRush/releases/latest`）。请求不带你的任何数据（GitHub 能看到你的 IP 地址与 DeckRush 版本号）；有新版本时，新建对话页右上角会出现提示，点击打开 Release 页面。不会自动下载或安装；查询失败时不做任何提示。
+- 桌面版每次启动会向 GitHub 查询一次 AceLearn 的最新正式版本（`api.github.com/repos/EduNovaTeam/AceLearn/releases/latest`）。请求不带你的任何数据（GitHub 能看到你的 IP 地址与 AceLearn 版本号）；有新版本时，新建对话页右上角会出现提示，点击打开 Release 页面。不会自动下载或安装；查询失败时不做任何提示。
 - 开启联网搜索后，模型在回答问题时可以发起搜索：每次只把模型写的搜索词（可能含有问题或课件里的词语）和你填写的 API Key 发给所选的搜索服务（博查 `api.bocha.cn`、Tavily `api.tavily.com`、Brave `api.search.brave.com`、Exa `api.exa.ai`、DeepSeek `api.deepseek.com`），不发送课件文件、页面图片或截图，也不会打开或下载搜索结果中的网页。
 
 ## 说明
@@ -320,11 +322,11 @@ E2E_REAL_MODEL=1 E2E_MODEL_BASE_URL=https://<接口>/v1 E2E_MODEL_ID=<模型> E2
 
 Copyright (C) 2026 白鞋油 (professor-lee)
 
-DeckRush 以 [AGPL-3.0-only](LICENSE) 发布。
+AceLearn 以 [AGPL-3.0-only](LICENSE) 发布。
 
 第三方组件及其许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ---
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/image?repos=EduNovaTeam/DeckRush&type=date&legend=top-left)](https://www.star-history.com/?repos=EduNovaTeam%2FDeckRush&type=date&legend=top-left)
+[![Star History Chart](https://api.star-history.com/image?repos=EduNovaTeam/AceLearn&type=date&legend=top-left)](https://www.star-history.com/?repos=EduNovaTeam%2FAceLearn&type=date&legend=top-left)

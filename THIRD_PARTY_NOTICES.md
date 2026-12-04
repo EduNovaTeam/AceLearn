@@ -1,6 +1,6 @@
 # Third-party notices
 
-DeckRush bundles the open-source components below. Exact versions are pinned by `package-lock.json` and
+AceLearn bundles the open-source components below. Exact versions are pinned by `package-lock.json` and
 `frontend/package-lock.json`; each package's own LICENSE and NOTICE files in `node_modules` are authoritative.
 
 ## Desktop shell and local server

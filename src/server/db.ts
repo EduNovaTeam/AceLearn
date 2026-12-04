@@ -418,6 +418,10 @@ export class Db {
   }
 }
 
+export function databasePath(dataDir: string): string {
+  return join(dataDir, 'deckrush.db');
+}
+
 export function documentsDir(dataDir: string): string {
   return join(dataDir, 'documents');
 }
@@ -436,7 +440,7 @@ export function openDatabase(dataDir: string): Db {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   mkdirSync(documentsDir(dataDir), { recursive: true, mode: 0o700 });
   mkdirSync(attachmentsDir(dataDir), { recursive: true, mode: 0o700 });
-  const db = new Db(join(dataDir, 'deckrush.db'));
+  const db = new Db(databasePath(dataDir));
   try {
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA foreign_keys = ON');

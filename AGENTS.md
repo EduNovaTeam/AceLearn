@@ -1,6 +1,6 @@
 # Maintainer and AI agent rules
 
-DeckRush is a single-user, local desktop app. Read the relevant code before changing it, reuse existing helpers,
+AceLearn is a single-user, local desktop app. Read the relevant code before changing it, reuse existing helpers,
 components, theme tokens and API wrappers, and ask the maintainer instead of guessing product, data or visual decisions.
 
 ## Layout

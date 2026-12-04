@@ -1,4 +1,4 @@
-<h1 align="center"><img src="build/icon.svg" width="112" alt="DeckRush"/><br>DeckRush</h1>
+<h1 align="center"><img src="build/icon.svg" width="112" alt="AceLearn"/><br>AceLearn</h1>
 
 <p align="center">
 	<a href="README.md">English</a>
@@ -14,17 +14,17 @@
 	<img src="https://img.shields.io/badge/Language-TypeScript-3178c6?logo=typescript&logoColor=white" alt="TypeScript">
 	<img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-informational?logo=electron&logoColor=white" alt="Platform">
 	<img src="https://img.shields.io/badge/License-AGPL--3.0-blue?logo=opensourceinitiative&logoColor=white" alt="License">
-	<img src="https://img.shields.io/github/stars/EduNovaTeam/DeckRush?style=flat&label=Stars&color=FFC700&logo=github&logoColor=white" alt="Stars">
-	<img src="https://img.shields.io/github/forks/EduNovaTeam/DeckRush?style=flat&label=Forks&color=60adff&logo=git-fork&logoColor=white" alt="Forks">
-	<img src="https://img.shields.io/github/v/release/EduNovaTeam/DeckRush?color=32cd32&label=Release&logo=github-actions&logoColor=white" alt="Release">
-	<img src="https://img.shields.io/github/last-commit/EduNovaTeam/DeckRush?color=rebeccapurple&logo=git&logoColor=white" alt="Last Commit">
-	<img src="https://img.shields.io/github/commit-activity/m/EduNovaTeam/DeckRush?style=flat&color=FF69B4&logo=github" alt="Commit Activity">
-	<img src="https://img.shields.io/github/languages/code-size/EduNovaTeam/DeckRush?style=flat&color=blueviolet" alt="Code Size">
+	<img src="https://img.shields.io/github/stars/EduNovaTeam/AceLearn?style=flat&label=Stars&color=FFC700&logo=github&logoColor=white" alt="Stars">
+	<img src="https://img.shields.io/github/forks/EduNovaTeam/AceLearn?style=flat&label=Forks&color=60adff&logo=git-fork&logoColor=white" alt="Forks">
+	<img src="https://img.shields.io/github/v/release/EduNovaTeam/AceLearn?color=32cd32&label=Release&logo=github-actions&logoColor=white" alt="Release">
+	<img src="https://img.shields.io/github/last-commit/EduNovaTeam/AceLearn?color=rebeccapurple&logo=git&logoColor=white" alt="Last Commit">
+	<img src="https://img.shields.io/github/commit-activity/m/EduNovaTeam/AceLearn?style=flat&color=FF69B4&logo=github&logoColor=white" alt="Commit Activity">
+	<img src="https://img.shields.io/github/languages/code-size/EduNovaTeam/AceLearn?style=flat&color=blueviolet&logo=github&logoColor=white" alt="Code Size">
 </p>
 
 ## Project Overview
 
-DeckRush is a desktop app for speed-reading courseware on your own computer.
+AceLearn is a desktop app for speed-reading courseware on your own computer.
 Open a PDF, PowerPoint (`.pptx`) or Word (`.docx`) file and the workspace splits into three columns:
 
 - the **explanation column** — a streamed explanation of the focused page, one per page;
@@ -33,7 +33,7 @@ Open a PDF, PowerPoint (`.pptx`) or Word (`.docx`) file and the workspace splits
 
 There is no account and no cloud storage: courseware, sessions and learning memory stay in a local data directory, and only the OpenAI-compatible model you configure is contacted (plus one release lookup on GitHub at startup and, once you turn on web search, the search service you pick; see [Privacy](#privacy)).
 
-> The model provider receives the page text, page screenshot, conversation history and relevant learning memory of each request you send. Read [Privacy](#privacy) before pointing DeckRush at a hosted model.
+> The model provider receives the page text, page screenshot, conversation history and relevant learning memory of each request you send. Read [Privacy](#privacy) before pointing AceLearn at a hosted model.
 
 ## Screenshots
 
@@ -102,7 +102,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 
 ### Learning memory
 
-- From your questions DeckRush gradually records who you are — background, goals, preferences (the profile) — and what you are working on (memory notes)
+- From your questions AceLearn gradually records who you are — background, goals, preferences (the profile) — and what you are working on (memory notes)
 - Explanations and answers take the relevant memory into account; while answering a question the model can also save or look up memory directly
 - Settings → Memory lists the profile entries and memory notes: edit, disable, restore or roll back an entry, inspect or unlink its evidence, delete a note
 - Recording and using memory are two separate switches (see [Capability switches](#capability-switches))
@@ -118,13 +118,13 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 
 ### Prebuilt packages
 
-DeckRush needs no installation. Packages are attached to [GitHub Releases](https://github.com/EduNovaTeam/DeckRush/releases); until the first release is published, build them yourself (see [Build from source](#build-from-source)).
+Download the portable packages from [GitHub Releases](https://github.com/EduNovaTeam/AceLearn/releases). Packages through v0.1.3 keep their original `DeckRush` filenames; newer builds use `AceLearn`.
 
 | System | File | Run |
 | --- | --- | --- |
-| Windows 10 / 11 (x64) | `DeckRush-<version>-win-x64-portable.exe` | Double-click |
-| macOS (Apple silicon / Intel) | `DeckRush-<version>-mac-arm64.zip` / `-mac-x64.zip` | Unzip and open `DeckRush.app` |
-| Linux (x64) | `DeckRush-<version>-linux-x86_64.AppImage` | `chmod +x`, then run |
+| Windows 10 / 11 (x64) | `AceLearn-<version>-win-x64-portable.exe` | Double-click |
+| macOS (Apple silicon / Intel) | `AceLearn-<version>-mac-arm64.zip` / `-mac-x64.zip` | Unzip and open `AceLearn.app` |
+| Linux (x64) | `AceLearn-<version>-linux-x86_64.AppImage` | `chmod +x`, then run |
 
 Each release also carries `SHA256SUMS` for checking the downloads (for example `sha256sum --check --ignore-missing SHA256SUMS`).
 
@@ -136,8 +136,8 @@ The packages are **not code-signed**, so the first launch is blocked:
 ### Build from source
 
 ```bash
-git clone https://github.com/EduNovaTeam/DeckRush.git
-cd DeckRush
+git clone https://github.com/EduNovaTeam/AceLearn.git
+cd AceLearn
 npm ci
 npm run install:web   # dependencies of frontend/ (also copies the PDF.js assets)
 npm run dist          # package for the current system into release/
@@ -157,16 +157,18 @@ Data is stored in the first of:
 
 1. `--data-dir <path>` on the command line
 2. the `DECKRUSH_DATA_DIR` environment variable
-3. **portable mode** — a folder named `data` next to the program: next to the `.exe` on Windows, the `.AppImage` on Linux, or `DeckRush.app` on macOS
+3. **portable mode** — a folder named `data` next to the program: next to the `.exe` on Windows, the `.AppImage` on Linux, or `AceLearn.app` on macOS
 4. the system default:
 
 | System | Default location |
 | --- | --- |
-| Windows | `%APPDATA%\DeckRush` |
-| macOS | `~/Library/Application Support/DeckRush` |
-| Linux | `~/.config/DeckRush` |
+| Windows | `%APPDATA%\AceLearn` |
+| macOS | `~/Library/Application Support/AceLearn` |
+| Linux | `~/.config/AceLearn` |
 
-For portable mode on macOS, move `DeckRush.app` out of Downloads with Finder before opening it; otherwise macOS runs it from a temporary location and the `data` folder next to it is not found.
+When upgrading from DeckRush, AceLearn continues to use the sibling `DeckRush` data directory if it contains your database and the `AceLearn` directory does not. No files are moved. Existing `DECKRUSH_*` environment settings still work.
+
+For portable mode on macOS, move `AceLearn.app` out of Downloads with Finder before opening it; otherwise macOS runs it from a temporary location and the `data` folder next to it is not found.
 
 The data directory holds:
 
@@ -258,7 +260,7 @@ When on, the model can search the web for material outside the courseware while 
 - Courseware, sessions, explanations and messages (with the model's reasoning), screenshots, learning memory and settings (including API keys) stay in the local data directory. API keys are stored in plain text in the local database and shown in Settings only on request.
 - Data leaves your computer only when you click **Explain this page**, send a question or turn on translation: the page text, page screenshot, the screenshots attached to the question, conversation history and relevant learning memory go to the model endpoint you configured, and translation sends only the text of the pages it translates. While recording learning memory is on, accumulated conversations are also sent in the background to the models chosen for memory extraction and consolidation.
 - The app's local server listens on the loopback address (127.0.0.1) only and rejects requests from other web pages.
-- At startup the desktop app asks GitHub once for the latest DeckRush release (`api.github.com/repos/EduNovaTeam/DeckRush/releases/latest`). The request carries no data of yours (GitHub sees your IP address and the DeckRush version); if a newer version exists, the new-conversation page shows a notice in its top right corner linking to the release page. Nothing is downloaded or installed automatically; a failed lookup is ignored.
+- At startup the desktop app asks GitHub once for the latest AceLearn release (`api.github.com/repos/EduNovaTeam/AceLearn/releases/latest`). The request carries no data of yours (GitHub sees your IP address and the AceLearn version); if a newer version exists, the new-conversation page shows a notice in its top right corner linking to the release page. Nothing is downloaded or installed automatically; a failed lookup is ignored.
 - With web search on, the model may search while answering a question: each search sends only the query the model writes (which may contain words from your question or the courseware) and your API key to the chosen service (Bocha `api.bocha.cn`, Tavily `api.tavily.com`, Brave `api.search.brave.com`, Exa `api.exa.ai`, DeepSeek `api.deepseek.com`). Courseware files, page images and screenshots are never sent, and result pages are never opened or downloaded.
 
 ## Notes
@@ -320,11 +322,11 @@ To release, set the new version with `npm version <x.y.z> --no-git-tag-version`,
 
 Copyright (C) 2026 白鞋油 (professor-lee)
 
-DeckRush is licensed under [AGPL-3.0-only](LICENSE).
+AceLearn is licensed under [AGPL-3.0-only](LICENSE).
 
 Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/image?repos=EduNovaTeam/DeckRush&type=date&legend=top-left)](https://www.star-history.com/?repos=EduNovaTeam%2FDeckRush&type=date&legend=top-left)
+[![Star History Chart](https://api.star-history.com/image?repos=EduNovaTeam/AceLearn&type=date&legend=top-left)](https://www.star-history.com/?repos=EduNovaTeam%2FAceLearn&type=date&legend=top-left)

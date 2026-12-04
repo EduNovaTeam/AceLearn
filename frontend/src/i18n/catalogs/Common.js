@@ -1,6 +1,6 @@
 export default {
   zh: {
-    'common.appName': 'DeckRush',
+    'common.appName': 'AceLearn',
     'common.appTagline': '阅读原文，逐页理解，自由提问',
     'common.language': '界面语言',
     'common.loading': '加载中…',
@@ -12,7 +12,7 @@ export default {
     'common.save': '保存',
   },
   en: {
-    'common.appName': 'DeckRush',
+    'common.appName': 'AceLearn',
     'common.appTagline': 'Read the source, understand each page, ask freely',
     'common.language': 'Interface language',
     'common.loading': 'Loading…',

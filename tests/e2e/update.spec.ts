@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
 import { resetLearningData, uploadDocument } from './support';
 
-const RELEASE = 'https://github.com/EduNovaTeam/DeckRush/releases/tag/v9.9.9';
+const RELEASE = 'https://github.com/EduNovaTeam/AceLearn/releases/tag/v9.9.9';
 
 /**
  * Stand-in for the desktop app's preload bridge (window.deckrush.checkForUpdate): answers with `result` and counts

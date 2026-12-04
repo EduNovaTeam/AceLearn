@@ -472,7 +472,7 @@ describe('MainPage shell', () => {
     mocks.appSettings.loadError.value = '无法连接本地服务'
     const wrapper = mountMain()
     await flushPromises()
-    expect(wrapper.text()).toContain('暂时无法打开DeckRush')
+    expect(wrapper.text()).toContain('暂时无法打开AceLearn')
     expect(wrapper.text()).toContain('无法连接本地服务。请稍后刷新页面重试。')
     expect(wrapper.find('[role="alert"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="sidebar-slot"]').exists()).toBe(false)

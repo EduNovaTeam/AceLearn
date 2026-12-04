@@ -2,7 +2,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
 
-// Dev: Vite serves the page and proxies /api to the local DeckRush server.
+// Dev: Vite serves the page and proxies /api to the local AceLearn server.
 // Production (Electron) serves this build through the same server.
 const backend = process.env.DECKRUSH_BACKEND || 'http://127.0.0.1:3000'
 

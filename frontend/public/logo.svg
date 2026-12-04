@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="DeckRush">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="AceLearn">
   <rect width="512" height="512" rx="112" fill="#2b59c3"/>
   <rect x="96" y="120" width="320" height="224" rx="28" fill="#ffffff"/>
   <path d="M256 344v52M200 400h112" stroke="#ffffff" stroke-width="28" stroke-linecap="round" fill="none"/>

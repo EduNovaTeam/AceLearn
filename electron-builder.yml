@@ -1,7 +1,7 @@
 # Unsigned builds that run without installation:
 # Windows portable .exe, macOS .app in a zip, Linux AppImage.
 appId: io.github.edunovateam.deckrush
-productName: DeckRush
+productName: AceLearn
 copyright: Copyright (C) 2026 白鞋油 (professor-lee)
 directories:
   output: release

@@ -1,12 +1,12 @@
 /**
- * Where DeckRush keeps its data.
+ * Where AceLearn keeps its data.
  *
  * Order: `--data-dir <path>` / `--data-dir=<path>` → `DECKRUSH_DATA_DIR` → portable mode (a `data` folder next to the
- * packaged program) → the platform user-data directory supplied by Electron.
+ * packaged program) → the platform user-data directory (reuse a DeckRush database in place on upgrade).
  *
  * "Next to the program" is the folder the user sees: the portable .exe on Windows (electron-builder unpacks it to a
  * temp dir and reports the original folder in PORTABLE_EXECUTABLE_DIR), the .AppImage file on Linux, and the folder
- * containing DeckRush.app on macOS (not the binary inside the bundle).
+ * containing AceLearn.app on macOS (not the binary inside the bundle).
  */
 import { dirname, join, resolve } from 'node:path';
 
@@ -19,6 +19,7 @@ export interface DataDirInput {
   /** Electron's app.getPath('userData'). */
   defaultDir: string;
   isDirectory: (path: string) => boolean;
+  hasDatabase: (dir: string) => boolean;
 }
 
 export interface DataDirChoice {
@@ -54,6 +55,10 @@ export function resolveDataDir(input: DataDirInput): DataDirChoice {
   if (input.isPackaged) {
     const candidate = join(programDir(input.env, input.execPath, input.platform), 'data');
     if (input.isDirectory(candidate)) return { dataDir: candidate, portable: true };
+  }
+  const legacyDir = join(dirname(input.defaultDir), 'DeckRush');
+  if (!input.hasDatabase(input.defaultDir) && input.hasDatabase(legacyDir)) {
+    return { dataDir: legacyDir, portable: false };
   }
   return { dataDir: input.defaultDir, portable: false };
 }

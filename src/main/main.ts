@@ -7,8 +7,9 @@
  * startup check for a newer release (shown on the new-conversation page).
  */
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { databasePath } from '@/server/db';
 import { startServer, type RunningServer } from '@/server/index';
 import { CAPTURE_CHANNEL, captureRegion } from './capture';
 import { resolveDataDir } from './paths';
@@ -23,6 +24,7 @@ function isDirectory(path: string): boolean {
 const { dataDir } = resolveDataDir({
   argv: process.argv, env: process.env, execPath: process.execPath, platform: process.platform,
   isPackaged: app.isPackaged, defaultDir: app.getPath('userData'), isDirectory,
+  hasDatabase: dir => existsSync(databasePath(dir)),
 });
 mkdirSync(dataDir, { recursive: true });
 // Keep everything (our database and Chromium's profile) inside the chosen data directory, so portable mode writes
@@ -72,7 +74,7 @@ function installMenu(): void {
 
 function openWindow(origin: string): void {
   window = new BrowserWindow({
-    title: 'DeckRush',
+    title: app.getName(),
     width: 1440,
     height: 900,
     minWidth: 1024,
@@ -144,7 +146,7 @@ if (!app.requestSingleInstanceLock()) {
     void running.close().finally(() => setImmediate(() => app.quit()));
   });
   app.whenReady().then(start).catch((error: unknown) => {
-    dialog.showErrorBox('DeckRush', `启动失败 / Failed to start:\n${error instanceof Error ? error.message : String(error)}\n\n${dataDir}`);
+    dialog.showErrorBox(app.getName(), `启动失败 / Failed to start:\n${error instanceof Error ? error.message : String(error)}\n\n${dataDir}`);
     app.exit(1);
   });
 }
