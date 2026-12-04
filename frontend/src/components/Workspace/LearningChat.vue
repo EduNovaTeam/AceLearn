@@ -376,9 +376,14 @@ onBeforeUnmount(() => {
   .jump-enter-active,
   .jump-leave-active { transition: none; }
 }
+/* 引用与截图放不下时横向滚动查看：不换行，卡片按自身宽度排开。 */
 .quote-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: flex-end;
   gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
 }
 </style>

@@ -68,6 +68,8 @@ const pageLabel = usePageLabel()
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  /* 横向滚动的卡片行里不压缩：按标签自身宽度排开，靠滚动看到其它卡片。 */
+  flex: 0 0 auto;
   max-width: 100%;
   height: 30px;
   padding: 0 10px 0 8px;

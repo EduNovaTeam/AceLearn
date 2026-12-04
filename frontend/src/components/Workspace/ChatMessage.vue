@@ -134,13 +134,19 @@ const quotable = computed(() => !!props.messageId && props.status === 'completed
   white-space: pre-wrap;
 }
 .user-text { white-space: pre-wrap; }
+/* 引用卡片与截图混排：贴底对齐；放不下时整行横向滚动（不换行、不压缩卡片）。 */
 .attachment-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: flex-end;
   gap: 6px;
-  justify-content: flex-end;
   max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
 }
+/* 放得下时整行像气泡一样靠右；放不下时 auto 外边距归零，从第一张卡片开始横向滚动。 */
+.attachment-row > :first-child { margin-left: auto; }
 .msg-page {
   margin-top: -2px;
   font-size: 12px;

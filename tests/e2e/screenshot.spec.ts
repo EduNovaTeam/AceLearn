@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { resetLearningData, uploadDocument } from './support';
+import { quotePageText, resetLearningData, uploadDocument } from './support';
 
 type Part = { type: string; text?: string; image_url?: { url: string } };
 interface CaptureCall { rect: { x: number; y: number; width: number; height: number }; overlayVisible: boolean }
@@ -153,4 +153,50 @@ test('Esc closes the overlay, an unsent screenshot can be removed, and the butto
   } finally {
     expect((await page.request.put('/api/settings', { data: { models: settings.models }, headers: origin })).ok()).toBe(true);
   }
+});
+
+test('a quote and screenshots share one card row: cards sit on the bottom edge and the row scrolls sideways when it cannot fit', async ({ page }) => {
+  await uploadDocument(page, { name: '引用与截图.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Both') });
+  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
+
+  const quoted = await quotePageText(page, 1, 30);
+  const button = page.getByTestId('composer-capture');
+  const chips = page.getByTestId('pending-quotes').getByTestId('screenshot-chip');
+  const frames: [number, number][][] = [[[100, 80], [300, 200]], [[140, 260], [320, 360]]];
+  for (const [index, [from, to]] of frames.entries()) {
+    await button.click();
+    await frame(page, [from[0], from[1]], [to[0], to[1]]);
+    await page.keyboard.press('Enter');
+    await expect(chips).toHaveCount(index + 1);
+  }
+  // 输入框上方的卡片行：不换行，放不下时横向滚动。
+  const pending = page.getByTestId('pending-quotes');
+  await expect(pending).toHaveCSS('flex-wrap', 'nowrap');
+  await expect(pending).toHaveCSS('overflow-x', 'auto');
+
+  const input = page.getByRole('textbox', { name: '你的问题' });
+  await input.fill('两张截图和一段引用一起问');
+  await input.press('Enter');
+  await expect(page.locator('[data-testid="message"].assistant').first()).toHaveAttribute('data-status', 'completed');
+
+  const row = page.locator('[data-testid="message"].user').first().locator('.attachment-row');
+  await expect(row).toHaveCSS('flex-wrap', 'nowrap');
+  await expect(row).toHaveCSS('overflow-x', 'auto');
+  // 引用卡片与截图贴底对齐（引用卡片本身比截图矮）：直接量底边，不看具体的 CSS 关键字。
+  const chip = row.getByTestId('quote-chip');
+  await expect(chip.locator('.quote-chip-text')).toHaveText(`${[...quoted].slice(0, 20).join('')}…`);
+  const shots = row.getByTestId('message-screenshot');
+  await expect(shots).toHaveCount(2);
+  const chipBox = (await chip.boundingBox())!;
+  const shotBox = (await shots.first().boundingBox())!;
+  expect(Math.abs((chipBox.y + chipBox.height) - (shotBox.y + shotBox.height))).toBeLessThanOrEqual(1);
+
+  // 放不下：滚动条能一路带到最后的截图，右侧不再有被裁掉的卡片。
+  const width = await row.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }));
+  expect(width.scroll).toBeGreaterThan(width.client);
+  await row.evaluate((element) => { element.scrollLeft = element.scrollWidth; });
+  await expect.poll(() => row.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+  const lastBox = (await shots.last().boundingBox())!;
+  const rowBox = (await row.boundingBox())!;
+  expect(lastBox.x + lastBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + 1);
 });

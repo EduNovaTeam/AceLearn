@@ -118,3 +118,52 @@ export async function scrollToPage(page: Page, pageNumber: number): Promise<void
   await page.mouse.move(preview.x + preview.width / 2, preview.y + preview.height / 2);
   await page.mouse.wheel(0, Math.round(await pageOffsetFromCentre(page, pageNumber)));
 }
+
+/**
+ * 在预览区第 `pageNumber` 页从第一个非空白字符起选中 `length` 个字符，再点「引用」把它加进待发送的引用。
+ * 返回被引用的文字（已折叠空白），与引用卡片上的标签同源。
+ */
+export async function quotePageText(page: Page, pageNumber: number, length: number): Promise<string> {
+  const before = await page.getByTestId('pending-quotes').getByTestId('quote-chip').count();
+  const box = (await page.locator('.pdf-page').nth(pageNumber - 1).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  const selection = await page.evaluate(({ target, count }) => {
+    const root = document.querySelector(`[data-quote-root][data-quote-kind="page"][data-quote-page="${target}"]`)!;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
+    const range = document.createRange();
+    let remaining = count;
+    let started = false;
+    for (const node of nodes) {
+      const data = node.data;
+      if (!data) continue;
+      let start = 0;
+      if (!started) {
+        const index = data.search(/\S/);
+        if (index < 0) continue;
+        start = index;
+        range.setStart(node, start);
+        started = true;
+      }
+      const take = Math.min(remaining, data.length - start);
+      remaining -= take;
+      if (remaining <= 0) {
+        range.setEnd(node, start + take);
+        break;
+      }
+    }
+    if (remaining > 0) return '';
+    const live = window.getSelection()!;
+    live.removeAllRanges();
+    live.addRange(range);
+    return live.toString();
+  }, { target: pageNumber, count: length });
+  await page.mouse.up();
+  expect(selection.length).toBeGreaterThanOrEqual(length);
+  await page.getByTestId('quote-selection').click();
+  const chips = page.getByTestId('pending-quotes').getByTestId('quote-chip');
+  await expect(chips).toHaveCount(before + 1);
+  return selection.replace(/\s+/g, ' ').trim();
+}
