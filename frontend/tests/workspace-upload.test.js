@@ -42,7 +42,7 @@ async function select(wrapper, files) {
 }
 
 describe('UploadPanel', () => {
-  it('renders the single courseware upload with the accepted formats', () => {
+  it('renders the single courseware upload with the accepted formats', async () => {
     const { wrapper } = mountUpload()
     expect(wrapper.text()).toContain('课件速读')
     expect(wrapper.text()).toContain('点击或拖动到这里打开')
@@ -52,6 +52,14 @@ describe('UploadPanel', () => {
     // 考试速成课 was removed: no mode switch, no exam upload zone.
     expect(wrapper.find('[data-testid="upload-mode"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="course-zone-exam"]').exists()).toBe(false)
+    const promotion = wrapper.find('.upload-promotion')
+    const link = promotion.find('a')
+    expect(promotion.text()).toBe('使用更多更新更好的功能，试试 育星速学！')
+    expect(link.text()).toBe('育星速学！')
+    expect(link.attributes()).toMatchObject({ href: 'https://app.suxue.pro', target: '_blank', rel: 'noopener noreferrer' })
+    locale.value = 'en'
+    await flushPromises()
+    expect(promotion.text()).toBe('For more, newer and better features, try 育星速学!')
   })
 
   it('rejects unsupported files with a message and never uploads them', async () => {

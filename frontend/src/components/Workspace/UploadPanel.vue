@@ -44,6 +44,9 @@
           </n-upload>
         </n-spin>
       </n-card>
+      <p class="upload-promotion">
+        {{ t('upload.promotion') }} <a href="https://app.suxue.pro" target="_blank" rel="noopener noreferrer">{{ t('upload.promotionLink') }}</a>
+      </p>
     </div>
   </div>
 </template>
@@ -152,6 +155,19 @@ async function onFileList(next) {
 .upload-icon { color: var(--nw-primary); }
 .upload-title { font-size: 16px; font-weight: 600; }
 .upload-hint { margin: 0; font-size: 13px; }
+.upload-promotion {
+  margin: 16px 0 0;
+  color: var(--nw-primary);
+  font-size: 14px;
+  line-height: 1.6;
+  text-align: center;
+}
+.upload-promotion a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
 /* NUpload adds n-upload--drag-over while dragging: cover the block and tell
    the user to release. */
 .upload-dragger { position: relative; }

@@ -9,6 +9,8 @@ export default {
     'upload.oneFile': '一次只能打开 1 个文件，已使用第一个文件。',
     'upload.updateAvailable': '新版本 v{version} 可用',
     'upload.updateDismiss': '关闭新版本提示',
+    'upload.promotion': '使用更多更新更好的功能，试试',
+    'upload.promotionLink': '育星速学！',
     'workbench.unsupportedFile': '仅支持 PDF、PPT（.pptx）、Word（.docx）和 Markdown（.md）文件。',
     'workbench.legacyOffice': '暂不支持旧版 .ppt / .doc 文件，请另存为 .pptx / .docx 后再上传。',
 
@@ -164,6 +166,8 @@ export default {
     'upload.oneFile': 'Only one file can be opened at a time; the first file was used.',
     'upload.updateAvailable': 'Version {version} is available',
     'upload.updateDismiss': 'Dismiss the update notice',
+    'upload.promotion': 'For more, newer and better features, try',
+    'upload.promotionLink': '育星速学!',
     'workbench.unsupportedFile': 'Only PDF, PPT (.pptx), Word (.docx) and Markdown (.md) files are supported.',
     'workbench.legacyOffice': 'Legacy .ppt / .doc files are not supported. Save the file as .pptx / .docx and upload it again.',
 
