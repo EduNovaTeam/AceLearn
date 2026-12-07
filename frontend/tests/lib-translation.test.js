@@ -178,6 +178,180 @@ describe('Office translation copy', () => {
   })
 })
 
+function markdownDocument() {
+  const container = document.createElement('div')
+  container.className = 'office-document office-md markdown'
+  container.innerHTML = `
+    <section class="md-unit">
+      <h1 id="md-title">Fourier <em>Series</em></h1>
+      <p id="md-intro">Signals and systems are <strong>important</strong> for <a href="#md-next" id="md-analysis">analysis</a>.</p>
+      <ul>
+        <li>Compact item</li>
+        <li><p>Loose item</p><ul><li>Parent<ul><li>Nested item</li></ul></li></ul></li>
+      </ul>
+      <blockquote><p>Quoted text</p></blockquote>
+      <table>
+        <thead><tr><th>Input</th><th>Output</th></tr></thead>
+        <tbody><tr><td>Voltage</td><td><p>Current cell</p></td></tr></tbody>
+      </table>
+      <pre><code>const x = 1</code></pre>
+      <p id="md-inline">Inline <code>code()</code> and <span class="katex"><span class="katex-mathml"><math><mi>x</mi></math></span></span> formula <img src="chart.png" alt="chart"></p>
+      <p id="md-only">Only <span class="katex"><math><mi>y</mi></math></span> formula</p>
+    </section>
+    <section class="md-unit"><h2>Second section</h2></section>`
+  document.body.append(container)
+  const pagesOf = root => [...root.querySelectorAll('section.md-unit')]
+  return { kind: 'md', container, pagesOf, page: n => pagesOf(container)[n - 1] ?? null }
+}
+
+/** 节里自己这一层可见的文本节点（不含代码 / 公式 / 图片等结构）。 */
+const ownText = element => [...element.childNodes]
+  .filter(node => node.nodeType === 3)
+  .map(node => node.data)
+  .join('')
+
+const MARKDOWN_SOURCE = [
+  'Fourier',
+  'Series',
+  'Signals and systems are',
+  'important',
+  'for',
+  'analysis',
+  '.',
+  'Compact item',
+  'Loose item',
+  'Parent',
+  'Nested item',
+  'Quoted text',
+  'Input',
+  'Output',
+  'Voltage',
+  'Current cell',
+  'Inline',
+  'and',
+  'formula',
+  'Only',
+  'formula',
+]
+const MARKDOWN_PAGE_ONE = [
+  '傅里叶',
+  '级数',
+  '信号与系统是',
+  '重要',
+  '对于',
+  '分析',
+  '。',
+  '紧凑项目',
+  '松散项目',
+  '父项目',
+  '嵌套项目',
+  '引用文字',
+  '输入',
+  '输出',
+  '电压',
+  '电流单元',
+  '行内',
+  '与',
+  '公式',
+  '仅',
+  '公式',
+]
+/** 可见文字（空白折叠）与某元素自己这一层的文字（不含代码 / 公式 / 图片等结构）。 */
+const shown = element => element.textContent.replace(/\s+/g, ' ').trim()
+const ownShown = element => ownText(element).replace(/\s+/g, ' ').trim()
+
+describe('Markdown translation copy', () => {
+  it('covers headings, compact and loose nested lists, table cells, quotes and body text without translating a parent twice', () => {
+    const office = markdownDocument()
+    const view = new OfficeTranslation(office)
+    const texts = view.texts(1)
+    expect(texts).toEqual(MARKDOWN_SOURCE)
+    // 松散列表的 li 与它的 p、带子列表的 li 与子列表：父子各只出现一次，没有拼接重复。
+    expect(texts.filter(text => text === 'Loose item')).toHaveLength(1)
+    expect(texts.filter(text => text === 'Parent')).toHaveLength(1)
+    expect(texts.filter(text => text === 'Nested item')).toHaveLength(1)
+    expect(texts.join('|')).not.toContain('Loose itemNested')
+    expect(view.texts(2)).toEqual(['Second section'])
+    view.destroy()
+    office.container.remove()
+  })
+
+  it('writes translations into the copy while keeping links, anchors, emphasis, images, code and formulas intact', () => {
+    const office = markdownDocument()
+    const original = office.container.innerHTML
+    const view = new OfficeTranslation(office)
+    view.apply(1, MARKDOWN_PAGE_ONE)
+    const copy = view.pages[0]
+
+    expect(shown(copy.querySelector('h1'))).toBe('傅里叶 级数')
+    expect(copy.querySelector('#md-title').id).toBe('md-title')
+    expect(shown(copy.querySelector('#md-intro'))).toBe('信号与系统是 重要 对于 分析。')
+    expect(copy.querySelectorAll('li')[0].textContent).toBe('紧凑项目')
+    expect(copy.querySelector('ul li p').textContent).toBe('松散项目')
+    expect(ownShown(copy.querySelector('ul li ul li'))).toBe('父项目')
+    expect(ownShown(copy.querySelector('ul li ul li ul li'))).toBe('嵌套项目')
+    expect(copy.querySelector('blockquote').textContent).toBe('引用文字')
+    expect([...copy.querySelectorAll('th')].map(cell => cell.textContent)).toEqual(['输入', '输出'])
+    expect([...copy.querySelectorAll('td')].map(cell => cell.textContent)).toEqual(['电压', '电流单元'])
+    expect(ownShown(copy.querySelector('#md-inline'))).toBe('行内 与 公式')
+    expect(ownShown(copy.querySelector('#md-only'))).toBe('仅 公式')
+
+    // 行内结构与公式 / 代码 / 图片都还在副本里，链接标签与强调文字都在自己的元素内翻译。
+    const intro = copy.querySelector('#md-intro')
+    expect(intro.querySelector('strong')).not.toBeNull()
+    expect(intro.querySelector('strong').textContent).toBe('重要')
+    const link = intro.querySelector('a')
+    expect(link.id).toBe('md-analysis')
+    expect(link.getAttribute('href')).toBe('#md-next')
+    expect(link.textContent).toBe('分析')
+    expect(copy.querySelector('#md-inline code').textContent).toBe('code()')
+    expect(copy.querySelector('#md-inline .katex math').textContent).toBe('x')
+    expect(copy.querySelector('#md-inline img').getAttribute('src')).toBe('chart.png')
+    expect(copy.querySelector('#md-only math').textContent).toBe('y')
+    expect(copy.querySelector('pre code').textContent).toBe('const x = 1')
+    expect(copy.dataset).toMatchObject({ quoteRoot: '', quoteKind: 'page', quotePage: '1', quoteLayer: 'translation' })
+
+    // 原件始终不动。
+    expect(office.container.innerHTML).toBe(original)
+    expect(office.page(1).querySelector('h1').textContent).toBe('Fourier Series')
+    // texts 仍取原文，重复翻译不会把译文再送去翻译。
+    expect(view.texts(1)).toEqual(MARKDOWN_SOURCE)
+    view.destroy()
+    office.container.remove()
+  })
+
+  it('re-applying a page replaces the earlier translation instead of accumulating it or damaging the structure', () => {
+    const office = markdownDocument()
+    const original = office.container.innerHTML
+    const view = new OfficeTranslation(office)
+    view.apply(1, MARKDOWN_PAGE_ONE)
+    const first = view.pages[0].innerHTML
+    view.apply(1, MARKDOWN_PAGE_ONE)
+    expect(view.pages[0].innerHTML).toBe(first)
+
+    const again = MARKDOWN_PAGE_ONE.map(text => `再译:${text}`)
+    view.apply(1, again)
+    const intro = view.pages[0].querySelector('#md-intro')
+    expect(shown(intro)).toBe('再译:信号与系统是 再译:重要 再译:对于 再译:分析再译:。')
+    expect(intro.textContent.split('再译:')).toHaveLength(6)
+    expect(intro.querySelector('strong').textContent).toBe('再译:重要')
+    expect(intro.querySelector('a').textContent).toBe('再译:分析')
+    expect(intro.querySelector('a').getAttribute('href')).toBe('#md-next')
+    expect(view.pages[0].querySelector('#md-inline .katex math').textContent).toBe('x')
+    expect(view.pages[0].querySelector('pre code').textContent).toBe('const x = 1')
+    expect(office.container.innerHTML).toBe(original)
+
+    // 补译缺失块时传 null 的块保持上一次的译文。
+    const partial = MARKDOWN_PAGE_ONE.map(() => null)
+    partial[2] = '再次:信号与系统'
+    view.apply(1, partial)
+    expect(shown(view.pages[0].querySelector('h1'))).toBe('再译:傅里叶 再译:级数')
+    expect(shown(view.pages[0].querySelector('#md-intro'))).toBe('再次:信号与系统 再译:重要 再译:对于 再译:分析再译:。')
+    view.destroy()
+    office.container.remove()
+  })
+})
+
 /** 假 PDF：每页的文本块由 items(page) 给出。 */
 function fakePdf(items, numPages = 3) {
   return {
@@ -191,13 +365,28 @@ function fakePdf(items, numPages = 3) {
 
 const englishPage = page => [item(`Page ${page} title`, 60, 60, 24, 200), item('12', 560, 780, 10, 12)]
 
+/** 网关的成功应答：每个请求块都译出，页面完整。 */
+function translated(body, prefix = '译:') {
+  return {
+    complete: true,
+    blocks: body.blocks.map(({ id, text }) => ({ id, status: 'translated', text: `${prefix}${text}` })),
+  }
+}
+
 function translator(options = {}) {
-  const translate = options.translate ?? vi.fn(async (_session, body) => body.blocks.map(text => `译:${text}`))
+  const translate = options.translate ?? vi.fn(async (_session, body) => translated(body))
   const fallback = options.fallback ?? vi.fn(async () => { throw new Error('unavailable') })
   const instance = new PreviewTranslator({ sessionId: 's1', document: { kind: 'pdf', pdf: fakePdf(options.items ?? englishPage) }, translate, fallback })
   instance.configure({ source: 'auto', target: 'zh-Hans' })
   return { instance, translate, fallback }
 }
+
+/** 一页三个块，中间的数字不需要翻译：请求会跳过它，ID 因此有间隙（b0、b2）。 */
+const spacedPage = page => [
+  item(`First heading of page ${page}`, 60, 60, 24, 200),
+  item('12', 560, 780, 10, 12),
+  item(`Second heading of page ${page}`, 60, 120, 18, 200),
+]
 
 describe('PreviewTranslator', () => {
   it('only offers translation for a courseware with enough text', async () => {
@@ -218,8 +407,19 @@ describe('PreviewTranslator', () => {
     instance.setEnabled(true)
     instance.request([2])
     await vi.waitFor(() => expect(instance.getSnapshot().pages.get(2)?.status).toBe('done'))
-    expect(translate).toHaveBeenCalledWith('s1', { page: 2, source: 'auto', target: 'zh-Hans', blocks: ['Page 2 title'] }, expect.any(AbortSignal))
-    expect(instance.getSnapshot().pages.get(2)).toMatchObject({ engine: 'gateway', texts: ['译:Page 2 title', null] })
+    expect(translate).toHaveBeenCalledWith(
+      's1',
+      { page: 2, source: 'auto', target: 'zh-Hans', blocks: [{ id: 'b0', text: 'Page 2 title' }] },
+      expect.any(AbortSignal),
+    )
+    expect(instance.getSnapshot().pages.get(2)).toMatchObject({
+      engine: 'gateway',
+      texts: ['译:Page 2 title', null],
+      blockStates: {
+        b0: { id: 'b0', status: 'translated', text: '译:Page 2 title' },
+        b1: { id: 'b1', status: 'unchanged' },
+      },
+    })
     expect(instance.getSnapshot().pages.get(2).blocks).toHaveLength(2)
     expect(fallback).not.toHaveBeenCalled()
     expect(instance.getSnapshot().busy).toBe(false)
@@ -244,9 +444,101 @@ describe('PreviewTranslator', () => {
     await vi.waitFor(() => expect(instance.getSnapshot().pages.get(3)?.status).toBe('done'))
   })
 
+  it('keeps the blocks translated before a partial failure while retrying the whole page for the server', async () => {
+    let releaseRetry
+    const retryGate = new Promise(resolve => { releaseRetry = resolve })
+    const translate = vi.fn()
+      .mockImplementationOnce(async () => ({
+        complete: false,
+        error: '部分内容翻译失败，请稍后重试。',
+        blocks: [
+          { id: 'b0', status: 'translated', text: '译:First heading of page 1' },
+          { id: 'b2', status: 'missing' },
+        ],
+      }))
+      .mockImplementationOnce(async (_session, body) => {
+        // HTTP 仍提交本页完整的 {id,text} 数组，后端用整页原文校验 source_hash，只把 missing 块送给模型。
+        expect(body.blocks).toEqual([
+          { id: 'b0', text: 'First heading of page 1' },
+          { id: 'b2', text: 'Second heading of page 1' },
+        ])
+        await retryGate
+        return {
+          complete: true,
+          blocks: [
+            { id: 'b0', status: 'translated', text: '译:First heading of page 1' },
+            { id: 'b2', status: 'translated', text: '补:Second heading of page 1' },
+          ],
+        }
+      })
+    const fallback = vi.fn(async () => { throw new Error('unavailable') })
+    const { instance } = translator({ translate, fallback, items: spacedPage })
+    await instance.check()
+    instance.setEnabled(true)
+    instance.request([1])
+    await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('error'))
+    expect(instance.getSnapshot().pages.get(1)).toMatchObject({
+      status: 'error',
+      texts: ['译:First heading of page 1', null, null],
+      error: '部分内容翻译失败，请稍后重试。',
+    })
+    expect(instance.getSnapshot().pages.get(1).blockStates).toMatchObject({
+      b0: { id: 'b0', status: 'translated', text: '译:First heading of page 1' },
+      b1: { id: 'b1', status: 'unchanged' },
+      b2: { id: 'b2', status: 'missing' },
+    })
+    // 浏览器兜底只拿未完成的块，不重复翻译已经成功的块。
+    expect(fallback.mock.calls[0][0]).toEqual(['Second heading of page 1'])
+
+    instance.retry(1)
+    await vi.waitFor(() => expect(translate).toHaveBeenCalledTimes(2))
+    // 重试进行中仍显示已经拿到的 b0 译文。
+    expect(instance.getSnapshot().pages.get(1)).toMatchObject({
+      status: 'loading',
+      texts: ['译:First heading of page 1', null, null],
+    })
+    releaseRetry()
+    await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('done'))
+    const page = instance.getSnapshot().pages.get(1)
+    expect(page.texts).toEqual(['译:First heading of page 1', null, '补:Second heading of page 1'])
+    expect(page.blockStates).toMatchObject({
+      b0: { id: 'b0', status: 'translated', text: '译:First heading of page 1' },
+      b1: { id: 'b1', status: 'unchanged' },
+      b2: { id: 'b2', status: 'translated', text: '补:Second heading of page 1' },
+    })
+    expect(page.error).toBeUndefined()
+  })
+
+  it('falls back only for the blocks the gateway left unfinished and marks the page mixed', async () => {
+    const translate = vi.fn(async (_session, body) => ({
+      complete: false,
+      error: '部分内容翻译失败，请稍后重试。',
+      blocks: body.blocks.map(({ id, text }) => (id === 'b0'
+        ? { id, status: 'translated', text: '译:First heading of page 1' }
+        : { id, status: 'failed' })),
+    }))
+    const fallback = vi.fn(async texts => texts.map(text => `本机:${text}`))
+    const { instance } = translator({ translate, fallback, items: spacedPage })
+    await instance.check()
+    instance.setEnabled(true)
+    instance.request([1])
+    await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('done'))
+    expect(fallback.mock.calls[0][0]).toEqual(['Second heading of page 1'])
+    expect(instance.getSnapshot().pages.get(1)).toMatchObject({
+      status: 'done',
+      engine: 'mixed',
+      texts: ['译:First heading of page 1', null, '本机:Second heading of page 1'],
+    })
+    expect(instance.getSnapshot().pages.get(1).blockStates).toMatchObject({
+      b0: { id: 'b0', status: 'translated', text: '译:First heading of page 1' },
+      b1: { id: 'b1', status: 'unchanged' },
+      b2: { id: 'b2', status: 'translated', text: '本机:Second heading of page 1' },
+    })
+  })
+
   it('drops queued pages the view has moved away from and never writes back results of old settings', async () => {
     const gates = []
-    const translate = vi.fn((_session, body) => new Promise((resolve) => { gates.push(() => resolve(body.blocks.map(text => `译:${text}`))) }))
+    const translate = vi.fn((_session, body) => new Promise((resolve) => { gates.push(() => resolve(translated(body))) }))
     const { instance } = translator({ translate, items: page => [item(`Heading of page ${page}`, 60, 60)] })
     Object.assign(instance.document.pdf, { numPages: 6 })
     await instance.check()

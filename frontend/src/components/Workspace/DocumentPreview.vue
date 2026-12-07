@@ -351,10 +351,10 @@ const explainSlot = computed(() => {
 })
 
 // ── 「一键翻译」: pages near the view, page states ──────────────────────────
-/** A finished page translation for PdfPage ({ blocks, texts }), or null. */
+/** Validated blocks remain visible while the page is incomplete or retrying. */
 function pageTranslation(page) {
   const state = translationState.value?.pages.get(page)
-  return state?.status === 'done' ? state : null
+  return state?.texts ? state : null
 }
 
 /** Pages to translate: the visible ones and two more on each side, nearest the focused page first. */

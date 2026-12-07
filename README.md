@@ -91,8 +91,9 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 
 - The translate button at the bottom-right of the preview translates the courseware in place; click it again to hide the translation. Hovering over it opens the options: **Show original**, **Source language** (detect automatically or one of 20 languages) and **Translate to** (the system language or a chosen one)
 - With **Show original** on, the preview shows two columns, the original on the left and the translation on the right; with it off, the translation takes the place of the original text
-- PDF translations are drawn over the page in the surrounding colours; PowerPoint and Word translations replace the text in a copy of the rendered pages, keeping fonts, colours and bullets. Text inside images is not translated, and the button is disabled for files without enough text
+- PDF translations are drawn over the page in the surrounding colours; PowerPoint, Word and Markdown translations replace the text in a copy of the rendered pages or sections, keeping fonts, colours, bullets and heading anchors. Markdown headings, compact and nested lists, table cells, quotes and body text are all translated; code, formulas, images and link targets stay in place. Text inside images is not translated, and the button is disabled for files without enough text
 - Only the visible pages and two pages on either side are translated, at most two at a time. Translations are cached per page and target language, so reopening a page does not call the model again
+- Validated batches are saved immediately. If a later batch fails or is interrupted, retry translates only unfinished blocks and keeps completed translations visible. Missing or invalid model output is not cached as a successful copy of the original. Browser fallback only handles unfinished blocks and remains in memory, not the database.
 - Translated text can be quoted like the original
 
 ### Sessions

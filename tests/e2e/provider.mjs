@@ -2,12 +2,13 @@
 // The reply is chosen by keywords in the latest user turn; /state, /reset, /feedback and /explanation?mode= let a
 // test inspect requests and steer timing.
 import { createServer } from 'node:http';
-const state = { requests: [], aborted: 0, completed: 0, feedback: false, explanationMode: '' };
+const state = { requests: [], aborted: 0, completed: 0, feedback: false, explanationMode: '', translationMode: '' };
 createServer(async (req, res) => {
   if (req.url === '/state') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(state)); return; }
-  if (req.url === '/reset') { state.requests = []; state.aborted = 0; state.completed = 0; state.feedback = false; state.explanationMode = ''; res.end('ok'); return; }
+  if (req.url === '/reset') { state.requests = []; state.aborted = 0; state.completed = 0; state.feedback = false; state.explanationMode = ''; state.translationMode = ''; res.end('ok'); return; }
   if (req.url === '/feedback') { state.feedback = true; res.end('ok'); return; }
   if (req.url.startsWith('/explanation?')) { state.explanationMode = new URL(req.url, 'http://127.0.0.1:4010').searchParams.get('mode') ?? ''; res.end('ok'); return; }
+  if (req.url.startsWith('/translation?')) { state.translationMode = new URL(req.url, 'http://127.0.0.1:4010').searchParams.get('mode') ?? ''; res.end('ok'); return; }
   if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.statusCode = 404; res.end(); return; }
   let body = ''; for await (const chunk of req) body += chunk;
   const payload = JSON.parse(body); state.requests.push(payload);
@@ -22,7 +23,7 @@ createServer(async (req, res) => {
   if (typeof system === 'string' && system.includes('课件翻译引擎')) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
     const { blocks } = JSON.parse(userTurn);
-    const reply = JSON.stringify({ translations: blocks.map(block => `【译】${block}`) });
+    const reply = JSON.stringify({ translations: blocks.filter(block => state.translationMode !== 'partial' || block.text.startsWith('Lesson ')).map(block => ({ id: block.id, status: 'translated', text: `【译】${block.text}` })) });
     res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: { content: reply }, finish_reason: null }] })}\n\n`);
     res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
     res.write('data: [DONE]\n\n');

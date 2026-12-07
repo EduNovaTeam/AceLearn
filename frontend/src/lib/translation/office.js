@@ -1,6 +1,7 @@
-// PPT / Word 的译文视图：把已渲染的课件 DOM 复制一份，在副本里逐段换成译文（沿用段落的字体、颜色、对齐与项目符号），
+// PPT / Word / Markdown 的译文视图：把已渲染的课件 DOM 复制一份，在副本里逐段换成译文（沿用段落的字体、颜色、对齐与项目符号；
 // 原件不动——讲解与提问用的页面文字、截图仍取自原件。副本的页面是独立的引用来源（data-quote-layer="translation"）。
 import { shrinkToFit } from './fit.js'
+import { MarkdownTranslation } from './markdown.js'
 import { themeOfficePages } from '../documents/office-theme.js'
 
 /** pptx-preview 把项目符号 / 编号渲染成段落开头单独的 span（右边距 10px，没有 word-break），翻译时保留它。 */
@@ -67,6 +68,8 @@ export class OfficeTranslation {
     this.pages.forEach((page, index) => {
       Object.assign(page.dataset, { quoteRoot: '', quoteKind: 'page', quotePage: String(index + 1), quoteLayer: 'translation' })
     })
+    /** Markdown 以标题划节，块级结构比 PPT / Word 的段落多：标题、列表、表格、引用等按自己的规则取文字。 */
+    this.markdown = office.kind === 'md' ? new MarkdownTranslation(office, this.pages) : null
     /** 页码 → 已换成译文的段落下标；挂到页面上之后按原文高度缩小字号。 */
     this.translated = new Map()
     this.themeRun = 0
@@ -77,6 +80,8 @@ export class OfficeTranslation {
    * 所以副本要已经挂在页面上（要读计算样式）。
    */
   async setTheme(palette) {
+    // Markdown 始终按主题的页面 / 文字色绘制（office.css 的 --nw-* 变量随主题走），不需要逐元素换色。
+    if (this.markdown) return
     const run = ++this.themeRun
     await themeOfficePages(this.pages, palette, () => run === this.themeRun)
   }
@@ -90,13 +95,19 @@ export class OfficeTranslation {
       .filter(item => item.target)
   }
 
-  /** 一页各段的原文；下标与 apply 的 texts 对应。 */
+  /** 一页各段（Markdown 为各块）的原文；下标与 apply 的 texts 对应。 */
   texts(pageNumber) {
+    if (this.markdown) return this.markdown.texts(pageNumber)
     return this.paragraphs(pageNumber).map(({ source }) => paragraphText(source))
   }
 
-  /** 把一页的译文排进副本：`texts[i]` 不是字符串的段落保持原文。 */
+  /** 把一页的译文排进副本：`texts[i]` 不是字符串的段落（块）保持原文。 */
   apply(pageNumber, texts) {
+    if (this.markdown) {
+      this.translated.set(pageNumber, this.markdown.apply(pageNumber, texts))
+      if (this.container.isConnected) this.fit(pageNumber)
+      return
+    }
     const indexes = new Set()
     this.paragraphs(pageNumber).forEach(({ target }, index) => {
       if (typeof texts[index] !== 'string') return
@@ -111,6 +122,13 @@ export class OfficeTranslation {
   fit(pageNumber) {
     const indexes = this.translated.get(pageNumber)
     if (!indexes?.size) return
+    // Markdown 的节随内容自然增高；整节按原文高度收缩一次，译文列不会因为变高而与下一节错位。
+    if (this.markdown) {
+      const source = this.office.page(pageNumber), target = this.pages[pageNumber - 1]
+      if (!source || !target) return
+      shrinkToFit({ measure: () => target.offsetHeight, limit: source.offsetHeight, apply: scale => scaleFonts(target, scale) })
+      return
+    }
     this.paragraphs(pageNumber).forEach(({ source, target }, index) => {
       if (!indexes.has(index)) return
       shrinkToFit({ measure: () => target.offsetHeight, limit: source.offsetHeight, apply: scale => scaleFonts(target, scale) })

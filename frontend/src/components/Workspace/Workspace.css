@@ -190,7 +190,7 @@
 /* 「翻译中…」 / failure mark at the top-left of a translated page. */
 .doc-translation-state {
   position: absolute;
-  z-index: 4;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 6px;

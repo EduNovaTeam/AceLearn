@@ -16,7 +16,7 @@ const SAMPLE_PAGES = 12
 
 /**
  * @typedef {{ status: 'loading'|'done'|'error', blocks?: import('./pdf-blocks.js').PdfBlock[],
- *   texts?: Array<string|null>, engine?: 'gateway'|'browser', error?: string }} PageTranslation
+ *   texts?: Array<string|null>, blockStates?: Record<string, {id: string, status: string, text?: string}>, engine?: 'gateway'|'browser'|'mixed', error?: string }} PageTranslation
  *   texts[i] 为第 i 个文本块（PDF）/ 段落（Office）的译文，null 表示不需要翻译（保持原文）
  * @typedef {{ available: boolean|null, enabled: boolean, busy: boolean, pages: Map<number, PageTranslation>,
  *   view: OfficeTranslation|null }} TranslatorSnapshot
@@ -128,7 +128,7 @@ export class PreviewTranslator {
   retry(pageNumber) {
     if (!this.snapshot.enabled || this.snapshot.pages.get(pageNumber)?.status !== 'error') return
     const pages = new Map(this.snapshot.pages)
-    pages.set(pageNumber, { status: 'loading' })
+    pages.set(pageNumber, { ...pages.get(pageNumber), status: 'loading' })
     this.queue.unshift(pageNumber)
     this.publishPages(pages)
     this.pump()
@@ -164,34 +164,50 @@ export class PreviewTranslator {
     this.controllers.add(controller)
     const { source, target } = this.config
     const pdf = this.document.kind === 'pdf'
+    const previous = this.snapshot.pages.get(pageNumber)
     try {
       const blocks = await this.blocks(pageNumber)
       if (version !== this.version) return
       const sources = pdf ? blocks.map(block => block.text) : blocks
       const wanted = sources.flatMap((text, index) => (needsTranslation(text, target) ? [index] : []))
-      const payload = wanted.map(index => sources[index])
-      let translated = [], engine = 'gateway'
+      const payload = wanted.map(index => ({ id: `b${index}`, text: sources[index] }))
+      const blockStates = Object.fromEntries(sources.map((text, index) => [`b${index}`, {
+        id: `b${index}`, status: 'unchanged', text,
+      }]))
+      for (const block of payload) blockStates[block.id] = previous?.blockStates?.[block.id] ?? { id: block.id, status: 'missing' }
+      let failure = '', engine = 'gateway'
       if (payload.length) {
         try {
-          translated = await this.translate(this.sessionId, { page: pageNumber, source, target, blocks: payload }, controller.signal)
+          const result = await this.translate(this.sessionId, { page: pageNumber, source, target, blocks: payload }, controller.signal)
+          if (version !== this.version) return
+          for (const block of result.blocks) blockStates[block.id] = block
+          failure = result.error ?? ''
         } catch (error) {
           if (version !== this.version) return
+          failure = error instanceof Error ? error.message : ''
+        }
+        const missing = payload.filter(block => !['translated', 'unchanged'].includes(blockStates[block.id].status))
+        if (missing.length) {
           try {
-            translated = await this.fallback(payload, { source, target, signal: controller.signal })
-            engine = 'browser'
-          } catch {
-            throw error
-          }
+            const translated = await this.fallback(missing.map(block => block.text), { source, target, signal: controller.signal })
+            missing.forEach((block, index) => {
+              const text = typeof translated[index] === 'string' ? translated[index].trim() : ''
+              if (text) blockStates[block.id] = { id: block.id, status: text === block.text ? 'unchanged' : 'translated', text }
+            })
+            const supplied = missing.some(block => ['translated', 'unchanged'].includes(blockStates[block.id].status))
+            if (supplied) engine = missing.length < payload.length ? 'mixed' : 'browser'
+          } catch { /* Keep validated model results and allow retry of only the missing blocks. */ }
         }
       }
       if (version !== this.version) return
-      const texts = sources.map(() => null)
-      wanted.forEach((index, order) => { texts[index] = typeof translated[order] === 'string' ? translated[order] : null })
+      const texts = sources.map((_, index) => blockStates[`b${index}`].status === 'translated' ? blockStates[`b${index}`].text : null)
+      const complete = Object.values(blockStates).every(block => ['translated', 'unchanged'].includes(block.status))
       if (!pdf) this.snapshot.view?.apply(pageNumber, texts)
-      this.setPage(pageNumber, { status: 'done', texts, engine, ...(pdf ? { blocks } : {}) })
+      this.setPage(pageNumber, { status: complete ? 'done' : 'error', texts, blockStates, engine,
+        ...(!complete ? { error: failure } : {}), ...(pdf ? { blocks } : {}) })
     } catch (error) {
       if (version !== this.version || controller.signal.aborted) return
-      this.setPage(pageNumber, { status: 'error', error: error instanceof Error ? error.message : '' })
+      this.setPage(pageNumber, { ...previous, status: 'error', error: error instanceof Error ? error.message : '' })
     } finally {
       this.controllers.delete(controller)
     }

@@ -11,7 +11,7 @@ async function translationRequests(page: Page): Promise<string[][]> {
   const { requests } = await (await page.request.get(`${PROVIDER_URL}/state`)).json();
   return requests
     .filter((request: { messages: { role: string; content: string }[] }) => request.messages[0]?.content.includes?.('课件翻译引擎'))
-    .map((request: { messages: { role: string; content: string }[] }) => JSON.parse(request.messages.at(-1)!.content).blocks);
+    .map((request: { messages: { role: string; content: string }[] }) => JSON.parse(request.messages.at(-1)!.content).blocks.map((block: { text: string }) => block.text));
 }
 
 function translatedPage(page: Page, pageNumber: number) {
@@ -98,3 +98,45 @@ test('a courseware without extractable text cannot be translated', async ({ page
   await expect(page.getByText('文件中无可翻译内容')).toBeVisible();
   expect(await translationRequests(page)).toEqual([]);
 });
+
+
+test('keeps validated text visible after a partial result and retries only unfinished model blocks', async ({ page }) => {
+  await page.addInitScript(() => { Object.defineProperty(globalThis, 'Translator', { value: undefined, configurable: true }); });
+  await page.request.get('http://127.0.0.1:4010/translation?mode=partial');
+  await uploadDocument(page, { name: 'partial.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Partial') });
+  await page.getByTestId('translate-toggle').click();
+  const first = page.locator('[data-testid="translation-state"][data-page="1"]');
+  await expect(first.getByTestId('translation-retry')).toBeVisible();
+  await expect(translatedPage(page, 1)).toContainText('【译】Lesson Partial - Page 1');
+  await expect(translatedPage(page, 1)).not.toContainText('【译】Definitions');
+  await page.request.get('http://127.0.0.1:4010/translation?mode=');
+  await first.getByTestId('translation-retry').click();
+  await expect(translatedPage(page, 1)).toContainText('【译】Definitions');
+  await expect(first).toHaveCount(0);
+  const sent = await translationRequests(page);
+  expect(sent.at(-1)).toEqual(['Definitions: x and y']);
+});
+
+
+test('translates Markdown headings, lists, tables and inline labels without replacing protected nodes', async ({ page }) => {
+  const source = "# Translation heading\n\nRead **important text** and [the reference](https://example.org/).\n\n- First item\n  - Nested item\n\n| Input | Output |\n| --- | --- |\n| Voltage | Current |\n\n> Quoted explanation\n\nUse `x += 1` with $x^2+y^2$.\n\n```js\nconst untouched = 1\n```";
+  await uploadDocument(page, { name: 'translation.md', mimeType: 'text/markdown', buffer: Buffer.from(source) });
+  await page.getByTestId('translate-toggle').click();
+  const copy = page.getByTestId('office-translation');
+  await expect(copy.locator('h1')).toContainText('【译】Translation heading');
+  await expect(copy.locator('strong')).toHaveText('【译】important text');
+  await expect(copy.locator('a[href="https://example.org/"]')).toHaveText('【译】the reference');
+  await expect(copy.locator('li').last()).toHaveText('【译】Nested item');
+  await expect(copy.locator('th').first()).toHaveText('【译】Input');
+  await expect(copy.locator('td').last()).toHaveText('【译】Current');
+  await expect(copy.locator('blockquote')).toContainText('【译】Quoted explanation');
+  await expect(copy.locator('code').filter({ hasText: 'x += 1' })).toHaveText('x += 1');
+  await expect(copy.locator('.katex')).toHaveCount(1);
+  await expect(copy.locator('pre code')).toContainText('const untouched = 1');
+  const sent = (await translationRequests(page)).flat().join('\n');
+  expect(sent).not.toContain('x += 1');
+  expect(sent).not.toContain('untouched');
+  expect(sent).not.toContain('x^2+y^2');
+  await page.screenshot({ path: 'test-results/markdown-translation.png', fullPage: true });
+});
+

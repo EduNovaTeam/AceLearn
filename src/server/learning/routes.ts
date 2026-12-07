@@ -215,18 +215,18 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
     return guarded(async () => {
       const input = translationInput(data);
       const cached = cachedTranslation(db, sessionId, input);
-      if (cached) return ok({ translations: cached, cached: true });
+      if (cached.complete) return ok({ ...cached, cached: true });
       const model = context.settings.resolve('translate');
       if (!model) return fail('尚未配置模型，请在「设置 → 模型」中填写接口地址、API Key 和模型。', 503);
-      let translations: string[];
+      let result;
       try {
-        translations = await translateBlocks(model, input, c.req.raw.signal);
+        result = await translateBlocks(model, input, cached, c.req.raw.signal,
+          async page => { saveTranslation(db, sessionId, input, page); });
       } catch (cause) {
         if (!c.req.raw.signal.aborted) console.warn('[translation] model request failed:', cause);
         return fail(TRANSLATION_FAILURE, 503);
       }
-      saveTranslation(db, sessionId, input, translations);
-      return ok({ translations, cached: false });
+      return ok({ ...result, cached: false });
     });
   });
 

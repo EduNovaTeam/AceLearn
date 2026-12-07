@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_MODEL } from '@/lib/settings';
 import { TRANSLATION_LANGUAGES } from '@/server/learning/languages';
@@ -33,8 +33,11 @@ function configure(url: string) {
   server.settings.patch({ models: [{ ...DEFAULT_MODEL, baseUrl: url, apiKey: 'test-key', model: 'test-model' }] });
 }
 
+type Block = { id: string; text: string };
+const blocksOf = (texts: string[]): Block[] => texts.map((text, index) => ({ id: `b${index}`, text }));
+const translatedBlocks = (blocks: Block[]) => blocks.map(block => ({ id: block.id, status: 'translated', text: `译:${block.text}` }));
 const page = (overrides: Record<string, unknown> = {}) => ({
-  page: 2, source: 'auto', target: 'zh-Hans', blocks: ['Signals and systems', 'Fourier series'], ...overrides,
+  page: 2, source: 'auto', target: 'zh-Hans', blocks: blocksOf(['Signals and systems', 'Fourier series']), ...overrides,
 });
 
 function translated(sessionId: string, json: unknown) {
@@ -46,13 +49,13 @@ function translated(sessionId: string, json: unknown) {
 interface StubReply { text: string; finishReason?: string }
 
 /** 模型替身：默认把每个文本块译为「译:原文」，记下每次请求的文本块。 */
-async function startStub(reply: (blocks: string[], index: number) => StubReply = blocks => ({
-  text: JSON.stringify({ translations: blocks.map(block => `译:${block}`) }),
+async function startStub(reply: (blocks: Block[], index: number) => StubReply = blocks => ({
+  text: JSON.stringify({ translations: translatedBlocks(blocks) }),
 })) {
-  const batches: string[][] = [];
+  const batches: Block[][] = [];
   const modelStub = await startModelStub((body, index, res) => {
     const messages = body['messages'] as Array<{ role?: string; content?: unknown }> | undefined;
-    const { blocks } = JSON.parse(String(messages?.at(-1)?.content)) as { blocks: string[] };
+    const { blocks } = JSON.parse(String(messages?.at(-1)?.content)) as { blocks: Block[] };
     batches.push(blocks);
     const { text, finishReason = 'stop' } = reply(blocks, index);
     writeSse(res, [textChunk(text), chunk({}, finishReason), DONE]);
@@ -75,81 +78,124 @@ describe('courseware translation route', () => {
     expect((await translated(sessionId, page({ page: 4 }))).status).toBe(400);
     expect((await translated(sessionId, page({ target: 'xx' }))).status).toBe(400);
     expect((await translated(sessionId, page({ source: 'xx' }))).status).toBe(400);
-    expect((await translated(sessionId, page({ blocks: ['x'.repeat(4_001)] }))).status).toBe(400);
-    expect((await translated(sessionId, page({ blocks: Array.from({ length: 8 }, () => 'x'.repeat(4_000)) }))).status).toBe(400);
+    expect((await translated(sessionId, page({ blocks: blocksOf(['x'.repeat(4_001)]) }))).status).toBe(400);
+    expect((await translated(sessionId, page({ blocks: blocksOf(Array.from({ length: 8 }, () => 'x'.repeat(4_000))) }))).status).toBe(400);
     const invalid = await translated(sessionId, page({ blocks: [] }));
     expect(invalid.status).toBe(400);
     expect((await invalid.json() as { error: string }).error).toBe('翻译内容无效。');
     expect(modelStub.requests).toHaveLength(0);
   });
 
-  it('translates a page through the configured model, then serves the same text from the cache', async () => {
+  it('translates through the configured model and reuses the persisted page', async () => {
     const { modelStub, batches } = await startStub();
     configure(modelStub.url);
     const { meta } = await upload();
     const sessionId = String(meta.id);
-
     const first = await translated(sessionId, page());
     expect(first.status).toBe(200);
-    expect(await first.json()).toEqual({
-      ok: true, translations: ['译:Signals and systems', '译:Fourier series'], cached: false,
-    });
+    expect(await first.json()).toEqual({ ok: true, blocks: translatedBlocks(page().blocks), complete: true, cached: false });
     expect(modelStub.requests).toHaveLength(1);
-    const body = modelStub.requests[0].body;
-    expect(body).toMatchObject({ model: 'test-model', max_tokens: 4096, temperature: 0.2, response_format: { type: 'json_object' } });
-    const messages = body['messages'] as Array<{ role: string; content: string }>;
-    expect(messages[0].role).toBe('system');
-    expect(messages[0].content).toContain('课件翻译引擎');
-    expect(messages[0].content).toContain('翻译成Simplified Chinese');
-
-    // 同一页、同样的原文与语言：直接取缓存，不调用模型。
-    expect(await (await translated(sessionId, page())).json()).toEqual({
-      ok: true, translations: ['译:Signals and systems', '译:Fourier series'], cached: true,
-    });
+    expect(modelStub.requests[0].body).toMatchObject({ model: 'test-model', max_tokens: 4096, temperature: 0.2, response_format: { type: 'json_object' } });
+    expect(await (await translated(sessionId, page())).json()).toEqual({ ok: true, blocks: translatedBlocks(page().blocks), complete: true, cached: true });
     expect(modelStub.requests).toHaveLength(1);
-    // 源语言或原文变了重新翻译；另一种目标语言另存一份。
     expect((await (await translated(sessionId, page({ source: 'en' }))).json() as { cached: boolean }).cached).toBe(false);
     expect((await (await translated(sessionId, page({ target: 'ja' }))).json() as { cached: boolean }).cached).toBe(false);
     expect(batches).toHaveLength(3);
     expect(server.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM translations')?.count).toBe(2);
   });
 
-  it('splits a long page into several requests and keeps the block order', async () => {
+  it('splits long pages and aligns reordered model replies by stable ID', async () => {
+    const { modelStub, batches } = await startStub(blocks => ({ text: JSON.stringify({ translations: translatedBlocks(blocks).reverse() }) }));
+    configure(modelStub.url);
+    const { meta } = await upload();
+    const blocks = blocksOf(Array.from({ length: 5 }, (_, index) => `${index}`.repeat(1_000)));
+    const response = await translated(String(meta.id), page({ blocks }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ complete: true, blocks: translatedBlocks(blocks) });
+    expect(batches.map(batch => batch.length)).toEqual([3, 2]);
+  });
+
+  it('persists valid blocks and retries only missing/invalid blocks without caching original fallbacks', async () => {
+    const { modelStub, batches } = await startStub((blocks, index) => ({ text: JSON.stringify({ translations: index === 0 ? [
+      { id: 'b1', status: 'translated', text: '' }, { id: 'unknown', status: 'translated', text: '多余' },
+      { id: 'b0', status: 'translated', text: '信号与系统' },
+    ] : translatedBlocks(blocks) }) }));
+    configure(modelStub.url);
+    const { meta } = await upload();
+    expect(await (await translated(String(meta.id), page())).json()).toMatchObject({ complete: false, blocks: [
+      { id: 'b0', status: 'translated', text: '信号与系统' }, { id: 'b1', status: 'failed' },
+    ] });
+    expect(await (await translated(String(meta.id), page())).json()).toMatchObject({ complete: true, blocks: [
+      { id: 'b0', status: 'translated', text: '信号与系统' }, { id: 'b1', status: 'translated', text: '译:Fourier series' },
+    ] });
+    expect(batches[1]).toEqual([page().blocks[1]]);
+  });
+
+  it('keeps completed chunks after a later truncated response and resumes from the checkpoint', async () => {
+    const { modelStub, batches } = await startStub((blocks, index) => ({
+      text: JSON.stringify({ translations: translatedBlocks(blocks) }), finishReason: index === 1 ? 'length' : 'stop',
+    }));
+    configure(modelStub.url);
+    const { meta } = await upload();
+    const blocks = blocksOf(['a'.repeat(1800), 'b'.repeat(1800), 'c'.repeat(1800)]);
+    expect(await (await translated(String(meta.id), page({ blocks }))).json()).toMatchObject({ complete: false, blocks: [
+      translatedBlocks([blocks[0]])[0], { id: 'b1', status: 'failed' }, { id: 'b2', status: 'missing' },
+    ] });
+    expect(await (await translated(String(meta.id), page({ blocks }))).json()).toMatchObject({ complete: true, blocks: translatedBlocks(blocks) });
+    expect(batches).toEqual([[blocks[0]], [blocks[1]], [blocks[1]], [blocks[2]]]);
+  });
+
+  it('distinguishes unchanged, duplicate IDs, missing IDs and invalid successful text', async () => {
+    const { modelStub, batches } = await startStub((blocks, index) => ({ text: JSON.stringify({ translations: index === 0 ? [
+      { id: 'b0', status: 'unchanged' },
+      { id: 'b1', status: 'translated', text: '一' }, { id: 'b1', status: 'translated', text: '二' },
+      { id: 'b3', status: 'translated', text: 'same text' }, { id: 'b4', status: 'translated', text: 9 },
+    ] : translatedBlocks(blocks) }) }));
+    configure(modelStub.url);
+    const { meta } = await upload();
+    const blocks = blocksOf(['不需要翻译', 'duplicate', 'missing', 'same text', 'non string']);
+    expect(await (await translated(String(meta.id), page({ blocks }))).json()).toMatchObject({ complete: false, blocks: [
+      { id: 'b0', status: 'unchanged', text: '不需要翻译' }, { id: 'b1', status: 'failed' },
+      { id: 'b2', status: 'missing' }, { id: 'b3', status: 'failed' }, { id: 'b4', status: 'failed' },
+    ] });
+    await translated(String(meta.id), page({ blocks }));
+    expect(batches[1]).toEqual(blocks.slice(1));
+    expect((await translated(String(meta.id), page({ blocks: [blocks[0], blocks[0]] }))).status).toBe(400);
+  });
+
+  it('reuses unambiguous legacy cache entries and invalidates changed source text', async () => {
     const { modelStub, batches } = await startStub();
     configure(modelStub.url);
     const { meta } = await upload();
-    const blocks = Array.from({ length: 5 }, (_value, index) => `${index}`.repeat(1_000));
-
-    const response = await translated(String(meta.id), page({ blocks }));
-    expect(response.status).toBe(200);
-    expect((await response.json() as { translations: string[] }).translations).toEqual(blocks.map(block => `译:${block}`));
-    expect(batches.map(batch => batch.length)).toEqual([3, 2]);
-    expect(modelStub.requests).toHaveLength(2);
+    const hash = createHash('sha256').update(JSON.stringify(['auto', page().blocks.map(block => block.text)])).digest('hex');
+    server.db.run(`INSERT INTO translations (session_id,page_number,target_language,source_hash,content,updated_at)
+      VALUES (?,2,'zh-Hans',?,?,?)`, [String(meta.id), hash, JSON.stringify(['信号与系统', 'Fourier series']), Date.now()]);
+    expect(await (await translated(String(meta.id), page())).json()).toMatchObject({ complete: true, blocks: [
+      { id: 'b0', status: 'translated', text: '信号与系统' }, { id: 'b1', status: 'translated', text: '译:Fourier series' },
+    ] });
+    expect(batches).toEqual([[page().blocks[1]]]);
+    const changed = blocksOf(['new source', 'Fourier series']);
+    await translated(String(meta.id), page({ blocks: changed }));
+    expect(batches[1]).toEqual(changed);
   });
 
-  it('fails without caching when the model output does not match the blocks, and keeps a blank item as the original', async () => {
-    const replies: StubReply[] = [
-      { text: JSON.stringify({ translations: ['只有一项'] }) },
-      { text: JSON.stringify({ translations: ['截断'] }), finishReason: 'length' },
-      { text: '不是 JSON' },
-      { text: JSON.stringify({ translations: ['信号与系统', ''] }) },
-    ];
-    const { modelStub } = await startStub((_blocks, index) => replies[index]);
-    configure(modelStub.url);
+  it('merges late successful checkpoints from overlapping requests', async () => {
+    const gate = Promise.withResolvers<void>();
+    let arrivals = 0;
+    stub = await startModelStub(async (body, index, res) => {
+      const messages = body['messages'] as Array<{ content: string }>;
+      const { blocks } = JSON.parse(messages.at(-1)!.content) as { blocks: Block[] };
+      if (++arrivals === 2) gate.resolve();
+      await gate.promise;
+      writeSse(res, [textChunk(JSON.stringify({ translations: translatedBlocks([blocks[index % blocks.length]]) })), chunk({}, 'stop'), DONE]);
+    });
+    configure(stub.url);
     const { meta } = await upload();
-    const sessionId = String(meta.id);
-
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const failed = await translated(sessionId, page());
-      expect(failed.status).toBe(503);
-      expect((await failed.json() as { error: string }).error).toBe('翻译失败，请稍后重试。');
-    }
-    expect(server.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM translations')?.count).toBe(0);
-
-    const kept = await translated(sessionId, page());
-    expect(kept.status).toBe(200);
-    expect((await kept.json() as { translations: string[] }).translations).toEqual(['信号与系统', 'Fourier series']);
+    await Promise.all([translated(String(meta.id), page()), translated(String(meta.id), page())]);
+    expect(await (await translated(String(meta.id), page())).json()).toMatchObject({ cached: true, complete: true, blocks: translatedBlocks(page().blocks) });
+    expect(stub.requests).toHaveLength(2);
   });
+
 
   it('answers 503 with the unconfigured-model text while no model is available', async () => {
     const { meta } = await upload();
