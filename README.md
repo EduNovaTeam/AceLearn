@@ -86,6 +86,8 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - When the model needs more context it can read the text of the pages before and after the current one through a tool call (5 on each side by default, see **Settings → Chat**), with at most two model requests per question
 - With a thinking model, the reasoning is saved with the answer and shown collapsed above it as **Reasoning**. While the model calls a tool (reading nearby pages, searching the web, learning memory) the row shows what it is doing (for example **Reading page 1, page 3** or **Web search: … · Bocha · 5 results**), and expanding it lists each call in order between the reasoning passages, with clickable web-search results
 - Long conversations are compacted: older turns are summarized once the history exceeds its budget, and the latest turns stay verbatim
+- Copy the original text of a question or answer. Edit only the text of a sent question and resend it without changing its page, quotes or screenshots. The original question and its continuation remain on the old branch; use `< n/m >` below the question to switch. Switching does not call a model, and subsequent questions use only the selected branch.
+- The latest question stays at the top until final answer text starts; then the reasoning and answer move to the top together without following the streaming tail. A theme-coloured ring below the latest answer shows remaining context. Hover for `used | context window | usage percentage`; estimates are labelled and values are not cumulative request usage.
 
 ### Translation
 
@@ -94,6 +96,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - PDF translations are drawn over the page in the surrounding colours; PowerPoint, Word and Markdown translations replace the text in a copy of the rendered pages or sections, keeping fonts, colours, bullets and heading anchors. Markdown headings, compact and nested lists, table cells, quotes and body text are all translated; code, formulas, images and link targets stay in place. Text inside images is not translated, and the button is disabled for files without enough text
 - Only the visible pages and two pages on either side are translated, at most two at a time. Translations are cached per page and target language, so reopening a page does not call the model again
 - Validated batches are saved immediately. If a later batch fails or is interrupted, retry translates only unfinished blocks and keeps completed translations visible. Missing or invalid model output is not cached as a successful copy of the original. Browser fallback only handles unfinished blocks and remains in memory, not the database.
+- Structured formulas (KaTeX / MathML) and explicit LaTeX stay unchanged while surrounding prose is translated. **Settings → Reading → Skip formulas when translating** (BETA, off by default) additionally skips high-confidence formula-only text, never entire paragraphs containing explanatory prose.
 - Translated text can be quoted like the original
 
 ### Sessions
@@ -105,6 +108,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 
 - From your questions AceLearn gradually records who you are — background, goals, preferences (the profile) — and what you are working on (memory notes)
 - Explanations and answers take the relevant memory into account; while answering a question the model can also save or look up memory directly
+- In **Settings → Learning memory**, the learner profile and memory snippets fold independently. Folding does not delete data or change the memory and personalization switches.
 - Settings → Memory lists the profile entries and memory notes: edit, disable, restore or roll back an entry, inspect or unlink its evidence, delete a note
 - Recording and using memory are two separate switches (see [Capability switches](#capability-switches))
 
