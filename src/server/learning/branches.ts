@@ -70,7 +70,7 @@ export function requestAncestry(db: Db, conversationId: string, requestId: strin
 }
 
 /**
- * 选中 target 后恢复它的后代：每一步取最近更新的子节点（编辑过的分支更新更晚），直到叶子。
+ * 选中 target 后恢复它的后代：每一步取最近更新的子节点；同毫秒时取创建序号更大的分支，直到叶子。
  * 返回 [target, ...descendants]；target 不在对话里时为 []。
  */
 export function descendantPath(db: Db, conversationId: string, targetRequestId: string): string[] {
@@ -82,7 +82,7 @@ export function descendantPath(db: Db, conversationId: string, targetRequestId: 
     const row = db.get<{ request_id: string }>(
       `SELECT request_id, max(updated_at) AS latest
        FROM messages WHERE conversation_id = ? AND kind = 'question' AND parent_request_id = ?
-       GROUP BY request_id ORDER BY latest DESC, request_id DESC LIMIT 1`,
+       GROUP BY request_id ORDER BY latest DESC, max(sequence) DESC, request_id DESC LIMIT 1`,
       [conversationId, leaf],
     );
     if (!row || seen.has(String(row.request_id))) break;

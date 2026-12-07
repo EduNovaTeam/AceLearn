@@ -230,6 +230,18 @@ describe('question branches', () => {
       .toEqual([REQ.q1, replaced.requestId]);
   });
 
+  it('breaks equal update timestamps by creation order, while newer updates still take precedence', () => {
+    const root = turn({ requestId: REQ.q1, parent: null, sequence: 0, question: '根问题', answer: '根回答' });
+    // The older sibling deliberately has the lexicographically larger UUID.
+    turn({ requestId: REQ.q3, parent: REQ.q1, sequence: 2, question: '较早分支', answer: '较早回答' });
+    turn({ requestId: REQ.q2, parent: REQ.q1, sequence: 4, question: '较晚分支', answer: '较晚回答' });
+    server.db.run('UPDATE messages SET updated_at = ? WHERE conversation_id = ?', [1000, conversationId()]);
+    expect(selectBranch(server.db, sessionId, conversationId(), root.userId, REQ.q1)).toEqual([REQ.q1, REQ.q2]);
+    expect(openSession(server.db, server.dataDir, sessionId)?.conversations[0]?.branchPath).toEqual([REQ.q1, REQ.q2]);
+    server.db.run('UPDATE messages SET updated_at = ? WHERE conversation_id = ? AND request_id = ?', [1001, conversationId(), REQ.q3]);
+    expect(selectBranch(server.db, sessionId, conversationId(), root.userId, REQ.q1)).toEqual([REQ.q1, REQ.q3]);
+  });
+
   it('limits the model history to the selected branch while shared explanations stay', async () => {
     const q1 = turn({ requestId: REQ.q1, parent: null, sequence: 0, question: '旧问题一', answer: '旧回答一' });
     turn({ requestId: REQ.q2, parent: REQ.q1, sequence: 2, question: '旧问题二', answer: '旧回答二' });
