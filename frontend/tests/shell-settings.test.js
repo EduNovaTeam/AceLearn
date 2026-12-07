@@ -282,10 +282,18 @@ describe('UserSettingsModal', () => {
     await wrapper.find('[data-testid="settings-tab-reading"]').trigger('click')
     await nextTick()
     const switches = Object.fromEntries(wrapper.findAllComponents(NSwitch).map(item => [item.attributes('data-testid'), item]))
-    expect(Object.keys(switches)).toEqual(['settings-reading-showExplanation', 'settings-reading-showChat'])
+    expect(Object.keys(switches)).toEqual([
+      'settings-reading-showExplanation', 'settings-reading-showChat', 'settings-reading-filterFormula',
+    ])
     switches['settings-reading-showChat'].vm.$emit('update:value', false)
     await flushPromises()
     expect(mocks.save).toHaveBeenLastCalledWith({ reading: { showChat: false } })
+
+    // 「翻译时过滤公式」默认关闭，开启后保存（BETA）。
+    expect(switches['settings-reading-filterFormula'].props('value')).toBe(false)
+    switches['settings-reading-filterFormula'].vm.$emit('update:value', true)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ reading: { filterFormula: true } })
 
     const depth = wrapper.findAllComponents(NSelect).find(item => item.attributes('data-testid') === 'settings-reading-markdownHeadingDepth')
     expect(depth.props('value')).toBe(3)
@@ -296,7 +304,7 @@ describe('UserSettingsModal', () => {
     // The value already stored saves nothing.
     depth.vm.$emit('update:value', 2)
     await flushPromises()
-    expect(mocks.save).toHaveBeenCalledTimes(3)
+    expect(mocks.save).toHaveBeenCalledTimes(4)
   })
 
   it('offers 课件使用主题配色 (BETA) under the theme on the 个性化 tab, off by default', async () => {
@@ -508,6 +516,42 @@ describe('UserSettingsModal · 学习记忆 tab', () => {
     expect(wrapper.findAll('[data-testid="memory-chunk-row"]')).toHaveLength(1)
     expect(wrapper.text()).toContain('用户喜欢例子')
     expect(wrapper.text()).toContain('1 条可用于上下文的片段')
+  })
+
+  it('collapses 用户画像 and 记忆片段 independently, keeping data and the switches untouched', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const profileToggle = wrapper.find('[data-testid="settings-profile-toggle"]')
+    const chunksToggle = wrapper.find('[data-testid="settings-chunks-toggle"]')
+    expect(profileToggle.element.tagName).toBe('BUTTON')
+    expect(profileToggle.attributes('aria-expanded')).toBe('true')
+    expect(chunksToggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('[data-testid="memory-fact-row"]').isVisible()).toBe(true)
+    expect(wrapper.find('[data-testid="memory-chunk-row"]').isVisible()).toBe(true)
+
+    await profileToggle.trigger('click')
+    expect(profileToggle.attributes('aria-expanded')).toBe('false')
+    // 收起只是隐藏：内容仍在 DOM 里（不重新读取、不删数据），另一栏照常显示。
+    expect(wrapper.find('#settings-profile-content').attributes('style')).toContain('display: none')
+    expect(wrapper.find('[data-testid="memory-fact-row"]').exists()).toBe(true)
+    expect(wrapper.find('#settings-chunks-content').attributes('style') ?? '').not.toContain('display: none')
+    expect(mocks.profile).toHaveBeenCalledTimes(1)
+
+    // 展开后内容原样回来。
+    await profileToggle.trigger('click')
+    expect(profileToggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('#settings-profile-content').attributes('style') ?? '').not.toContain('display: none')
+    expect(wrapper.findAll('[data-testid="memory-fact-row"]')).toHaveLength(2)
+
+    await chunksToggle.trigger('click')
+    expect(chunksToggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('#settings-chunks-content').attributes('style')).toContain('display: none')
+    expect(wrapper.find('#settings-profile-content').attributes('style') ?? '').not.toContain('display: none')
+    // 开关不受折叠影响。
+    wrapper.findAllComponents(NSwitch)[0].vm.$emit('update:value', false)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ capabilities: { memory: false } })
+    expect(mocks.profile).toHaveBeenCalledTimes(1)
   })
 
   it('shows empty states when there is no learned data', async () => {

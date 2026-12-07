@@ -196,6 +196,8 @@ async function onRelink(file) {
 
 // ── Columns: 「设置 → 阅读」 can turn either side column off (it then takes no room) ──
 const { settings: appSettings } = useAppSettings()
+watch(() => readingSettings(appSettings.value).filterFormula,
+  value => translator.setFormulaFilter(value), { immediate: true })
 const columns = computed(() => {
   const { showExplanation, showChat } = readingSettings(appSettings.value)
   return { explanation: showExplanation, chat: showChat }

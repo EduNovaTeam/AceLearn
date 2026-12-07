@@ -3,6 +3,7 @@ import {
   browserLanguage, enoughText, matchLanguage, needsTranslation, targetLanguage, translationSettings,
 } from '@/lib/translation/languages.js'
 import { pdfBlocks } from '@/lib/translation/pdf-blocks.js'
+import { formulaSegments, isPureFormula, mathSpans, planFormula } from '@/lib/translation/formula.js'
 import { blockPaint } from '@/lib/translation/paint.js'
 import { shrinkToFit } from '@/lib/translation/fit.js'
 import { OfficeTranslation, paragraphText } from '@/lib/translation/office.js'
@@ -569,5 +570,183 @@ describe('PreviewTranslator', () => {
     instance.request([1])
     expect(instance.getSnapshot().pages.get(1).status).toBe('done')
     expect(translate).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('formula protection', () => {
+  it('protects explicit LaTeX delimiters and TeX commands, keeping the surrounding text intact', () => {
+    expect(mathSpans('设 $x^2$ 为').map(span => span.text)).toEqual(['$x^2$'])
+    expect(mathSpans('$$x^2$$')).toHaveLength(1)
+    expect(mathSpans('行内 \\(a+b\\) 结束').map(span => span.text)).toEqual(['\\(a+b\\)'])
+    expect(mathSpans('行间 \\[a^2+b^2\\] 结束').map(span => span.text)).toEqual(['\\[a^2+b^2\\]'])
+    expect(mathSpans('由 \\frac{a}{b} 可得').map(span => span.text)).toEqual(['\\frac{a}{b}'])
+    expect(mathSpans('\\alpha + \\beta').map(span => span.text)).toEqual(['\\alpha', '\\beta'])
+    expect(mathSpans('令 a_{i} 与 x^{2}').map(span => span.text)).toEqual(['a_{i}', 'x^{2}'])
+    expect(mathSpans('显示 \\[\nx=1\ny=2\n\\] 结束').map(span => span.text)).toEqual(['\\[\nx=1\ny=2\n\\]'])
+    expect(mathSpans('$$\nx=1\n$$').map(span => span.text)).toEqual(['$$\nx=1\n$$'])
+    expect(mathSpans('设 $α$ 为变量').map(span => span.text)).toEqual(['$α$'])
+    expect(formulaSegments('设 $x^2$ 为')).toEqual([
+      { math: false, text: '设 ' },
+      { math: true, text: '$x^2$' },
+      { math: false, text: ' 为' },
+    ])
+  })
+
+  it('does not mistake currency, ordinary parentheses or unmatched delimiters for formulas', () => {
+    expect(mathSpans('价格 $100 元')).toEqual([])
+    expect(mathSpans('cost $5 and $10')).toEqual([])
+    expect(mathSpans('$100$')).toEqual([])
+    expect(mathSpans('单价 $x$ 与 $100')).toHaveLength(1)
+    expect(mathSpans('普通 (a+b) 括号')).toEqual([])
+    expect(mathSpans('落下 \\( 没闭合')).toEqual([])
+    expect(mathSpans('C:\\Users\\lee')).toEqual([])
+    expect(formulaSegments('只有文字')).toEqual([{ math: false, text: '只有文字' }])
+  })
+
+  it('recognises only high-confidence pure formulas', () => {
+    expect(isPureFormula('x^2+y^2=1')).toBe(true)
+    expect(isPureFormula('$x^2 + y^2 = 1$')).toBe(true)
+    expect(isPureFormula('E=mc^2')).toBe(true)
+    expect(isPureFormula('sin x = 0.5')).toBe(true)
+    expect(isPureFormula('\\frac{a}{b}')).toBe(true)
+    expect(isPureFormula('\\alpha + \\beta')).toBe(true)
+    // 带自然语言说明、货币、句子标点或纯数字都不算。
+    expect(isPureFormula('Find x when y = 2')).toBe(false)
+    expect(isPureFormula('The value is $x^2$')).toBe(false)
+    expect(isPureFormula('由 x^2+y^2=1 可知')).toBe(false)
+    expect(isPureFormula('价格 $100 元')).toBe(false)
+    expect(isPureFormula('3x + 1 = 0.')).toBe(true)
+    expect(isPureFormula('Note: x=1')).toBe(false)
+    expect(isPureFormula('2024')).toBe(false)
+    expect(isPureFormula('a b c d')).toBe(false)
+    for (const text of ['is x=1', 'at x=1', 'No 1', 'A-1', 'C++', 'ab=1', 'if x=1']) expect(isPureFormula(text), text).toBe(false)
+    expect(isPureFormula('α²+β²=1')).toBe(true)
+  })
+
+  it('plans blocks: explicit math is always kept; pure formulas are only skipped when the setting is on', () => {
+    const mixed = planFormula('设 $x$ 为未知数', { filterFormula: false })
+    expect(mixed).toMatchObject({ keepOriginal: false, pure: false })
+    expect(mixed.segments.map(segment => segment.text)).toEqual(['设 ', '$x$', ' 为未知数'])
+
+    expect(planFormula('$x^2$').keepOriginal).toBe(true)
+    expect(planFormula('x^2+y^2=1', { filterFormula: false }).keepOriginal).toBe(false)
+    expect(planFormula('x^2+y^2=1', { filterFormula: true }).keepOriginal).toBe(true)
+    expect(planFormula('由 x^2+y^2=1 可知', { filterFormula: true }).keepOriginal).toBe(false)
+  })
+
+  it('keeps structured Word formulas and their surrounding text in separate slots', () => {
+    const container = document.createElement('div')
+    container.innerHTML = '<section class="docx"><p>Before <math><mi>x</mi><mo>=</mo><mn>1</mn></math> after</p></section>'
+    const original = container.innerHTML
+    const pagesOf = root => [...root.querySelectorAll('section.docx')]
+    const office = { kind: 'docx', container, pagesOf, page: n => pagesOf(container)[n - 1] }
+    const view = new OfficeTranslation(office)
+    expect(view.texts(1)).toEqual(['Before', 'after'])
+    view.apply(1, ['之前', '之后'])
+    expect(view.pages[0].querySelector('math').outerHTML).toBe('<math><mi>x</mi><mo>=</mo><mn>1</mn></math>')
+    expect(view.pages[0].textContent).toBe('之前 x=1 之后')
+    expect(container.innerHTML).toBe(original)
+    view.destroy()
+  })
+
+  it('filters a pure formula split by Markdown superscripts but keeps explanatory prose', () => {
+    const container = document.createElement('div')
+    container.innerHTML = '<section class="md-unit"><p>x<sup>2+y</sup>2=1</p><p>Find x<sup>2</sup> in this example.</p></section>'
+    const pagesOf = root => [...root.querySelectorAll('.md-unit')]
+    const view = new OfficeTranslation({ kind: 'md', container, pagesOf, page: n => pagesOf(container)[n - 1] })
+    expect(view.texts(1, { filterFormula: true })).toEqual(['', '', '', 'Find x', '2', 'in this example.'])
+    expect(view.texts(1, { filterFormula: false }).slice(0, 3)).toEqual(['x', '2+y', '2=1'])
+    view.destroy()
+  })
+})
+
+describe('formula-aware PreviewTranslator', () => {
+  const formulaPage = () => [
+    item('设 $x^2$ 为半径', 60, 60, 14, 160),
+    item('Chapter one explains the idea', 60, 90, 14, 220),
+  ]
+
+  function formulaTranslator(options = {}) {
+    const translate = options.translate ?? vi.fn(async (_session, body) => translated(body))
+    const fallback = options.fallback ?? vi.fn(async () => { throw new Error('unavailable') })
+    const instance = new PreviewTranslator({
+      sessionId: 's1',
+      document: { kind: 'pdf', pdf: fakePdf(options.items ?? formulaPage) },
+      translate,
+      fallback,
+      formulaFilter: options.formulaFilter === true,
+    })
+    instance.configure({ source: 'auto', target: 'en', filterFormula: options.formulaFilter === true })
+    return { instance, translate, fallback }
+  }
+
+  it('translates only the text of a mixed block and keeps the formula exactly where it was', async () => {
+    const { instance, translate } = formulaTranslator()
+    await instance.check()
+    instance.setEnabled(true)
+    instance.request([1])
+    await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('done'))
+    expect(translate.mock.calls[0][1].blocks).toEqual([
+      { id: 'b0s0', text: '设' },
+      { id: 'b0s2', text: '为半径' },
+      { id: 'b1', text: 'Chapter one explains the idea' },
+    ])
+    expect(instance.getSnapshot().pages.get(1).texts)
+      .toEqual(['译:设 $x^2$ 译:为半径', '译:Chapter one explains the idea'])
+  })
+
+  it('skips pure formulas when the filter is on and reverts one already translated when it is turned on', async () => {
+    const items = () => [item('x^2+y^2=1', 60, 60), item('Chapter one explains the idea', 60, 90)]
+    const { instance, translate } = formulaTranslator({ items })
+    await instance.check()
+    instance.setEnabled(true)
+    instance.request([1])
+    await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('done'))
+    // 关闭（默认）：纯公式与说明文字一样送去翻译。
+    expect(instance.getSnapshot().pages.get(1).texts)
+      .toEqual(['译:x^2+y^2=1', '译:Chapter one explains the idea'])
+
+    // 打开过滤：取消旧配置、清空已译页（纯公式立即回到原文），再按新计划翻译。
+    instance.setFormulaFilter(true)
+    expect(instance.getSnapshot().pages.size).toBe(0)
+    instance.request([1])
+    await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('done'))
+    expect(translate).toHaveBeenCalledTimes(2)
+    expect(translate.mock.calls[1][1].blocks).toEqual([{ id: 'b1', text: 'Chapter one explains the idea' }])
+    expect(instance.getSnapshot().pages.get(1)).toMatchObject({
+      texts: [null, '译:Chapter one explains the idea'],
+      blockStates: {
+        b0: { id: 'b0', status: 'unchanged' },
+        b1: { id: 'b1', status: 'translated', text: '译:Chapter one explains the idea' },
+      },
+    })
+
+    // 再关掉：恢复翻译整页（含纯公式），同样先清空。
+    instance.setFormulaFilter(false)
+    expect(instance.getSnapshot().pages.size).toBe(0)
+    instance.request([1])
+    await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('done'))
+    expect(instance.getSnapshot().pages.get(1).texts)
+      .toEqual(['译:x^2+y^2=1', '译:Chapter one explains the idea'])
+  })
+
+  it('drops in-flight results of the previous formula setting', async () => {
+    const gates = []
+    const translate = vi.fn((_session, body) => new Promise((resolve) => { gates.push(() => resolve(translated(body))) }))
+    const instance = new PreviewTranslator({
+      sessionId: 's1',
+      document: { kind: 'pdf', pdf: fakePdf(page => [item(`Heading of page ${page}`, 60, 60)]) },
+      translate,
+    })
+    instance.configure({ source: 'auto', target: 'en' })
+    await instance.check()
+    instance.setEnabled(true)
+    instance.request([1])
+    await vi.waitFor(() => expect(translate).toHaveBeenCalledTimes(1))
+    instance.setFormulaFilter(true)
+    expect(instance.getSnapshot().pages.size).toBe(0)
+    gates.splice(0).forEach(open => open())
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(instance.getSnapshot().pages.size).toBe(0)
   })
 })

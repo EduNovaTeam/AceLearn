@@ -61,6 +61,7 @@ export const EXACT = {
   '记忆提取模型不能为空。': 'The memory extraction model cannot be empty.',
   '记忆整理模型不能为空。': 'The memory consolidation model cannot be empty.',
   '翻译模型不能为空。': 'The translation model cannot be empty.',
+  '翻译时过滤公式必须是布尔值。': 'The translation formula filter must be a boolean.',
   '学习记忆开关必须是布尔值。': 'The learning memory switch must be a boolean.',
   '个性化开关必须是布尔值。': 'The personalization switch must be a boolean.',
   '聚焦页之前的页数必须是 0 到 20 之间的整数。': 'Pages before the focused page must be a whole number from 0 to 20.',

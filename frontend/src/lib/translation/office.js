@@ -70,6 +70,7 @@ export class OfficeTranslation {
     })
     /** Markdown 以标题划节，块级结构比 PPT / Word 的段落多：标题、列表、表格、引用等按自己的规则取文字。 */
     this.markdown = office.kind === 'md' ? new MarkdownTranslation(office, this.pages) : null
+    this.protectedText = this.markdown ?? (office.container.querySelector('math, .katex, .MathJax, mjx-container') ? new MarkdownTranslation(office, this.pages) : null)
     /** 页码 → 已换成译文的段落下标；挂到页面上之后按原文高度缩小字号。 */
     this.translated = new Map()
     this.themeRun = 0
@@ -96,15 +97,15 @@ export class OfficeTranslation {
   }
 
   /** 一页各段（Markdown 为各块）的原文；下标与 apply 的 texts 对应。 */
-  texts(pageNumber) {
-    if (this.markdown) return this.markdown.texts(pageNumber)
+  texts(pageNumber, options) {
+    if (this.protectedText) return this.protectedText.texts(pageNumber, options)
     return this.paragraphs(pageNumber).map(({ source }) => paragraphText(source))
   }
 
   /** 把一页的译文排进副本：`texts[i]` 不是字符串的段落（块）保持原文。 */
   apply(pageNumber, texts) {
-    if (this.markdown) {
-      this.translated.set(pageNumber, this.markdown.apply(pageNumber, texts))
+    if (this.protectedText) {
+      this.translated.set(pageNumber, this.protectedText.apply(pageNumber, texts))
       if (this.container.isConnected) this.fit(pageNumber)
       return
     }
@@ -127,6 +128,13 @@ export class OfficeTranslation {
       const source = this.office.page(pageNumber), target = this.pages[pageNumber - 1]
       if (!source || !target) return
       shrinkToFit({ measure: () => target.offsetHeight, limit: source.offsetHeight, apply: scale => scaleFonts(target, scale) })
+      return
+    }
+    if (this.protectedText) {
+      const roots = new Map(this.protectedText.blocks(pageNumber).map(item => [item.root, item.targetRoot]))
+      for (const [source, target] of roots) {
+        shrinkToFit({ measure: () => target.offsetHeight, limit: source.offsetHeight, apply: scale => scaleFonts(target, scale) })
+      }
       return
     }
     this.paragraphs(pageNumber).forEach(({ source, target }, index) => {

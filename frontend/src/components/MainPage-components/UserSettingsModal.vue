@@ -432,6 +432,21 @@
               @update:value="(value) => saveReading('markdownHeadingDepth', value)"
             />
           </div>
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">
+                {{ t('settings.reading.filterFormula') }}
+                <NTag size="small" round :bordered="false" type="warning" class="beta-tag" data-testid="settings-beta-formula">{{ t('settings.beta') }}</NTag>
+              </div>
+              <div class="setting-sub">{{ t('settings.reading.filterFormulaHelp') }}</div>
+            </div>
+            <NSwitch
+              :value="reading.filterFormula"
+              :loading="saving"
+              data-testid="settings-reading-filterFormula"
+              @update:value="(value) => saveReading('filterFormula', value)"
+            />
+          </div>
         </div>
 
         <div v-else-if="activeTab === 'memory'" class="settings-panel memory-panel">
@@ -461,17 +476,30 @@
           </div>
 
           <div class="settings-subheader">
-            <div class="setting-title">{{ t('settings.memory.profileTitle') }}</div>
-            <div class="setting-sub">
-              {{ t('settings.profile.counts', {
-                active: activeSlotCount,
-                paused: pausedSlotCount ? t('settings.profile.pausedCount', { count: pausedSlotCount }) : '',
-              }) }}
-            </div>
+            <button
+              type="button"
+              class="settings-subheader-toggle"
+              :aria-expanded="profileOpen"
+              aria-controls="settings-profile-content"
+              data-testid="settings-profile-toggle"
+              @click="profileOpen = !profileOpen"
+            >
+              <span class="setting-title">
+                {{ t('settings.memory.profileTitle') }}
+                <n-icon :size="14" :component="ChevronDownOutline" class="subheader-caret" :class="{ 'is-collapsed': !profileOpen }" aria-hidden="true" />
+              </span>
+              <span class="setting-sub">
+                {{ t('settings.profile.counts', {
+                  active: activeSlotCount,
+                  paused: pausedSlotCount ? t('settings.profile.pausedCount', { count: pausedSlotCount }) : '',
+                }) }}
+              </span>
+            </button>
           </div>
-          <div v-if="profileLoading" class="state-row compact" role="status">{{ t('common.loading') }}</div>
-          <div v-else-if="profileError" class="state-row error compact">{{ profileError }}</div>
-          <template v-else>
+          <div v-show="profileOpen" id="settings-profile-content">
+            <div v-if="profileLoading" class="state-row compact" role="status">{{ t('common.loading') }}</div>
+            <div v-else-if="profileError" class="state-row error compact">{{ profileError }}</div>
+            <template v-else>
             <div v-if="!profileSlots.length" class="setting-row-empty">
               <div>{{ t('settings.profile.noSlots') }}</div>
               <div class="setting-sub">{{ t('settings.profile.noSlotsHelp') }}</div>
@@ -609,11 +637,29 @@
                 </div>
               </li>
             </ul>
+            </template>
+          </div>
 
-            <div class="settings-subheader">
-              <div class="setting-title">{{ t('settings.memory.chunks') }}</div>
-              <div class="setting-sub">{{ t('settings.memory.count', { count: memoryChunkCount }) }}</div>
-            </div>
+          <div class="settings-subheader">
+            <button
+              type="button"
+              class="settings-subheader-toggle"
+              :aria-expanded="chunksOpen"
+              aria-controls="settings-chunks-content"
+              data-testid="settings-chunks-toggle"
+              @click="chunksOpen = !chunksOpen"
+            >
+              <span class="setting-title">
+                {{ t('settings.memory.chunks') }}
+                <n-icon :size="14" :component="ChevronDownOutline" class="subheader-caret" :class="{ 'is-collapsed': !chunksOpen }" aria-hidden="true" />
+              </span>
+              <span class="setting-sub">{{ t('settings.memory.count', { count: memoryChunkCount }) }}</span>
+            </button>
+          </div>
+          <div v-show="chunksOpen" id="settings-chunks-content">
+            <div v-if="profileLoading" class="state-row compact" role="status">{{ t('common.loading') }}</div>
+            <div v-else-if="profileError" class="state-row error compact">{{ profileError }}</div>
+            <template v-else>
             <div v-if="!memoryChunks.length" class="setting-row-empty">{{ t('settings.memory.noChunks') }}</div>
             <ul v-else class="memory-list">
               <li v-for="item in memoryChunks" :key="item.id" class="setting-row-item" data-testid="memory-chunk-row">
@@ -645,7 +691,8 @@
                 </button>
               </li>
             </ul>
-          </template>
+            </template>
+          </div>
         </div>
       </section>
     </div>
@@ -693,6 +740,9 @@ const {
 
 const memoryEnabled = computed(() => settings.value?.capabilities?.memory !== false)
 const personalizationEnabled = computed(() => settings.value?.capabilities?.personalization !== false)
+// 「用户画像」与「记忆片段」两栏各自独立折叠：默认展开，收起只是隐藏内容（数据与开关都不受影响）。
+const profileOpen = ref(true)
+const chunksOpen = ref(true)
 
 watch(activeTab, (tab) => {
   if (props.show && tab === 'memory') void loadProfile()
@@ -1290,6 +1340,40 @@ async function saveCompaction(value) {
 .settings-subheader {
   padding: 8px 8px 6px;
   border-bottom: 1px solid var(--nw-border-soft, #eef0f3);
+}
+/* 可折叠的分栏标题（用户画像 / 记忆片段）：整块标题是按钮，键盘可操作，图标随展开状态旋转。 */
+.settings-subheader-toggle {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.settings-subheader-toggle:hover .setting-title,
+.settings-subheader-toggle:focus-visible .setting-title {
+  color: var(--nw-primary);
+}
+.settings-subheader-toggle:focus-visible {
+  outline: 2px solid var(--nw-primary);
+  outline-offset: 2px;
+}
+.settings-subheader-toggle .setting-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.subheader-caret {
+  color: var(--nw-text-tertiary);
+  transition: transform 120ms ease;
+}
+.subheader-caret.is-collapsed {
+  transform: rotate(-90deg);
 }
 .model-row {
   padding-left: 8px;

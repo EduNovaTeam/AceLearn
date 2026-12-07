@@ -9,6 +9,7 @@ import { builtinTranslate } from './builtin.js'
 import { enoughText, letterCount, needsTranslation } from './languages.js'
 import { OfficeTranslation } from './office.js'
 import { pdfBlocks } from './pdf-blocks.js'
+import { planFormula } from './formula.js'
 
 const CONCURRENCY = 2
 /** 判断可用性时最多抽查的页数（均匀分布在整份课件里）。 */
@@ -24,13 +25,15 @@ const SAMPLE_PAGES = 12
 export class PreviewTranslator {
   /**
    * @param {{ sessionId: string, document: { kind: 'pdf'|'pptx'|'docx', pdf?: object, office?: object },
-   *   translate?: typeof apiTranslatePage, fallback?: typeof builtinTranslate }} options
+   *   translate?: typeof apiTranslatePage, fallback?: typeof builtinTranslate, formulaFilter?: boolean }} options
+   *   formulaFilter：「设置 → 阅读」的「翻译时过滤公式」，仅跳过整段纯公式。
    */
-  constructor({ sessionId, document, translate = apiTranslatePage, fallback = builtinTranslate }) {
+  constructor({ sessionId, document, translate = apiTranslatePage, fallback = builtinTranslate, formulaFilter = false }) {
     this.sessionId = sessionId
     this.document = document
     this.translate = translate
     this.fallback = fallback
+    this.filterFormula = formulaFilter === true
     /** @type {TranslatorSnapshot} */
     this.snapshot = { available: null, enabled: false, busy: false, pages: new Map(), view: null }
     this.config = null
@@ -85,13 +88,28 @@ export class PreviewTranslator {
     return letters
   }
 
-  /** 源语言（'auto' 或语言代码）与目标语言；变化时作废已有译文，进行中的请求一并取消。 */
-  configure({ source, target }) {
-    if (this.config?.source === source && this.config?.target === target) return
+  /**
+   * 源语言（'auto' 或语言代码）、目标语言与「翻译时过滤公式」；任一项变化时作废已有译文，
+   * 进行中的请求一并取消，已译的页（含刚译过的纯公式）回到原文，再按需重新翻译。
+   * 省略 filterFormula 时保持当前值。
+   */
+  configure({ source, target, filterFormula = this.filterFormula }) {
+    const filter = filterFormula === true
+    if (this.config?.source === source && this.config?.target === target && this.filterFormula === filter) return
     this.config = { source, target }
+    this.filterFormula = filter
     this.cancel()
     this.snapshot.view?.destroy()
     this.publish({ pages: new Map(), view: this.snapshot.enabled ? this.officeView() : null, busy: false })
+  }
+
+  /** 「翻译时过滤公式」开关（设置里的 BETA 项）；切换走 configure，取消旧请求并清空已译页。 */
+  setFormulaFilter(enabled) {
+    if (!this.config) {
+      this.filterFormula = enabled === true
+      return
+    }
+    this.configure({ ...this.config, filterFormula: enabled === true })
   }
 
   officeView() {
@@ -154,7 +172,7 @@ export class PreviewTranslator {
 
   /** PDF：文本块（含位置）；Office：译文副本里各段的原文。 */
   async blocks(pageNumber) {
-    if (this.document.kind !== 'pdf') return this.snapshot.view?.texts(pageNumber) ?? []
+    if (this.document.kind !== 'pdf') return this.snapshot.view?.texts(pageNumber, { filterFormula: this.filterFormula }) ?? []
     const page = await this.document.pdf.getPage(pageNumber)
     return pdfBlocks((await page.getTextContent()).items, page.getViewport({ scale: 1 }))
   }
@@ -169,16 +187,36 @@ export class PreviewTranslator {
       const blocks = await this.blocks(pageNumber)
       if (version !== this.version) return
       const sources = pdf ? blocks.map(block => block.text) : blocks
-      const wanted = sources.flatMap((text, index) => (needsTranslation(text, target) ? [index] : []))
-      const payload = wanted.map(index => ({ id: `b${index}`, text: sources[index] }))
-      const blockStates = Object.fromEntries(sources.map((text, index) => [`b${index}`, {
-        id: `b${index}`, status: 'unchanged', text,
-      }]))
-      for (const block of payload) blockStates[block.id] = previous?.blockStates?.[block.id] ?? { id: block.id, status: 'missing' }
+      // 每块按明确的公式片段拆开：公式片段原样保留，只有文字片段会送去翻译（混合段落因此不会把公式交给模型）。
+      const plans = sources.map(text => planFormula(text, { filterFormula: this.filterFormula }))
+      const parts = plans.map((plan, blockIndex) => plan.segments.map((segment, segmentIndex) => ({
+        ...segment,
+        id: segment.math ? '' : (plan.segments.length === 1 ? `b${blockIndex}` : `b${blockIndex}s${segmentIndex}`),
+        core: segment.math ? '' : segment.text.trim(),
+        lead: segment.math ? '' : (segment.text.match(/^\s*/)?.[0] ?? ''),
+        trail: segment.math ? '' : (segment.text.match(/\s*$/)?.[0] ?? ''),
+      })))
+      const wanted = []
+      const blockStates = {}
+      plans.forEach((plan, blockIndex) => {
+        if (plan.keepOriginal) {
+          blockStates[`b${blockIndex}`] = { id: `b${blockIndex}`, status: 'unchanged', text: sources[blockIndex] }
+          return
+        }
+        for (const part of parts[blockIndex]) {
+          if (part.math || !part.core) continue
+          if (needsTranslation(part.core, target)) {
+            wanted.push({ id: part.id, text: part.core })
+            blockStates[part.id] = previous?.blockStates?.[part.id] ?? { id: part.id, status: 'missing' }
+          } else {
+            blockStates[part.id] = { id: part.id, status: 'unchanged', text: part.core }
+          }
+        }
+      })
       let failure = '', engine = 'gateway'
-      if (payload.length) {
+      if (wanted.length) {
         try {
-          const result = await this.translate(this.sessionId, { page: pageNumber, source, target, blocks: payload }, controller.signal)
+          const result = await this.translate(this.sessionId, { page: pageNumber, source, target, blocks: wanted }, controller.signal)
           if (version !== this.version) return
           for (const block of result.blocks) blockStates[block.id] = block
           failure = result.error ?? ''
@@ -186,7 +224,7 @@ export class PreviewTranslator {
           if (version !== this.version) return
           failure = error instanceof Error ? error.message : ''
         }
-        const missing = payload.filter(block => !['translated', 'unchanged'].includes(blockStates[block.id].status))
+        const missing = wanted.filter(block => !['translated', 'unchanged'].includes(blockStates[block.id].status))
         if (missing.length) {
           try {
             const translated = await this.fallback(missing.map(block => block.text), { source, target, signal: controller.signal })
@@ -195,12 +233,12 @@ export class PreviewTranslator {
               if (text) blockStates[block.id] = { id: block.id, status: text === block.text ? 'unchanged' : 'translated', text }
             })
             const supplied = missing.some(block => ['translated', 'unchanged'].includes(blockStates[block.id].status))
-            if (supplied) engine = missing.length < payload.length ? 'mixed' : 'browser'
+            if (supplied) engine = missing.length < wanted.length ? 'mixed' : 'browser'
           } catch { /* Keep validated model results and allow retry of only the missing blocks. */ }
         }
       }
       if (version !== this.version) return
-      const texts = sources.map((_, index) => blockStates[`b${index}`].status === 'translated' ? blockStates[`b${index}`].text : null)
+      const texts = sources.map((_, blockIndex) => this.assemble(plans[blockIndex], parts[blockIndex], blockStates))
       const complete = Object.values(blockStates).every(block => ['translated', 'unchanged'].includes(block.status))
       if (!pdf) this.snapshot.view?.apply(pageNumber, texts)
       this.setPage(pageNumber, { status: complete ? 'done' : 'error', texts, blockStates, engine,
@@ -211,6 +249,27 @@ export class PreviewTranslator {
     } finally {
       this.controllers.delete(controller)
     }
+  }
+
+  /** 一块的最终文字：公式片段原样，文字片段用译文；没有任何文字片段被翻译时返回 null（保持原文）。 */
+  assemble(plan, parts, blockStates) {
+    if (plan.keepOriginal) return null
+    let changed = false
+    let text = ''
+    for (const part of parts) {
+      if (part.math || !part.core) {
+        text += part.text
+        continue
+      }
+      const state = blockStates[part.id]
+      if (state?.status === 'translated') {
+        changed = true
+        text += `${part.lead}${state.text}${part.trail}`
+      } else {
+        text += part.text
+      }
+    }
+    return changed ? text : null
   }
 
   /** 作废进行中与排队的页（它们的结果不再写回）。 */

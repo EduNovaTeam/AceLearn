@@ -46,7 +46,10 @@ describe('app settings v2', () => {
       },
       capabilities: { contextCompaction: true, memory: true, personalization: true },
       chat: { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 },
-      reading: { showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false },
+      reading: {
+        showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false,
+        filterFormula: false,
+      },
       search: { enabled: false, order: ['bocha', 'tavily', 'brave', 'exa', 'deepseek'], maxResults: 5, keys: { bocha: '', tavily: '', brave: '', exa: '', deepseek: '' } },
     });
   });
@@ -154,21 +157,31 @@ describe('app settings v2', () => {
     expect(FRONTEND_HEADING_DEPTH).toEqual(MARKDOWN_HEADING_DEPTH);
     expect(server.settings.get().reading).toEqual({
       showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false,
+      filterFormula: false,
     });
-    const patched = await put({ reading: { showChat: false, markdownHeadingDepth: 1, restoreLastSession: true, themedDocuments: true } });
+    const patched = await put({ reading: { showChat: false, markdownHeadingDepth: 1, restoreLastSession: true, themedDocuments: true, filterFormula: true } });
     expect(patched.status).toBe(200);
-    const stored = { showExplanation: true, showChat: false, markdownHeadingDepth: 1, restoreLastSession: true, themedDocuments: true };
+    const stored = {
+      showExplanation: true, showChat: false, markdownHeadingDepth: 1, restoreLastSession: true, themedDocuments: true,
+      filterFormula: true,
+    };
     expect((await patched.json() as SettingsResponse).settings.reading).toEqual(stored);
 
     for (const reading of [
       { markdownHeadingDepth: 0 }, { markdownHeadingDepth: 7 }, { markdownHeadingDepth: 2.5 }, { showChat: 'no' },
-      { restoreLastSession: 1 }, { themedDocuments: 'yes' }, { other: true },
+      { restoreLastSession: 1 }, { themedDocuments: 'yes' }, { filterFormula: 'yes' }, { other: true },
     ]) {
       expect((await put({ reading })).status).toBe(400);
     }
     expect(server.settings.get().reading).toEqual(stored);
     expect(normalizeSettings({ reading: { markdownHeadingDepth: 9, showExplanation: false, restoreLastSession: 'yes', themedDocuments: 1 } }).reading)
-      .toEqual({ showExplanation: false, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false });
+      .toEqual({
+        showExplanation: false, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false,
+        filterFormula: false,
+      });
+    // 「翻译时过滤公式」默认关闭，开启后保留；损坏的值回退关闭。
+    expect(normalizeSettings({ reading: { filterFormula: true } }).reading.filterFormula).toBe(true);
+    expect(normalizeSettings({ reading: { filterFormula: 1 } }).reading.filterFormula).toBe(false);
   });
 
   it('stores the search settings: one key per service and a fallback order; the frontend uses the same defaults', async () => {

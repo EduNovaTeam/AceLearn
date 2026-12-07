@@ -4,6 +4,8 @@
 // 标题、列表、表格单元格……——都先结束当前段，再在元素内部另起一段。因此链接标签、强调文字、公式 / 代码
 // 两侧的文字各有自己的译文归属，不会把一整句按长度切进 <a> 或 <strong>。代码块 / 行内代码、公式
 // （KaTeX / MathML）、图片、图表等结构节点既不收集文字，也不会被替换；原件完全不动。
+import { isPureFormula } from './formula.js'
+
 const STRUCTURE = [
   'pre', 'code', 'kbd', 'samp', 'var', 'img', 'picture', 'svg', 'canvas', 'video', 'audio', 'iframe',
   'object', 'embed', 'button', 'input', 'select', 'textarea', 'script', 'style', 'noscript', 'template',
@@ -64,6 +66,7 @@ export class MarkdownTranslation {
   constructor(office, pages) {
     this.office = office
     this.pages = pages
+    this.selector = office.kind === 'md' ? null : 'p'
   }
 
   /** 原件与副本里一一对应的文本片段；只保留原件里有文字的片段。 */
@@ -71,14 +74,25 @@ export class MarkdownTranslation {
     const source = this.office.page(pageNumber)
     const target = this.pages[pageNumber - 1]
     if (!source || !target) return []
-    const targets = textRuns(target)
-    return textRuns(source)
-      .map((run, index) => ({ source: run, target: targets[index] }))
-      .filter(item => item.target && runText(item.source))
+    const sources = this.selector ? [...source.querySelectorAll(this.selector)] : [source]
+    const targetRoots = this.selector ? [...target.querySelectorAll(this.selector)] : [target]
+    return sources.flatMap((root, rootIndex) => {
+      const targets = targetRoots[rootIndex] ? textRuns(targetRoots[rootIndex]) : []
+      return textRuns(root).map((run, index) => ({ source: run, target: targets[index], root, targetRoot: targetRoots[rootIndex] }))
+        .filter(item => item.target && runText(item.source))
+    })
   }
 
-  texts(pageNumber) {
-    return this.blocks(pageNumber).map(({ source }) => runText(source))
+  texts(pageNumber, { filterFormula = false } = {}) {
+    const checked = new Map()
+    return this.blocks(pageNumber).map(({ source }) => {
+      const parent = source.nodes[0].parentElement?.closest('p, li, th, td, h1, h2, h3, h4, h5, h6')
+      if (filterFormula && parent?.querySelector('sup, sub')) {
+        if (!checked.has(parent)) checked.set(parent, isPureFormula(parent.textContent))
+        if (checked.get(parent)) return ''
+      }
+      return runText(source)
+    })
   }
 
   apply(pageNumber, texts) {

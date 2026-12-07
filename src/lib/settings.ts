@@ -57,10 +57,13 @@ export interface ReadingSettings {
   restoreLastSession: boolean;
   /** PDF / PPT / Word 课件按当前主题的底色与文字色显示（BETA）。 */
   themedDocuments: boolean;
+  /** 翻译时跳过整段纯公式（BETA）：KaTeX / MathML 与明确的 LaTeX 片段始终受保护，这个开关只额外跳过没有说明文字的纯公式。 */
+  filterFormula: boolean;
 }
 
 export const DEFAULT_READING_SETTINGS: ReadingSettings = {
   showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false,
+  filterFormula: false,
 };
 
 /**
@@ -212,6 +215,7 @@ const patchSchema = z.object({
     markdownHeadingDepth: chatNumber(MARKDOWN_HEADING_DEPTH, 'Markdown 标题层级必须是 1 到 6 之间的整数。'),
     restoreLastSession: z.boolean('启动时恢复上次的会话必须是布尔值。'),
     themedDocuments: z.boolean('课件使用主题配色必须是布尔值。'),
+    filterFormula: z.boolean('翻译时过滤公式必须是布尔值。'),
   }).partial().strict().optional(),
   search: z.object({
     enabled: z.boolean('联网搜索开关必须是布尔值。'),
@@ -366,6 +370,7 @@ export function normalizeSettings(value: unknown): AppSettings {
         && depth <= MARKDOWN_HEADING_DEPTH.max ? depth : DEFAULT_READING_SETTINGS.markdownHeadingDepth,
       restoreLastSession: readingRaw['restoreLastSession'] === true,
       themedDocuments: readingRaw['themedDocuments'] === true,
+      filterFormula: readingRaw['filterFormula'] === true,
     },
     search: normalizeSearch(raw['search']),
   };
