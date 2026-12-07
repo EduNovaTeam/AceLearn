@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LearningController } from '@/lib/learning/controller.js'
+import {
+  LearningController, branchInfoForConversation, visibleConversationMessages, withBranchInfo,
+} from '@/lib/learning/controller.js'
 import { composeInput } from '@/lib/learning/quotes.js'
 import { locale } from '@/i18n/Index.js'
 
@@ -26,10 +28,10 @@ const workspace = {
 }
 const quote = { id: 'q1', text: '引用原文', kind: 'page', page: 2, start: 3, length: 4 }
 
-function memoryStore(initial = workspace) {
+function memoryStore(initial = workspace, initialMessages = [], initialConversations = [{ id: 'c1', createdAt: 1 }]) {
   let stored = { ...initial }
-  const records = new Map()
-  let conversations = [{ id: 'c1', createdAt: 1 }]
+  const records = new Map(initialMessages.map(message => [message.id, { ...message }]))
+  let conversations = initialConversations
   const store = {
     restore: vi.fn(async () => ({ workspace: stored, conversations, messages: [...records.values()] })),
     position: vi.fn(async (documentId, page) => {
@@ -44,6 +46,8 @@ function memoryStore(initial = workspace) {
       conversations = conversations.filter(item => item.id !== id)
       for (const [key, message] of records) if (message.conversationId === id) records.delete(key)
     }),
+    editQuestion: vi.fn(),
+    selectBranch: vi.fn(),
   }
   return { store, records, workspace: () => stored, conversations: () => conversations }
 }
@@ -60,8 +64,8 @@ function dependencies(overrides = {}) {
   }
 }
 
-async function setup(overrides = {}) {
-  const memory = memoryStore()
+async function setup(overrides = {}, messages = [], conversations) {
+  const memory = memoryStore(workspace, messages, conversations)
   const deps = dependencies(overrides)
   const controller = new LearningController(memory.store, deps)
   await controller.restore()
@@ -631,5 +635,92 @@ describe('conversations (chat tabs)', () => {
     await controller.closeConversation('c1')
     expect(controller.getSnapshot().conversations).toHaveLength(2)
     expect(controller.getSnapshot().error).toBe('对话不存在或已被关闭。')
+  })
+})
+
+describe('question branches', () => {
+  it('starts a fresh conversation with an explicit root and links the next question to it', async () => {
+    const { controller, records } = await setup()
+    await controller.send('第一问')
+    await controller.send('第二问')
+    const questions = [...records.values()].filter(message => message.role === 'user')
+    expect(questions[0].parentRequestId).toBeNull()
+    expect(questions[1].parentRequestId).toBe(questions[0].requestId)
+    expect(controller.getSnapshot().conversations[0].branchPath).toEqual(questions.map(message => message.requestId))
+  })
+  const oldUser = {
+    id: 'u-old', documentId: 'doc', sequence: 0, role: 'user', pageNumber: 1, kind: 'question', content: '旧问题',
+    status: 'completed', requestId: 'r-old', conversationId: 'c1', quotes: [quote], attachments: ['shot-1'],
+  }
+  const oldAnswer = {
+    id: 'a-old', documentId: 'doc', sequence: 1, role: 'assistant', pageNumber: 1, kind: 'question', content: '旧回答',
+    status: 'completed', requestId: 'r-old', conversationId: 'c1',
+  }
+  const branchConversation = { id: 'c1', createdAt: 1, branchPath: ['r-old'] }
+
+  it('edits a question into a new branch, streams ancestor-only history and stores the answer budget', async () => {
+    let streamed
+    const { controller, store } = await setup({
+      stream: vi.fn(async (request, _signal, text, _reasoning, _tools, budget) => {
+        streamed = request
+        budget({ usedTokens: 1234, contextWindow: 131_072, estimated: true })
+        text('新回答')
+      }),
+    }, [oldUser, oldAnswer], [branchConversation])
+    await controller.restore()
+    vi.mocked(store.editQuestion).mockResolvedValue({
+      changed: true,
+      requestId: 'r-new',
+      branchPath: ['r-new'],
+      user: {
+        ...oldUser, id: 'u-new', content: '新问题', requestId: 'r-new', status: 'completed',
+      },
+      answer: {
+        ...oldAnswer, id: 'a-new', content: '', requestId: 'r-new', status: 'pending',
+      },
+    })
+
+    expect(await controller.editQuestion('u-old', '新问题', { range: { before: 2, after: 3 } })).toBe(true)
+    expect(store.editQuestion).toHaveBeenCalledWith('c1', 'u-old', '新问题')
+    expect(streamed).toMatchObject({ requestId: 'r-new', conversationId: 'c1', attachments: ['shot-1'] })
+    expect(streamed.input).toBe(composeInput('新问题', [quote]))
+    expect(streamed.history).toEqual([])
+    expect(controller.getSnapshot().conversations[0]).toMatchObject({ branchPath: ['r-new'] })
+    const edited = controller.getSnapshot().messages.find(message => message.id === 'a-new')
+    expect(edited).toMatchObject({ content: '新回答', status: 'completed', budget: { usedTokens: 1234, contextWindow: 131_072, estimated: true } })
+    const saved = vi.mocked(store.messages).mock.calls.flatMap(([messages]) => messages)
+    expect(saved.find(message => message.id === 'a-new')?.budget).toEqual({ usedTokens: 1234, contextWindow: 131_072, estimated: true })
+  })
+
+  it('switches branches without calling the model and keeps the selected path', async () => {
+    const { controller, store, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    await controller.restore()
+    vi.mocked(store.selectBranch).mockResolvedValue({ branchPath: ['r-old', 'r-child'] })
+    expect(await controller.selectBranch('u-old', 'r-old')).toBe(true)
+    expect(store.selectBranch).toHaveBeenCalledWith('c1', 'u-old', 'r-old')
+    expect(controller.getSnapshot().conversations[0]).toMatchObject({ branchPath: ['r-old', 'r-child'] })
+    expect(deps.stream).not.toHaveBeenCalled()
+    expect(deps.prepare).not.toHaveBeenCalled()
+  })
+
+  it('derives visible messages and sibling positions from the selected branch', () => {
+    const messages = [
+      { ...oldUser },
+      { ...oldAnswer },
+      { ...oldUser, id: 'u-new', requestId: 'r-new', sequence: 2, content: '新问题' },
+      { ...oldAnswer, id: 'a-new', requestId: 'r-new', sequence: 3, content: '新回答' },
+      { ...oldUser, id: 'u-child', requestId: 'r-child', sequence: 4, parentRequestId: 'r-new', content: '追问' },
+      { ...oldAnswer, id: 'a-child', requestId: 'r-child', sequence: 5, parentRequestId: 'r-new', content: '继续回答' },
+      { ...oldAnswer, id: 'e-1', requestId: 'r-explain', kind: 'explain', conversationId: undefined, content: '讲解' },
+    ]
+    const conversation = { id: 'c1', createdAt: 1, branchPath: ['r-new', 'r-child'] }
+    expect(visibleConversationMessages(messages, conversation).map(message => message.id))
+      .toEqual(['u-new', 'a-new', 'u-child', 'a-child', 'e-1'])
+    const info = branchInfoForConversation(messages, conversation)
+    expect(info.get('r-old')).toEqual({ index: 0, requestIds: ['r-old', 'r-new'] })
+    expect(info.get('r-new')).toEqual({ index: 1, requestIds: ['r-old', 'r-new'] })
+    expect(info.get('r-child')).toEqual({ index: 0, requestIds: ['r-child'] })
+    expect(withBranchInfo(messages, conversation).find(message => message.id === 'u-new'))
+      .toMatchObject({ branch: { index: 1, requestIds: ['r-old', 'r-new'] } })
   })
 })

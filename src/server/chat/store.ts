@@ -6,6 +6,7 @@
  */
 import type { LearningMessage, RequestKind } from '@/lib/learning/types';
 import type { Db, DbRow } from '@/server/db';
+import { readBranchPath } from '@/server/learning/branches';
 
 export type ChatMessageRole = 'user' | 'assistant';
 export type ChatMessageStatus = 'done' | 'streaming' | 'stopped' | 'failed';
@@ -106,11 +107,15 @@ function clientStatus(status: LearningMessage['status']): ChatMessageStatus | nu
  */
 export function seedChatSessionFromClient(db: Db, sessionId: string, conversationId: string, history: LearningMessage[]): number {
   if (db.get('SELECT 1 FROM chat_messages WHERE session_id = ? LIMIT 1', [sessionId])) return 0;
+  // 对话已有分支树时，客户端历史里的隐藏分支不得补回来：只播种当前分支的问答（讲解各分支共享）。
+  const branch = readBranchPath(db, conversationId);
+  const selected = branch && branch.length ? new Set(branch) : null;
   const pending = [...history]
     .sort((left, right) => left.sequence - right.sequence)
     .flatMap((message) => {
       const status = clientStatus(message.status);
       if (!status || (message.role !== 'user' && message.role !== 'assistant')) return [];
+      if (selected && message.kind === 'question' && !selected.has(message.requestId)) return [];
       return [{ message, status }];
     });
   if (!pending.length) return 0;

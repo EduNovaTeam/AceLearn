@@ -1,0 +1,84 @@
+import { expect, test, type Page } from '@playwright/test';
+import { lesson } from './fixtures';
+import { resetLearningData, uploadDocument } from './support';
+
+const users = (page: Page) => page.locator('[data-testid="message"].user');
+const answers = (page: Page) => page.locator('[data-testid="message"].assistant');
+async function ask(page: Page, text: string) {
+  const before = await answers(page).count();
+  const input = page.getByRole('textbox', { name: '你的问题', exact: true });
+  await input.fill(text);
+  await input.press('Enter');
+  await expect(answers(page)).toHaveCount(before + 1);
+  await expect(answers(page).last()).toHaveAttribute('data-status', 'completed');
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.request.get('http://127.0.0.1:4010/reset');
+  await resetLearningData(page);
+  await page.request.put('/api/settings', { headers: { Origin: 'http://127.0.0.1:3100' }, data: { capabilities: { memory: false, personalization: false } } });
+  await page.goto('/');
+  await uploadDocument(page, { name: 'features.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Features') });
+});
+
+test('copies input and output, shows context occupancy and restores it', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await ask(page, '预算与复制原文');
+  await users(page).first().getByTestId('message-copy').click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('预算与复制原文');
+  await answers(page).first().getByTestId('message-copy').click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('本页主题');
+  const ring = page.getByTestId('context-budget');
+  await expect(ring).toHaveCount(1);
+  await ring.hover();
+  await expect(page.getByTestId('context-budget-tooltip')).toContainText(/\d.*\|.*131,072.*\|.*%/);
+  const budget = await ring.getAttribute('aria-label');
+  await page.reload();
+  await expect(page.getByTestId('context-budget')).toHaveAttribute('aria-label', budget!);
+});
+
+test('editing text creates a persistent branch, preserves the old continuation and excludes it from new model context', async ({ page }) => {
+  await ask(page, '原始问题甲');
+  await ask(page, '旧分支后续乙');
+  await users(page).first().getByTestId('message-edit').click();
+  await page.getByRole('textbox', { name: '修改已发送内容' }).fill('改写问题丙');
+  await page.getByTestId('message-edit-send').click();
+  await expect(users(page)).toHaveCount(1);
+  await expect(users(page).first()).toContainText('改写问题丙');
+  await expect(answers(page).first()).toHaveAttribute('data-status', 'completed');
+  await expect(page.getByTestId('message-branches')).toContainText('2/2');
+  await ask(page, '新分支后续丁');
+  const trace = await (await page.request.get('http://127.0.0.1:4010/state')).json();
+  const prompt = JSON.stringify(trace.requests.at(-1).messages);
+  expect(prompt).toContain('改写问题丙');
+  expect(prompt).not.toContain('原始问题甲');
+  expect(prompt).not.toContain('旧分支后续乙');
+  await page.reload();
+  await expect(users(page)).toHaveCount(2);
+  await expect(users(page).first()).toContainText('改写问题丙');
+  const requestsBefore = trace.requests.length;
+  await page.getByRole('button', { name: '上一个分支', exact: true }).click();
+  await expect(users(page).first()).toContainText('原始问题甲');
+  await expect(users(page).last()).toContainText('旧分支后续乙');
+  await expect(page.getByTestId('message-branches')).toContainText('1/2');
+  await page.getByRole('button', { name: '下一个分支', exact: true }).click();
+  await expect(users(page).last()).toContainText('新分支后续丁');
+  expect((await (await page.request.get('http://127.0.0.1:4010/state')).json()).requests).toHaveLength(requestsBefore);
+  await page.screenshot({ path: 'test-results/chat-branches-budget.png', fullPage: true });
+});
+
+test('pins the sent question during reasoning, then pins reasoning and final output together', async ({ page }) => {
+  await ask(page, '先前一轮');
+  const input = page.getByRole('textbox', { name: '你的问题', exact: true });
+  await input.fill('等待展示思考：第二轮');
+  await input.press('Enter');
+  const offset = (role: string) => page.evaluate((role) => {
+    const feed = document.querySelector('[data-testid="chat-viewport"]')!;
+    const nodes = document.querySelectorAll(`[data-testid="message"].${role}`);
+    return nodes[nodes.length - 1].getBoundingClientRect().top - feed.getBoundingClientRect().top - parseFloat(getComputedStyle(feed).paddingTop);
+  }, role);
+  await expect.poll(async () => Math.abs(await offset('user'))).toBeLessThan(16);
+  await expect(answers(page).last().getByTestId('message-reasoning')).toBeVisible();
+  await expect(answers(page).last()).toHaveAttribute('data-status', 'completed');
+  await expect.poll(async () => Math.abs(await offset('assistant'))).toBeLessThan(16);
+});

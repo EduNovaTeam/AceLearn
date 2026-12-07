@@ -7,12 +7,16 @@
 // @typedef {{ id: string, title: string, customTitle: boolean, createdAt: number, updatedAt: number }} LearningSession
 // @typedef {{ sidebarPinned: boolean, explanationPanel: import('../layout/panels.js').PanelPreferences|null,
 //   chatPanel: import('../layout/panels.js').PanelPreferences|null }} AppSettings
+// @typedef {{ usedTokens: number, contextWindow: number, estimated: boolean }} ContextBudget
+//   `usedTokens`：最后一次模型请求的输入+输出 token；`contextWindow`：该模型的上下文窗口；`estimated`：是否为估算值。
 // @typedef {{ id: string, documentId: string, sequence: number, role: 'user'|'assistant', pageNumber: number,
 //   kind: RequestKind, content: string, status: MessageStatus, requestId: string, error?: string,
 //   reasoning?: string, tools?: ToolCall[], quotes?: import('./quotes.js').Quote[], attachments?: string[],
-//   conversationId?: string }} LearningMessage
+//   conversationId?: string, parentRequestId?: string, budget?: ContextBudget }} LearningMessage
 //   `attachments`：随提问发送的截图 id（/api/learning/sessions/:id/attachments/:attachmentId）。
 //   `conversationId`：提问所在的对话（对话栏的标签页）；讲解属于整个会话，没有。
+//   `parentRequestId`：同轮 user/assistant 相同的父提问轮（没有 = 分支根）。
+//   `budget`：这轮回答的上下文占用（旧消息没有）。
 //   `tools`：回答过程中模型的工具调用（思考过程里按时间显示；不发给模型）。
 // @typedef {{ id: string, name: string, status: 'running'|'done'|'failed', after: number, query?: string,
 //   pages?: { page: number, ok?: boolean }[], provider?: string, results?: { title: string, url: string, site?: string }[],

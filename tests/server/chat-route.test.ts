@@ -95,6 +95,24 @@ function lastUserParts(body: UpstreamBody): Part[] {
 const imagesOf = (parts: Part[]) => parts.filter(part => part.type === 'image_url').map(part => part.image_url?.url);
 const textOf = (parts: Part[]) => parts.filter(part => part.type === 'text').map(part => part.text).join('\n');
 
+interface EmittedBudget { type: string; id?: string; data: { usedTokens: number; contextWindow: number; estimated: boolean } }
+
+/** Context-budget data parts of the UI message stream, in arrival order. */
+function emittedBudgets(streamed: string): EmittedBudget[] {
+  return streamed.split('\n\n')
+    .map(block => block.trim().replace(/^data:\s*/, ''))
+    .filter(line => line.startsWith('{') && line.includes('"data-context-budget"'))
+    .map(line => JSON.parse(line) as EmittedBudget);
+}
+
+/** Provider usage on the final chunk of one upstream request. */
+function usageChunk(promptTokens: number, completionTokens: number): string {
+  return `data: ${JSON.stringify({
+    id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 1, model: 'test-model', choices: [],
+    usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens },
+  })}\n\n`;
+}
+
 describe('POST /api/chat', () => {
   it('rejects invalid requests before calling a model', async () => {
     stub = await startModelStub((_body, _index, res) => writeSse(res, [DONE]));
@@ -204,6 +222,102 @@ describe('POST /api/chat', () => {
     // 首次请求 + 默认两次续写后放弃：正文保留，状态按截断记为 stopped。
     expect(stub.requests).toHaveLength(3);
     await vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({ role: 'assistant', status: 'stopped', text: '又一段。又一段。又一段。' }));
+  });
+
+  it('streams a context budget estimated from the prepared prompt when the provider reports no usage', async () => {
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('好的'), chunk({}, 'stop'), DONE]));
+    await configure(stub.url);
+    const streamed = await (await chat(payload({ kind: 'explain', input: '讲解本页' }))).text();
+    const budgets = emittedBudgets(streamed);
+    // 先发提示词初值，再在一步完成后加上输出估算：同一估计器，值只增不减。
+    expect(budgets.length).toBeGreaterThanOrEqual(2);
+    expect(budgets[0]).toMatchObject({ type: 'data-context-budget', id: 'context-budget' });
+    for (const part of budgets) {
+      expect(part).toMatchObject({ type: 'data-context-budget', id: 'context-budget' });
+      expect(part.data).toMatchObject({ contextWindow: DEFAULT_MODEL.contextWindowTokens, estimated: true });
+      expect(Number.isInteger(part.data.usedTokens)).toBe(true);
+      expect(part.data.usedTokens).toBeGreaterThan(0);
+    }
+    expect(budgets.at(-1)!.data.usedTokens).toBeGreaterThan(budgets[0]!.data.usedTokens);
+  });
+
+  it('estimates the second tool step from its own prompt instead of the initial preparation', async () => {
+    stub = await startModelStub((_body, index, res) => {
+      if (index === 0) {
+        writeSse(res, [toolCallChunk('read_pages', { pages: [1] }), chunk({}, 'tool_calls'), DONE]);
+        return;
+      }
+      writeSse(res, [textChunk('答案正文'), chunk({}, 'stop'), DONE]);
+    });
+    await configure(stub.url);
+    const streamed = await (await chat(payload())).text();
+    const budgets = emittedBudgets(streamed).map(part => part.data);
+    expect(budgets.every(item => item.estimated === true)).toBe(true);
+    expect(budgets.at(-1)!.usedTokens).toBeGreaterThan(budgets[0]!.usedTokens);
+    expect(stub.requests).toHaveLength(2);
+  });
+
+  it('reports the last model request, not the sum, across tool steps', async () => {
+    stub = await startModelStub((_body, index, res) => {
+      if (index === 0) {
+        writeSse(res, [toolCallChunk('read_pages', { pages: [1] }), chunk({}, 'tool_calls'), usageChunk(100, 10), DONE]);
+        return;
+      }
+      writeSse(res, [textChunk('答案'), chunk({}, 'stop'), usageChunk(250, 20), DONE]);
+    });
+    await configure(stub.url);
+    const streamed = await (await chat(payload())).text();
+    const budgets = emittedBudgets(streamed).map(part => part.data);
+    expect(budgets.some(item => item.usedTokens === 110 && item.estimated === false)).toBe(true);
+    expect(budgets.at(-1)).toEqual({ usedTokens: 270, contextWindow: DEFAULT_MODEL.contextWindowTokens, estimated: false });
+    expect(budgets.some(item => item.usedTokens === 380)).toBe(false);
+    expect(budgets.every(item => Number.isInteger(item.usedTokens) && item.usedTokens > 0)).toBe(true);
+    expect(stub.requests).toHaveLength(2);
+  });
+
+  it('re-anchors the context budget to the continuation prompt instead of summing requests', async () => {
+    stub = await startModelStub((_body, index, res) => {
+      if (index === 0) writeSse(res, [textChunk('前半段。'), chunk({}, 'length'), usageChunk(500, 50), DONE]);
+      else if (index === 1) writeSse(res, [textChunk('压缩后的检查点'), chunk({}, 'stop'), DONE]);
+      else writeSse(res, [textChunk('后半段。'), chunk({}, 'stop'), usageChunk(300, 40), DONE]);
+    });
+    await configure(stub.url);
+    const history = [1, 2, 3, 4].flatMap(round => ['user', 'assistant'].map((role, offset) => ({
+      id: `h${round}${role}`, documentId, sequence: (round - 1) * 2 + offset, role,
+      pageNumber: 1, kind: 'question', content: role === 'user' ? `问题 ${round}` : `回答 ${round}`,
+      status: 'completed', requestId: `turn-${round}`,
+    })));
+    const streamed = await (await chat(payload({ kind: 'explain', input: '讲解本页', history }))).text();
+    await vi.waitFor(() => expect(stub?.requests).toHaveLength(3));
+    const budgets = emittedBudgets(streamed).map(part => part.data);
+    expect(budgets.some(item => item.usedTokens === 550)).toBe(true);
+    expect(budgets.at(-1)).toEqual({ usedTokens: 340, contextWindow: DEFAULT_MODEL.contextWindowTokens, estimated: false });
+    expect(budgets.some(item => item.usedTokens === 890)).toBe(false);
+  });
+
+  it('keeps the last known context budget when the client stops the answer', async () => {
+    stub = await startModelStub((_body, _index, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      res.write(textChunk('部分回答'));
+    });
+    await configure(stub.url);
+    const abort = new AbortController();
+    const response = await chat(payload({ kind: 'explain', input: '讲解本页' }), { signal: abort.signal });
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let received = '';
+    while (!received.includes('data-context-budget')) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += decoder.decode(value, { stream: true });
+    }
+    const budgets = emittedBudgets(received);
+    expect(budgets.length).toBeGreaterThan(0);
+    expect(budgets.at(-1)!.data.estimated).toBe(true);
+    expect(budgets.at(-1)!.data.usedTokens).toBeGreaterThan(0);
+    abort.abort();
+    await reader.cancel().catch(() => undefined);
+    await vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({ role: 'assistant', status: 'stopped' }));
   });
 
   it('answers questions through at most two model requests and the second request offers no tools', async () => {

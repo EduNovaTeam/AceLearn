@@ -124,7 +124,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'profile_facts'")?.name)
           .toBe('profile_facts');
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'translations'")?.name)
@@ -160,7 +160,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
         expect(db.get<{ title: string }>("SELECT title FROM sessions WHERE id = 'session-1'")?.title).toBe('旧会话');
         expect(db.get<{ sidebar_pinned: number; chat_panel_json: string; translation_json: string | null }>(
           'SELECT sidebar_pinned, chat_panel_json, translation_json FROM learning_settings WHERE id = 1',
@@ -199,7 +199,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
         expect(db.get<{ content: string; attachments_json: string | null }>("SELECT content, attachments_json FROM messages WHERE id = 'message-1'"))
           .toEqual({ content: '旧问题', attachments_json: null });
         db.run("INSERT INTO attachments (id, session_id, media_type, byte_size, created_at) VALUES ('shot-1', 'session-1', 'image/png', 10, 5)");
@@ -240,7 +240,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
         expect(db.all('SELECT id, session_id, position, created_at FROM conversations')).toEqual([
           { id: 'session-1', session_id: 'session-1', position: 0, created_at: 1 },
         ]);
@@ -274,6 +274,15 @@ describe('database migration', () => {
       legacy.exec(`
         ${SESSIONS_TABLE}
         ${MESSAGES_TABLE}
+        ALTER TABLE messages ADD COLUMN conversation_id TEXT;
+        ALTER TABLE messages ADD COLUMN attachments_json TEXT;
+        CREATE TABLE conversations (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          position INTEGER NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        INSERT INTO conversations (id, session_id, position, created_at) VALUES ('session-1', 'session-1', 0, 1);
         ${LEGACY_SETTINGS_TABLE}
         ALTER TABLE learning_settings ADD COLUMN translation_json TEXT;
         PRAGMA user_version = 6;
@@ -282,11 +291,71 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
         expect(db.get('SELECT id, file_name, file_path FROM sessions')).toEqual({ id: 'session-1', file_name: '旧课件.pdf', file_path: null });
         expect(db.get('SELECT sidebar_pinned, chat_panel_json, last_session_id FROM learning_settings')).toEqual({
           sidebar_pinned: 0, chat_panel_json: '{"collapsed":true,"width":512}', last_session_id: null,
         });
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('builds the linear question chain and adds budget/branch columns to a v8 database without touching rows', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'deckrush-migration-'));
+    try {
+      const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
+      legacy.exec(`
+        ${SESSIONS_TABLE}
+        CREATE TABLE conversations (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          position INTEGER NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        INSERT INTO conversations (id, session_id, position, created_at) VALUES ('session-1', 'session-1', 0, 1);
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          conversation_id TEXT,
+          sequence INTEGER NOT NULL,
+          role TEXT NOT NULL,
+          page_number INTEGER NOT NULL,
+          kind TEXT NOT NULL,
+          content TEXT NOT NULL,
+          quotes_json TEXT,
+          attachments_json TEXT,
+          reasoning TEXT,
+          tools_json TEXT,
+          status TEXT NOT NULL,
+          error TEXT,
+          request_id TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        INSERT INTO messages (id, session_id, conversation_id, sequence, role, page_number, kind, content, status, request_id, updated_at)
+        VALUES ('q1-user', 'session-1', 'session-1', 0, 'user', 1, 'question', '问题一', 'completed', 'q1', 1),
+               ('q1-answer', 'session-1', 'session-1', 1, 'assistant', 1, 'question', '回答一', 'completed', 'q1', 1),
+               ('q2-user', 'session-1', 'session-1', 2, 'user', 1, 'question', '问题二', 'completed', 'q2', 2),
+               ('q2-answer', 'session-1', 'session-1', 3, 'assistant', 1, 'question', '回答二', 'completed', 'q2', 2),
+               ('explain', 'session-1', NULL, 4, 'assistant', 1, 'explain', '讲解', 'completed', 'e1', 3);
+        PRAGMA user_version = 8;
+      `);
+      legacy.close();
+
+      const db = openDatabase(dataDir);
+      try {
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
+        expect(db.all('SELECT id, parent_request_id FROM messages ORDER BY sequence')).toEqual([
+          { id: 'q1-user', parent_request_id: null }, { id: 'q1-answer', parent_request_id: null },
+          { id: 'q2-user', parent_request_id: 'q1' }, { id: 'q2-answer', parent_request_id: 'q1' },
+          { id: 'explain', parent_request_id: null },
+        ]);
+        expect(db.all('SELECT id, budget_json FROM messages ORDER BY sequence').every(row => row.budget_json === null)).toBe(true);
+        expect(db.get('SELECT branch_path_json FROM conversations')).toEqual({ branch_path_json: null });
+        expect(db.get("SELECT content FROM messages WHERE id = 'q1-user'")).toEqual({ content: '问题一' });
       } finally {
         db.close();
       }
@@ -302,6 +371,15 @@ describe('database migration', () => {
       legacy.exec(`
         ${SESSIONS_TABLE}
         ${MESSAGES_TABLE}
+        ALTER TABLE messages ADD COLUMN conversation_id TEXT;
+        ALTER TABLE messages ADD COLUMN attachments_json TEXT;
+        CREATE TABLE conversations (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          position INTEGER NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        INSERT INTO conversations (id, session_id, position, created_at) VALUES ('session-1', 'session-1', 0, 1);
         INSERT INTO messages (id, session_id, sequence, role, page_number, kind, content, reasoning, status, request_id, updated_at)
         VALUES ('answer-1', 'session-1', 0, 'assistant', 1, 'question', '旧回答', '旧思考', 'completed', 'request-1', 1);
         PRAGMA user_version = 7;
@@ -310,7 +388,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(8);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
         expect(db.get('SELECT content, reasoning, tools_json FROM messages')).toEqual({ content: '旧回答', reasoning: '旧思考', tools_json: null });
       } finally {
         db.close();

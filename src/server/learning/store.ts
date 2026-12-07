@@ -16,8 +16,12 @@ import { closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync,
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { ImageMediaType } from '@/lib/images';
-import { CHAT_LIMITS } from '@/lib/settings';
+import { CHAT_LIMITS, CONTEXT_WINDOW_MAX_TOKENS } from '@/lib/settings';
 import { attachmentPath, documentsDir, type Db } from '@/server/db';
+import {
+  descendantPath, hasRunningMessages, invalidateConversationCheckpoint, isPathPrefix, parseBranchPath,
+  readBranchPath, requestAncestry, requestExists, writeBranchPath,
+} from './branches';
 import { isTranslationLanguage } from './languages';
 
 export const DOCUMENT_MIME = {
@@ -82,6 +86,14 @@ const ToolCall = z.object({
   error: z.string().max(500).optional(),
 });
 const ToolCalls = z.array(ToolCall).max(30);
+/** 一轮回答的上下文占用：输入+输出的 token、模型上下文窗口、是否为估算值。 */
+const Budget = z.object({
+  usedTokens: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  contextWindow: z.number().int().min(1).max(CONTEXT_WINDOW_MAX_TOKENS),
+  estimated: z.boolean(),
+});
+/** 编辑已发送的提问：只改文字（引用、截图、页码沿用原问题）；与发送时同一长度上限。 */
+const EditedQuestionText = z.string().trim().min(1).max(4000);
 /** 浏览器提交的一条界面消息（形状同前端 LearningMessage）。 */
 const Message = z.object({
   id: Uuid, documentId: Uuid, sequence: z.number().int().min(0).max(1_000_000), role: z.enum(['user', 'assistant']),
@@ -90,8 +102,12 @@ const Message = z.object({
   error: z.string().max(2_000).optional(), quotes: z.array(Quote).max(CHAT_LIMITS.quotes.max).optional(), attachments: Attachments.optional(),
   /** 提问所在的对话；讲解属于整个会话，不带。 */
   conversationId: Uuid.optional(),
+  /** 同轮 user / assistant 相同的父请求（null = 分支根；不带 = 旧客户端，线性对话）。 */
+  parentRequestId: Uuid.nullable().optional(),
   reasoning: z.string().max(200_000).optional(),
   tools: ToolCalls.optional(),
+  /** 回答的上下文占用（回答过程中由前端写入）。 */
+  budget: Budget.optional(),
 });
 
 export type PanelPreferences = z.output<typeof Panel>;
@@ -100,7 +116,8 @@ export type QuoteView = z.output<typeof Quote>;
 export type MessageView = z.output<typeof Message>;
 export type NewSessionInput = z.output<typeof NewSession>;
 export interface SessionView { id: string; title: string; customTitle: boolean; createdAt: number; updatedAt: number }
-export interface ConversationView { id: string; createdAt: number }
+/** `branchPath`：当前选中的分支（根到叶的 requestId）；没有分支树（旧库/旧客户端）时不带。 */
+export interface ConversationView { id: string; createdAt: number; branchPath?: string[] }
 /** `filePath`：课件在用户磁盘上的位置（null = 数据目录里的副本）；`fileMissing`：打开时找不到课件文件。 */
 export interface WorkspaceView {
   sessionId: string; documentId: string; fileName: string; fileType: DocumentType; fileSize: number;
@@ -230,26 +247,37 @@ function messageView(row: Record<string, unknown>, documentId: string): MessageV
   }
   const attachments = storedJson(Attachments, row['attachments_json']);
   const tools = storedJson(ToolCalls, row['tools_json']);
+  const budget = storedJson(Budget, row['budget_json']);
   return {
     id: String(row['id']), documentId, sequence: Number(row['sequence']), role: row['role'] as MessageView['role'],
     pageNumber: Number(row['page_number']), kind: row['kind'] as MessageView['kind'], content: String(row['content']),
     status: row['status'] as MessageView['status'], requestId: String(row['request_id']),
+    ...(typeof row['parent_request_id'] === 'string' && row['parent_request_id'] ? { parentRequestId: row['parent_request_id'] } : {}),
     ...(typeof row['error'] === 'string' && row['error'] ? { error: row['error'] } : {}),
     ...(quotes?.length ? { quotes } : {}),
     ...(attachments?.length ? { attachments } : {}),
     ...(typeof row['conversation_id'] === 'string' ? { conversationId: row['conversation_id'] } : {}),
     ...(typeof row['reasoning'] === 'string' && row['reasoning'] ? { reasoning: row['reasoning'] } : {}),
     ...(tools?.length ? { tools } : {}),
+    ...(budget ? { budget } : {}),
   };
 }
 
 const SESSION_COLUMNS = 'id, title, custom_title, created_at, updated_at';
+const MESSAGE_COLUMNS = `id, conversation_id, sequence, role, page_number, kind, content, quotes_json, attachments_json, reasoning,
+  tools_json, status, error, request_id, parent_request_id, budget_json`;
 
-/** 一个会话的对话，从左到右。 */
+/** 一个会话的对话，从左到右；带有分支树的对话带上当前选中的分支。 */
 export function listConversations(db: Db, sessionId: string): ConversationView[] {
-  return db.all<{ id: string; created_at: number }>(
-    'SELECT id, created_at FROM conversations WHERE session_id = ? ORDER BY position ASC, id ASC', [sessionId],
-  ).map(row => ({ id: String(row.id), createdAt: Number(row.created_at) }));
+  return db.all<{ id: string; created_at: number; branch_path_json: string | null }>(
+    'SELECT id, created_at, branch_path_json FROM conversations WHERE session_id = ? ORDER BY position ASC, id ASC', [sessionId],
+  ).map((row) => {
+    const branchPath = parseBranchPath(row.branch_path_json);
+    return {
+      id: String(row.id), createdAt: Number(row.created_at),
+      ...(branchPath && branchPath.length ? { branchPath } : {}),
+    };
+  });
 }
 
 /** 侧栏会话列表：最近更新在前。 */
@@ -259,7 +287,9 @@ export function listSessions(db: Db): SessionView[] {
 
 /** 启动时：上次没走完的生成（页面关闭、断网）不会再有人写回，标成「已停止」。 */
 export function stopUnfinishedMessages(db: Db, now = Date.now()): number {
-  return db.run("UPDATE messages SET status = 'stopped', updated_at = ? WHERE status IN ('pending', 'streaming')", [now]).changes;
+  const changes = db.run("UPDATE messages SET status = 'stopped', updated_at = ? WHERE status IN ('pending', 'streaming')", [now]).changes;
+  db.run("UPDATE chat_messages SET status = 'stopped' WHERE status IN ('pending', 'streaming')");
+  return changes;
 }
 
 export function readSettings(db: Db): LearningSettings {
@@ -345,9 +375,7 @@ export function openSession(db: Db, dataDir: string, sessionId: string, now = Da
     if (!row) return null;
     const documentId = String(row.document_id);
     const messages = db.all(
-      `SELECT id, conversation_id, sequence, role, page_number, kind, content, quotes_json, attachments_json, reasoning, tools_json, status,
-         error, request_id
-       FROM messages WHERE session_id = ? ORDER BY sequence ASC, id ASC`,
+      `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE session_id = ? ORDER BY sequence ASC, id ASC`,
       [sessionId],
     );
     return {
@@ -482,6 +510,8 @@ export function saveMessages(db: Db, sessionId: string, values: unknown, now = D
   const messages = parse(z.array(Message).max(MAX_MESSAGES_PER_WRITE), values, '消息内容无效。');
   return db.transaction(() => {
     const session = lockSession(db, sessionId);
+    /** 本批新写入的提问轮（user 行原本不存在）：只有它们可以推进当前分支。 */
+    const freshTurns = new Map<string, { conversationId: string; requestId: string; parent: string | null | undefined }>();
     for (const message of messages) {
       if (message.documentId !== session.documentId) throw new LearningConflictError('消息不属于当前会话。');
       if (message.pageNumber > session.totalPages) throw new LearningInputError('页码无效。');
@@ -497,24 +527,186 @@ export function saveMessages(db: Db, sessionId: string, values: unknown, now = D
           throw new LearningConflictError('截图不属于当前会话。');
         }
       }
+      const fresh = !db.get('SELECT 1 FROM messages WHERE id = ?', [message.id]);
+      const parentRequestId = message.parentRequestId === undefined ? null : message.parentRequestId;
       const { changes } = db.run(
         `INSERT INTO messages (id, session_id, conversation_id, sequence, role, page_number, kind, content, quotes_json,
-           attachments_json, reasoning, tools_json, status, error, request_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           attachments_json, reasoning, tools_json, status, error, request_id, parent_request_id, budget_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET sequence = excluded.sequence, role = excluded.role, page_number = excluded.page_number,
            kind = excluded.kind, content = excluded.content, quotes_json = excluded.quotes_json,
            attachments_json = excluded.attachments_json, reasoning = excluded.reasoning, tools_json = excluded.tools_json,
-           status = excluded.status, error = excluded.error, request_id = excluded.request_id, updated_at = excluded.updated_at
+           status = excluded.status, error = excluded.error, request_id = excluded.request_id,
+           parent_request_id = coalesce(excluded.parent_request_id, messages.parent_request_id),
+           budget_json = coalesce(excluded.budget_json, messages.budget_json), updated_at = excluded.updated_at
          WHERE messages.session_id = excluded.session_id AND messages.conversation_id IS excluded.conversation_id`,
         [message.id, sessionId, conversationId, message.sequence, message.role, message.pageNumber, message.kind, message.content,
           message.quotes?.length ? JSON.stringify(message.quotes) : null, attachments.length ? JSON.stringify(attachments) : null,
           message.reasoning || null, message.tools?.length ? JSON.stringify(message.tools) : null, message.status,
-          message.error || null, message.requestId, now],
+          message.error || null, message.requestId, parentRequestId, message.budget ? JSON.stringify(message.budget) : null, now],
       );
       if (!changes) throw new LearningConflictError('消息归属不可修改。');
+      if (fresh && message.kind === 'question' && message.role === 'user' && conversationId) {
+        freshTurns.set(`${conversationId}:${message.requestId}`, {
+          conversationId, requestId: message.requestId, parent: message.parentRequestId,
+        });
+      }
+    }
+    for (const turn of freshTurns.values()) {
+      const current = readBranchPath(db, turn.conversationId);
+      if (current?.includes(turn.requestId)) continue;
+      // 旧客户端不带父节点：对话已有分支树时追加到当前叶；没有分支树时保持线性（不改路径）。
+      let parent = turn.parent;
+      if (parent === undefined) parent = current && current.length ? current[current.length - 1] : undefined;
+      if (parent === undefined) {
+        // Linear conversations still need ancestry before their first edit; do not enable branch filtering yet.
+        const previous = db.get<{ request_id: string }>(
+          `SELECT request_id FROM messages WHERE conversation_id = ? AND kind = 'question' AND role = 'user'
+           AND sequence < (SELECT min(sequence) FROM messages WHERE conversation_id = ? AND request_id = ?)
+           ORDER BY sequence DESC, id DESC LIMIT 1`, [turn.conversationId, turn.conversationId, turn.requestId]);
+        if (previous) db.run('UPDATE messages SET parent_request_id = ? WHERE conversation_id = ? AND request_id = ?',
+          [previous.request_id, turn.conversationId, turn.requestId]);
+        continue;
+      }
+      if (parent === turn.requestId || (parent !== null && !requestExists(db, turn.conversationId, parent))) {
+        throw new LearningConflictError('消息内容无效。');
+      }
+      const next = parent === null
+        ? [turn.requestId]
+        : [...requestAncestry(db, turn.conversationId, parent), turn.requestId];
+      if (parent !== null) {
+        db.run(
+          `UPDATE messages SET parent_request_id = ? WHERE conversation_id = ? AND request_id = ? AND parent_request_id IS NULL`,
+          [parent, turn.conversationId, turn.requestId],
+        );
+      }
+      writeBranchPath(db, turn.conversationId, next);
+      if (current && current.length && !isPathPrefix(current, next)) {
+        invalidateConversationCheckpoint(db, turn.conversationId, now);
+      }
     }
     if (messages.length) db.run('UPDATE sessions SET updated_at = ?, last_used_at = ? WHERE id = ?', [now, now, sessionId]);
     return messages.length;
+  });
+}
+
+export interface EditedQuestion {
+  changed: boolean; requestId?: string; branchPath: string[]; user?: MessageView; answer?: MessageView;
+}
+
+/**
+ * 编辑一条已发送的提问：仅在本对话没有在飞回答时，用原提问的父节点、页码、引用与截图生成一轮新提问
+ * （文字换掉，答案待生成），并把当前分支切到它。旧回答与后续轮完整保留，可在 <n/m> 里切回。
+ * 文字没变时不建分支；空或超长按「消息内容无效」拒绝。
+ */
+export function editQuestion(
+  db: Db, sessionId: string, conversationId: string, messageId: string, value: unknown, now = Date.now(),
+): EditedQuestion {
+  if (!isUuid(conversationId) || !isUuid(messageId)) throw new LearningInputError('消息内容无效。');
+  const text = parse(EditedQuestionText, value, '消息内容无效。');
+  return db.transaction(() => {
+    const session = lockSession(db, sessionId);
+    if (!db.get('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?', [conversationId, sessionId])) {
+      throw new LearningNotFoundError(CONVERSATION_MISSING);
+    }
+    const original = db.get<{
+      conversation_id: string | null; role: string; kind: string; page_number: number; content: string;
+      quotes_json: string | null; attachments_json: string | null; request_id: string; parent_request_id: string | null;
+      sequence: number;
+    }>(
+      `SELECT conversation_id, role, kind, page_number, content, quotes_json, attachments_json, request_id,
+         parent_request_id, sequence
+       FROM messages WHERE id = ? AND session_id = ?`,
+      [messageId, sessionId],
+    );
+    if (!original || original.conversation_id !== conversationId || original.role !== 'user' || original.kind !== 'question') {
+      throw new LearningInputError('消息内容无效。');
+    }
+    const currentPath = readBranchPath(db, conversationId) ?? [];
+    if (text === String(original.content).trim()) return { changed: false, branchPath: currentPath };
+
+    if (hasRunningMessages(db, conversationId)) {
+      throw new LearningConflictError('回答正在生成，请先停止回答再切换分支。');
+    }
+    let parent = original.parent_request_id;
+    if (parent && !requestExists(db, conversationId, parent)) parent = null;
+    const requestId = randomUUID();
+    const userId = randomUUID();
+    const answerId = randomUUID();
+    // Creation order is stable across reloads; the selected ancestry, not numeric sequence, chooses the visible branch.
+    const userSequence = Number(db.get<{ last: number }>('SELECT coalesce(max(sequence), -1) AS last FROM messages WHERE session_id = ?', [sessionId])?.last ?? -1) + 1;
+    const answerSequence = userSequence + 1;
+    db.run(
+      `INSERT INTO messages (id, session_id, conversation_id, sequence, role, page_number, kind, content, quotes_json,
+         attachments_json, reasoning, tools_json, status, error, request_id, parent_request_id, budget_json, updated_at)
+       VALUES (?, ?, ?, ?, 'user', ?, 'question', ?, ?, ?, NULL, NULL, 'completed', NULL, ?, ?, NULL, ?)`,
+      [userId, sessionId, conversationId, userSequence, original.page_number, text,
+        original.quotes_json, original.attachments_json, requestId, parent, now],
+    );
+    db.run(
+      `INSERT INTO messages (id, session_id, conversation_id, sequence, role, page_number, kind, content, quotes_json,
+         attachments_json, reasoning, tools_json, status, error, request_id, parent_request_id, budget_json, updated_at)
+       VALUES (?, ?, ?, ?, 'assistant', ?, 'question', '', NULL, NULL, NULL, NULL, 'pending', NULL, ?, ?, NULL, ?)`,
+      [answerId, sessionId, conversationId, answerSequence, original.page_number, requestId, parent, now],
+    );
+    const branchPath = parent
+      ? [...requestAncestry(db, conversationId, parent), requestId]
+      : [requestId];
+    writeBranchPath(db, conversationId, branchPath);
+    invalidateConversationCheckpoint(db, conversationId, now);
+    db.run('UPDATE sessions SET updated_at = ?, last_used_at = ? WHERE id = ?', [now, now, sessionId]);
+    const rows = db.all<Record<string, unknown>>(
+      `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE id IN (?, ?) ORDER BY sequence ASC, id ASC`, [userId, answerId],
+    );
+    const [userRow, answerRow] = rows;
+    return {
+      changed: true, requestId, branchPath,
+      user: messageView(userRow, session.documentId),
+      answer: messageView(answerRow, session.documentId),
+    };
+  });
+}
+
+/**
+ * 在某个提问位置切换到兄弟分支：targetRequestId 必须与 messageId 那条提问同父；写入当前分支路径
+ * （恢复 target 最近更新的后代），使本对话检查点失效（版本递增，旧摘要不会串到新分支）。
+ * 不调用模型；有回答正在生成时拒绝，等它停止后再切换。
+ */
+export function selectBranch(
+  db: Db, sessionId: string, conversationId: string, messageId: unknown, targetRequestId: unknown, now = Date.now(),
+): string[] {
+  const message = parse(Uuid, messageId, '消息内容无效。');
+  const target = parse(Uuid, targetRequestId, '消息内容无效。');
+  return db.transaction(() => {
+    lockSession(db, sessionId);
+    if (!db.get('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?', [conversationId, sessionId])) {
+      throw new LearningNotFoundError(CONVERSATION_MISSING);
+    }
+    const row = db.get<{ request_id: string; parent_request_id: string | null }>(
+      `SELECT request_id, parent_request_id FROM messages
+       WHERE id = ? AND session_id = ? AND conversation_id = ? AND role = 'user' AND kind = 'question'`,
+      [message, sessionId, conversationId],
+    );
+    if (!row) throw new LearningInputError('消息内容无效。');
+    const targetRow = db.get<{ parent_request_id: string | null }>(
+      `SELECT parent_request_id FROM messages
+       WHERE conversation_id = ? AND request_id = ? AND kind = 'question' ORDER BY sequence ASC, id ASC LIMIT 1`,
+      [conversationId, target],
+    );
+    if (!targetRow || (targetRow.parent_request_id ?? null) !== (row.parent_request_id ?? null)) {
+      throw new LearningInputError('消息内容无效。');
+    }
+    if (hasRunningMessages(db, conversationId)) {
+      throw new LearningConflictError('回答正在生成，请先停止回答再切换分支。');
+    }
+    const path = descendantPath(db, conversationId, target);
+    if (!path.length) throw new LearningInputError('消息内容无效。');
+    const current = readBranchPath(db, conversationId) ?? [];
+    if (path.length !== current.length || path.some((id, index) => id !== current[index])) {
+      writeBranchPath(db, conversationId, path);
+      invalidateConversationCheckpoint(db, conversationId, now);
+    }
+    return path;
   });
 }
 

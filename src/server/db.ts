@@ -13,7 +13,7 @@ import type { ImageMediaType } from '@/lib/images';
 export type DbValue = string | number | bigint | null | Uint8Array;
 export type DbRow = Record<string, unknown>;
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -48,10 +48,14 @@ CREATE TABLE IF NOT EXISTS messages (
   status TEXT NOT NULL,
   error TEXT,
   request_id TEXT NOT NULL,
+  parent_request_id TEXT,
+  budget_json TEXT,
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_session_sequence ON messages (session_id, sequence);
 CREATE INDEX IF NOT EXISTS messages_conversation ON messages (conversation_id);
+CREATE INDEX IF NOT EXISTS messages_conversation_request ON messages (conversation_id, request_id);
+CREATE INDEX IF NOT EXISTS messages_conversation_parent ON messages (conversation_id, parent_request_id);
 
 CREATE TABLE IF NOT EXISTS learning_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -84,6 +88,18 @@ CREATE INDEX IF NOT EXISTS chat_messages_conversation ON chat_messages (conversa
 
 /** 对话（v6）：一个会话的对话栏标签页，按 position 从左到右排列。 */
 const CONVERSATIONS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  branch_path_json TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS conversations_session ON conversations (session_id, position);
+`;
+
+/** v6 时的对话表（还没有 branch_path_json）：迁移 6 用它建表，迁移 9 再补分支列。 */
+const LEGACY_CONVERSATIONS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -323,7 +339,7 @@ CREATE INDEX IF NOT EXISTS attachments_session ON attachments (session_id);
  * 逐版本迁移：从 v1 起补 reasoning 列，从 v2 起补学习记忆/画像表，从 v3 起补翻译设置与译文缓存，
  * 从 v4 起补消息的截图引用与截图表，从 v5 起补对话（每个会话原有的问答归入第一个对话，它的 id 沿用会话 id，
  * 检查点改为按对话存），从 v6 起补课件的磁盘路径（空 = 课件副本在数据目录里）与上次停留的会话，
- * 从 v7 起补回答的工具调用记录（思考过程里显示）。
+ * 从 v7 起补回答的工具调用记录（思考过程里显示），从 v8 起补提问分支树（父节点）与当前分支路径、回答的上下文预算。
  */
 const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   2: ['ALTER TABLE messages ADD COLUMN reasoning TEXT'],
@@ -331,7 +347,7 @@ const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   4: ['ALTER TABLE learning_settings ADD COLUMN translation_json TEXT', TRANSLATIONS_SCHEMA],
   5: ['ALTER TABLE messages ADD COLUMN attachments_json TEXT', ATTACHMENTS_SCHEMA],
   6: [
-    `${CONVERSATIONS_SCHEMA}
+    `${LEGACY_CONVERSATIONS_SCHEMA}
     INSERT INTO conversations (id, session_id, position, created_at) SELECT id, id, 0, created_at FROM sessions;`,
     `ALTER TABLE messages ADD COLUMN conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE;
     UPDATE messages SET conversation_id = session_id WHERE kind = 'question';
@@ -351,6 +367,24 @@ const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
     'ALTER TABLE learning_settings ADD COLUMN last_session_id TEXT',
   ],
   8: ['ALTER TABLE messages ADD COLUMN tools_json TEXT'],
+  9: [
+    'ALTER TABLE messages ADD COLUMN parent_request_id TEXT',
+    'ALTER TABLE messages ADD COLUMN budget_json TEXT',
+    'ALTER TABLE conversations ADD COLUMN branch_path_json TEXT',
+    // 旧库的线性问答变成一条链：同轮 user / assistant 共享父节点（上一轮的 request_id），
+    // 首轮为根；branch_path_json 保持 NULL（仍是线性对话，不启用分支过滤）。
+    `UPDATE messages SET parent_request_id = (
+      SELECT turn.parent_request_id FROM (
+        SELECT conversation_id, request_id, MIN(sequence) AS first_sequence,
+          LAG(request_id) OVER (PARTITION BY conversation_id ORDER BY MIN(sequence), request_id) AS parent_request_id
+        FROM messages WHERE conversation_id IS NOT NULL AND kind = 'question'
+        GROUP BY conversation_id, request_id
+      ) AS turn
+      WHERE turn.conversation_id = messages.conversation_id AND turn.request_id = messages.request_id
+    ) WHERE conversation_id IS NOT NULL AND kind = 'question'`,
+    'CREATE INDEX messages_conversation_request ON messages (conversation_id, request_id)',
+    'CREATE INDEX messages_conversation_parent ON messages (conversation_id, parent_request_id)',
+  ],
 };
 
 export interface RunResult { changes: number; lastInsertRowid: number }

@@ -17,10 +17,12 @@ import type { AppBindings, AppContext } from '@/server/app';
 import { envInt } from '@/server/config';
 import { fail } from '@/server/http/respond';
 import { ATTACHMENT_MISSING, attachmentImages } from '@/server/learning/attachments';
+import { ensureChatRequestInBranch, readBranchPath, requestExists } from '@/server/learning/branches';
 import { CONVERSATION_MISSING } from '@/server/learning/store';
 import { renderMemorySection } from '@/server/memory/inject';
 import { recordUserTurn } from '@/server/memory/record';
 import { createMemoryTools } from '@/server/memory/tools';
+import { createContextBudgetReporter } from './budget';
 import { ChatContextBudgetError, recordProviderUsage } from './compaction';
 import {
   prepareChatContext, screenshotMarker, toModelMessages, type PrepareChatContextOptions, type PreparedContext,
@@ -132,6 +134,12 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     if (!db.get('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?', [payload.conversationId, payload.sessionId])) {
       return fail(CONVERSATION_MISSING, 404);
     }
+    if (payload.kind === 'question') {
+      const selected = readBranchPath(db, payload.conversationId);
+      if (selected && requestExists(db, payload.conversationId, payload.requestId) && !selected.includes(payload.requestId)) {
+        return fail('消息内容无效。', 409);
+      }
+    }
     // 截图在提问前已上传到本会话；只随这一轮发送，模型上下文里的提问原文只留一句「附截图 n 张」。
     const screenshots = payload.attachments?.length
       ? attachmentImages(db, context.dataDir, payload.sessionId, payload.attachments)
@@ -154,6 +162,8 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
       sessionId: payload.sessionId, conversationId, role: 'user', kind: payload.kind, page: payload.pageNumber, requestId: payload.requestId,
       text: screenshots.length ? `${payload.input}\n${screenshotMarker(screenshots.length)}` : payload.input, status: 'done',
     });
+    // 直接调用 /api/chat 的新提问：对话已有分支树时挂到当前叶，后续轮次的模型历史才能包含这一轮。
+    if (payload.kind === 'question') ensureChatRequestInBranch(db, payload.sessionId, payload.conversationId, payload.requestId);
     const answer = (status: ChatMessageStatus) => appendChatMessage(db, {
       sessionId: payload.sessionId, conversationId, role: 'assistant', text: '', kind: payload.kind,
       page: payload.pageNumber, requestId: payload.requestId, status,
@@ -222,6 +232,8 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     const turn: TurnRecord = { sessionId: payload.sessionId, conversationId: payload.conversationId, userMessageId, answerMessageId };
     const { system, messages } = toModelMessages(prepared);
     const activeModel = createLanguageModel(model);
+    // 界面圆环用：最后一次模型请求的上下文占用，不是累计用量（累计用量仍由 settleAnswer 校准）。
+    const budgets = createContextBudgetReporter(model.contextWindowTokens);
 
     const failTurn = (cause: unknown): Response => {
       console.warn('[CHAT] model request failed before output:', cause);
@@ -240,6 +252,11 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
           maxOutputTokens: configured.explainOutputTokens,
           maxRetries: 0,
           abortSignal: signal,
+          prepareStep: ({ messages: stepMessages }) => {
+            budgets.prompt(system, stepMessages);
+            return {};
+          },
+          onStepEnd: step => budgets.step(step.usage, step.content.filter(part => part.type !== 'tool-result'), step.request.body),
           ...modelRequestOptions(model),
         });
       } catch (cause) {
@@ -247,6 +264,8 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
       }
       const stream = createUIMessageStream({
         execute: async ({ writer }) => {
+          budgets.attach(writer);
+          budgets.initial(prepared.estimatedTokens);
           const totals: AnswerTotals = { text: '', promptTokens: 0, completionTokens: 0, reason: 'error' };
           try {
             let result = first;
@@ -264,6 +283,11 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
                 maxOutputTokens: configured.explainOutputTokens,
                 maxRetries: 0,
                 abortSignal: signal,
+                prepareStep: ({ messages: stepMessages }) => {
+                  budgets.prompt(next.system, stepMessages);
+                  return {};
+                },
+                onStepEnd: step => budgets.step(step.usage, step.content.filter(part => part.type !== 'tool-result'), step.request.body),
                 ...modelRequestOptions(model),
               });
             }
@@ -319,14 +343,13 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
         maxOutputTokens: configured.outputTokens,
         maxRetries: 0,
         abortSignal: signal,
-        ...(tools
-          ? {
-            tools,
-            stopWhen: isStepCount(2),
-            // 第二次模型请求不再提供工具：第一步可以调用工具，第二步必须直接作答。
-            prepareStep: ({ stepNumber }: { stepNumber: number }) => stepNumber === 0 ? {} : { activeTools: [] },
-          }
-          : {}),
+        prepareStep: ({ messages: stepMessages, stepNumber }) => {
+          budgets.prompt(system, stepMessages);
+          // 第二次模型请求不再提供工具：第一步可以调用工具，第二步必须直接作答。
+          return tools && stepNumber > 0 ? { activeTools: [] } : {};
+        },
+        onStepEnd: step => budgets.step(step.usage, step.content.filter(part => part.type !== 'tool-result'), step.request.body),
+        ...(tools ? { tools, stopWhen: isStepCount(2) } : {}),
         ...modelRequestOptions(model),
       });
     } catch (cause) {
@@ -334,6 +357,8 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     }
     const stream = createUIMessageStream({
       execute: async ({ writer }) => {
+        budgets.attach(writer);
+        budgets.initial(prepared.estimatedTokens);
         const totals: AnswerTotals = { text: '', promptTokens: 0, completionTokens: 0, reason: 'error' };
         try {
           let result = first;
@@ -351,6 +376,11 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
               maxOutputTokens: configured.outputTokens,
               maxRetries: 0,
               abortSignal: signal,
+              prepareStep: ({ messages: stepMessages }) => {
+                budgets.prompt(next.system, stepMessages);
+                return {};
+              },
+              onStepEnd: step => budgets.step(step.usage, step.content.filter(part => part.type !== 'tool-result'), step.request.body),
               ...modelRequestOptions(model),
             });
           }

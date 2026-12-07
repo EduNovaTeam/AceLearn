@@ -85,6 +85,8 @@
         :capturing="capturing"
         @send="onSend"
         @stop="controller.stop('question')"
+        @edit="onEditQuestion"
+        @branch="(messageId, requestId) => controller.selectBranch(messageId, requestId)"
         @reveal-page="revealPage"
         @reveal-quote="revealQuote"
         @remove-quote="removeQuote"
@@ -135,6 +137,7 @@ import { useAppSettings } from '@/composables/useAppSettings.js'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import { useQuoteSelection } from '@/composables/useQuoteSelection.js'
 import { chatSettings } from '@/lib/learning/chat-settings.js'
+import { visibleConversationMessages, withBranchInfo } from '@/lib/learning/controller.js'
 import { readingSettings } from '@/lib/learning/reading-settings.js'
 import { pageExplanation } from '@/lib/learning/explanations.js'
 import { PAGE_COUNT, PAGE_LABEL } from '@/lib/learning/page-label.js'
@@ -168,8 +171,12 @@ const asking = computed(() => snapshot.value.phases.question !== 'idle')
 const answering = computed(() => Object.keys(snapshot.value.questionPhases).length > 0)
 const explaining = computed(() => Object.keys(snapshot.value.explainPhases).length > 0)
 /** The open conversation's questions and answers (explanations live in the left column). */
-const conversationMessages = computed(() => snapshot.value.messages
-  .filter(message => message.kind === 'question' && message.conversationId === snapshot.value.conversationId))
+const conversationMessages = computed(() => {
+  const { messages, conversations, conversationId } = snapshot.value
+  const conversation = conversations.find(item => item.id === conversationId)
+  return withBranchInfo(visibleConversationMessages(messages, conversation), conversation, messages)
+    .filter(message => message.kind === 'question')
+})
 
 const root = ref(null)
 const preview = ref(null)
@@ -402,6 +409,11 @@ function onSend(text) {
     quotes.value = []
     screenshots.value = []
   }
+}
+
+function onEditQuestion(messageId, text) {
+  const { pagesBefore: before, pagesAfter: after } = chatLimits.value
+  void controller.editQuestion(messageId, text, { range: { before, after } })
 }
 
 // ── Conversations (the chat column's tabs) ───────────────────────────────

@@ -29,6 +29,13 @@
             :error="message.error ?? undefined"
             :quotes="message.quotes ?? []"
             :screenshots="(message.attachments ?? []).map(id => attachmentUrl(sessionId, id))"
+            :editable="message.role === 'user'"
+            :disabled="disabled || streaming"
+            :branch="message.branch ?? null"
+            :budget="message.budget ?? null"
+            :show-budget="message.id === lastAnswer?.id"
+            @edit="(text) => emit('edit', message.id, text)"
+            @branch="(requestId) => emit('branch', message.id, requestId)"
             @reveal-page="(page) => emit('reveal-page', page)"
             @reveal-quote="(quote) => emit('reveal-quote', quote)"
           ><slot name="actions" :message="message" /></ChatMessage>
@@ -107,6 +114,7 @@ import { ArrowDownOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
 import { usePageLabel } from '@/lib/learning/page-label.js'
 import { resolveQuote } from '@/lib/learning/quotes.js'
+import { normalizeMathDelimiters } from '@/lib/learning/math-delimiters.js'
 import { attachmentUrl } from '@/api/Index.js'
 import ChatMessage from './ChatMessage.vue'
 import ChatComposer from './ChatComposer.vue'
@@ -137,13 +145,13 @@ const props = defineProps({
   captureBlocked: { type: String, default: '' },
   capturing: { type: Boolean, default: false },
 })
-const emit = defineEmits(['send', 'stop', 'reveal-page', 'reveal-quote', 'remove-quote', 'capture', 'remove-screenshot'])
+const emit = defineEmits(['send', 'stop', 'reveal-page', 'reveal-quote', 'remove-quote', 'capture', 'remove-screenshot', 'edit', 'branch'])
 
 const visibleMessages = computed(() => props.messages.filter(message => message.kind !== 'explain'))
 const pageLabel = usePageLabel()
 
-// A new answer is brought to the top of the feed once (its reasoning first) and then left alone while it streams, so
-// it is read from its start; the reader scrolls on, or uses 「回到底部」.
+// A fresh turn first pins the user's question. Once final answer text becomes visible, pin the answer's reasoning
+// and final text together exactly once; later streaming growth never pulls the reader to the bottom.
 // Opening the thread or switching conversations shows its end instead.
 // 「回到底部」 shows once the reader is this far above the end of the thread.
 const JUMP_THRESHOLD = 240
@@ -223,19 +231,32 @@ function jumpToBottom() {
   void nextTick(() => element?.scrollTo({ top: element.scrollHeight, behavior: smooth ? 'smooth' : 'auto' }))
 }
 
-// An answer that has just started in this conversation is brought to the top once; later growth only resizes the room
-// under it. Answers already there (opening, switching, restoring the thread) are never pulled up.
+// Existing answers (restoring or switching a branch) never trigger the new-turn scroll.
 const lastAnswer = computed(() => visibleMessages.value.findLast(message => message.role === 'assistant') ?? null)
+const finalAnswerVisible = computed(() => !!normalizeMathDelimiters(lastAnswer.value?.content ?? '', true, true).trim())
 let answersSeen = new Set()
+let activeTurn = null
+let answerPinned = false
 function rememberAnswers() {
   answersSeen = new Set(visibleMessages.value.filter(message => message.role === 'assistant').map(message => message.id))
 }
-watch(() => lastAnswer.value?.id, (id) => {
+watch(() => [lastAnswer.value?.id, finalAnswerVisible.value], ([id, finalVisible]) => {
   const fresh = lastAnswer.value?.status === 'pending' || lastAnswer.value?.status === 'streaming'
-  if (id && fresh && !answersSeen.has(id)) void revealAnswer(id)
+  if (id && fresh && !answersSeen.has(id)) {
+    activeTurn = id
+    answerPinned = false
+    const question = visibleMessages.value.findLast(message => message.role === 'user' && message.requestId === lastAnswer.value.requestId)
+    void revealAnswer(finalVisible ? id : question?.id ?? id)
+    answerPinned = finalVisible
+  } else if (id && id === activeTurn && finalVisible && !answerPinned) {
+    answerPinned = true
+    void revealAnswer(id)
+  }
   rememberAnswers()
 }, { flush: 'post' })
 watch(() => props.conversationId, () => {
+  activeTurn = null
+  answerPinned = false
   rememberAnswers()
   showJump.value = false
   void scrollToBottom()

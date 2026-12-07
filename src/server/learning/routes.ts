@@ -14,9 +14,9 @@ import {
 } from './attachments';
 import {
   DOCUMENT_MIME, DOCUMENT_MISSING, LearningConflictError, LearningInputError, LearningNotFoundError, SESSION_MISSING,
-  createConversation, createSession, deleteConversation, deleteSession, documentFile, listSessions, markdownAsset, newSessionInput,
-  openSession, readSettings, relinkDocument, renameSession, saveMessages, savePosition, saveSettings, searchSessions, sessionTitle,
-  setTotalPages, stopUnfinishedMessages, type DocumentSource,
+  createConversation, createSession, deleteConversation, deleteSession, documentFile, editQuestion, listSessions, markdownAsset,
+  newSessionInput, openSession, readSettings, relinkDocument, renameSession, saveMessages, savePosition, saveSettings,
+  searchSessions, selectBranch, sessionTitle, setTotalPages, stopUnfinishedMessages, type DocumentSource,
 } from './store';
 import { TRANSLATION_FAILURE, cachedTranslation, saveTranslation, translateBlocks, translationInput } from './translation';
 
@@ -173,6 +173,30 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
     deleteConversation(db, dataDir, c.req.param('sessionId'), c.req.param('conversationId'));
     return ok();
   }));
+
+  /**
+   * POST /api/learning/sessions/:sessionId/conversations/:conversationId/questions/:messageId/edit {text}：
+   * 编辑已发送的提问文字（页码、引用、截图沿用原问题），生成一轮新提问并切到这条新分支；文字没变时 changed=false。
+   */
+  app.post('/api/learning/sessions/:sessionId/conversations/:conversationId/questions/:messageId/edit', async (c) => {
+    const data = await readJsonObject(c.req.raw);
+    if (!data) return fail('请求格式错误', 400);
+    const { sessionId, conversationId, messageId } = c.req.param();
+    return guarded(() => ok({ ...editQuestion(db, sessionId, conversationId, messageId, data['text']) }));
+  });
+
+  /**
+   * PUT /api/learning/sessions/:sessionId/conversations/:conversationId/branch {messageId, requestId}：
+   * 在该提问位置切换到兄弟分支（恢复它最近更新的后代），只写选择、不调用模型。
+   */
+  app.put('/api/learning/sessions/:sessionId/conversations/:conversationId/branch', async (c) => {
+    const data = await readJsonObject(c.req.raw);
+    if (!data) return fail('请求格式错误', 400);
+    const { sessionId, conversationId } = c.req.param();
+    return guarded(() => ok({
+      branchPath: selectBranch(db, sessionId, conversationId, data['messageId'], data['requestId']),
+    }));
+  });
 
   /** POST /api/learning/sessions/:sessionId/attachments（请求体为 PNG / JPEG 字节）：保存一张提问截图，返回 {attachment: {id, mediaType}}。 */
   app.post('/api/learning/sessions/:sessionId/attachments', async (c) => {

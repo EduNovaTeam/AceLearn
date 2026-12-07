@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { h } from 'vue'
 import { locale } from '@/i18n/Index.js'
@@ -119,7 +119,7 @@ describe('ChatMessage', () => {
     expect(column.findAllComponents(QuoteChip)).toHaveLength(2)
     // 引用在气泡上方，页码在气泡下方
     expect(column.element.firstElementChild.classList.contains('attachment-row')).toBe(true)
-    expect(column.element.lastElementChild.matches('[data-testid="message-page"]')).toBe(true)
+    expect(column.find('.user-actions [data-testid="message-page"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="message-page"]').text()).toBe('第 3 页')
 
     await wrapper.find('[data-testid="message-page"]').trigger('click')
@@ -177,6 +177,55 @@ describe('ChatMessage', () => {
     })
     expect(failed.text()).toContain('未能生成回答')
     expect(failed.text()).toContain('回答失败，请重试')
+  })
+
+  it('copies only the raw input or output text and reports clipboard failure', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    for (const role of ['user', 'assistant']) {
+      const wrapper = mountView(ChatMessage, { role, content: '**原始文字** $x^2$', status: 'completed', pageNumber: 2 })
+      await wrapper.get('[data-testid="message-copy"]').trigger('click')
+      expect(writeText).toHaveBeenLastCalledWith('**原始文字** $x^2$')
+      expect(wrapper.get('[data-testid="message-copy"]').attributes('aria-label')).toBe('已复制')
+    }
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    const failed = mountView(ChatMessage, { role: 'user', content: '失败', status: 'completed' })
+    await failed.get('[data-testid="message-copy"]').trigger('click')
+    expect(failed.get('[data-testid="message-copy"]').attributes('aria-label')).toBe('复制失败')
+  })
+
+  it('edits only the text and sends no unchanged or empty edit, keeping quotes in place', async () => {
+    const wrapper = mountView(ChatMessage, { role: 'user', content: '原来的问题', status: 'completed', editable: true,
+      pageNumber: 2, quotes: [quote('q1')], screenshots: ['/shots/a'] })
+    await wrapper.get('[data-testid="message-edit"]').trigger('click')
+    expect(wrapper.get('textarea').element.value).toBe('原来的问题')
+    expect(wrapper.get('[data-testid="message-edit-send"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('textarea').setValue('   ')
+    expect(wrapper.get('[data-testid="message-edit-send"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('textarea').setValue('新的问题')
+    await wrapper.get('[data-testid="message-edit-send"]').trigger('click')
+    expect(wrapper.emitted('edit')).toEqual([['新的问题']])
+    expect(wrapper.findAllComponents(QuoteChip)).toHaveLength(1)
+    expect(wrapper.get('[data-testid="message-screenshot"] img').attributes('src')).toBe('/shots/a')
+  })
+
+  it('shows branch arrows below the page and emits the selected request ID', async () => {
+    const wrapper = mountView(ChatMessage, { role: 'user', content: '问题二', status: 'completed', pageNumber: 3,
+      branch: { index: 1, requestIds: ['first', 'second'] } })
+    expect(wrapper.get('[data-testid="message-branches"]').text()).toBe('<2/2>')
+    await wrapper.get('button[aria-label="上一个分支"]').trigger('click')
+    expect(wrapper.emitted('branch')).toEqual([['first']])
+    expect(wrapper.get('button[aria-label="下一个分支"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('renders the remaining-context ring with the last answer only and labels estimates', async () => {
+    const wrapper = mountView(LearningChat, { messages: [
+      { id: 'a1', role: 'assistant', content: '旧回答', status: 'completed', budget: { usedTokens: 5, contextWindow: 100, estimated: true } },
+      { id: 'a2', role: 'assistant', content: '新回答', status: 'completed', budget: { usedTokens: 25, contextWindow: 100, estimated: false } },
+    ] })
+    expect(wrapper.findAll('[data-testid="context-budget"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="context-budget"]').attributes('aria-label')).toContain('25 | 100 | 25.0%')
+    expect(wrapper.get('.budget-remaining').attributes('stroke-dasharray')).toBe('75 100')
   })
 })
 

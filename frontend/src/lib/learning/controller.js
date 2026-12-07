@@ -50,6 +50,61 @@ function phaseFields(explainPhases, questionPhases, conversationId) {
 /** A request's lane: one per explained page, one per conversation. */
 const laneOf = (kind, key) => (kind === 'explain' ? `explain:${key}` : key)
 
+/** A conversation's selected branch (root → leaf request ids), or null for a linear conversation. */
+export function conversationBranchPath(conversation) {
+  const path = conversation?.branchPath
+  return Array.isArray(path) && path.length ? path : null
+}
+
+/**
+ * The messages visible in a conversation: shared explanations plus the questions of its selected branch.
+ * Without a branch tree (old sessions) every question is visible, as before.
+ */
+export function visibleConversationMessages(messages, conversation) {
+  if (!conversation) return []
+  const path = conversationBranchPath(conversation)
+  if (!path) return messages.filter(message => message.kind === 'explain' || message.conversationId === conversation.id)
+  const selected = new Set(path)
+  return messages.filter(message => message.kind === 'explain'
+    || (message.conversationId === conversation.id && selected.has(message.requestId)))
+}
+
+/**
+ * Sibling groups for the user questions of a conversation: Map requestId → { index, requestIds }.
+ * Branch indicator <index+1/requestIds.length>; empty for linear conversations.
+ */
+export function branchInfoForConversation(messages, conversation) {
+  const info = new Map()
+  if (!conversation || !conversationBranchPath(conversation)) return info
+  const groups = new Map()
+  for (const message of messages) {
+    if (message.kind !== 'question' || message.role !== 'user' || message.conversationId !== conversation.id) continue
+    const key = message.parentRequestId ?? ''
+    const turns = groups.get(key) ?? []
+    if (!turns.some(turn => turn.requestId === message.requestId)) turns.push(message)
+    groups.set(key, turns)
+  }
+  for (const turns of groups.values()) {
+    const requestIds = turns.map(turn => turn.requestId)
+    requestIds.forEach((requestId, index) => info.set(requestId, { index, requestIds }))
+  }
+  return info
+}
+
+/**
+ * Copy of the messages with `branch: { index, requestIds }` added to user questions that have siblings.
+ * Pass the conversation's full message list as `source` when `messages` is already filtered to the visible branch,
+ * so hidden sibling branches still count in the <n/m> indicator.
+ */
+export function withBranchInfo(messages, conversation, source = messages) {
+  const info = branchInfoForConversation(source, conversation)
+  if (!info.size) return messages
+  return messages.map((message) => {
+    const branch = message.kind === 'question' && message.role === 'user' ? info.get(message.requestId) : null
+    return branch ? { ...message, branch } : message
+  })
+}
+
 export class LearningController {
   constructor(store, dependencies, initial) {
     this.store = store
@@ -225,6 +280,7 @@ export class LearningController {
         status,
         ...(request.reasoning ? { reasoning: request.reasoning } : {}),
         ...(request.tools?.length ? { tools: request.tools } : {}),
+        ...(request.budget ? { budget: request.budget } : {}),
         ...(error ? { error } : {}),
       }
       : message))
@@ -276,6 +332,158 @@ export class LearningController {
     return request.final
   }
 
+  conversation(conversationId) {
+    return this.snapshot.conversations.find(item => item.id === conversationId) ?? null
+  }
+
+  /** Persist the selected branch locally: the visible thread and branch indicator are derived from it. */
+  setBranchPath(conversationId, path) {
+    const conversations = this.snapshot.conversations.map(item => (
+      item.id === conversationId ? { ...item, branchPath: [...path] } : item))
+    this.publish({ conversations })
+  }
+
+  /** Model history payload: only the caller-selected messages (visible branch) reach the transport. */
+  historyFor(thread, workspace, page) {
+    return candidateHistory(thread, page, workspace.documentId).map(message => ({
+      id: message.id,
+      documentId: message.documentId,
+      sequence: message.sequence,
+      role: message.role,
+      pageNumber: message.pageNumber,
+      kind: message.kind,
+      content: modelContent(message),
+      status: message.status,
+      requestId: message.requestId,
+      ...(message.error ? { error: message.error } : {}),
+    }))
+  }
+
+  /** Prepare page material then stream one answer; shared by a new question and an edited question. */
+  async streamRequest(request, { input, range, history, attachments = [] }) {
+    const workspace = this.snapshot.workspace
+    this.publishLane(request, 'preparing', { error: '' })
+    try {
+      const snapshot = {
+        documentId: workspace.documentId, pageNumber: request.page, totalPages: workspace.totalPages, input, kind: request.kind,
+      }
+      const material = await this.dependencies.prepare(snapshot, request.abort.signal,
+        request.kind === 'explain' ? EXPLAIN_CONTEXT_PAGES : range)
+      if (!this.isCurrent(request)) return
+      this.publishLane(request, 'submitted')
+      const session = this.dependencies.session?.() ?? this.session
+      await this.dependencies.stream({
+        sessionId: session?.id ?? '', conversationId: request.conversationId,
+        ...(session?.title ? { sessionTitle: session.title } : {}),
+        ...snapshot, requestId: request.id, ...material, history, ...(attachments.length ? { attachments } : {}),
+      }, request.abort.signal, content => {
+        if (!this.isCurrent(request)) return
+        request.content = content
+        this.scheduleFlush(request)
+      }, reasoning => {
+        if (!this.isCurrent(request)) return
+        request.reasoning = typeof reasoning === 'string' ? reasoning : ''
+        this.scheduleFlush(request)
+      }, tools => {
+        if (!this.isCurrent(request) || !Array.isArray(tools)) return
+        request.tools = tools
+        this.scheduleFlush(request)
+      }, budget => {
+        if (!this.isCurrent(request) || !budget || typeof budget !== 'object') return
+        const usedTokens = Number(budget.usedTokens)
+        const contextWindow = Number(budget.contextWindow)
+        if (!Number.isFinite(usedTokens) || !Number.isFinite(contextWindow) || usedTokens <= 0 || contextWindow <= 0) return
+        request.budget = {
+          usedTokens: Math.trunc(usedTokens), contextWindow: Math.trunc(contextWindow), estimated: Boolean(budget.estimated),
+        }
+        this.scheduleFlush(request)
+      })
+      if (this.isCurrent(request)) await this.finalize(request, 'completed')
+    } catch (cause) {
+      if (this.isCurrent(request)) {
+        request.abort.abort()
+        const error = cause instanceof Error ? cause.message : t('workbench.answerFailed')
+        this.reportError(error)
+        await this.finalize(request, 'error', error)
+      }
+    }
+  }
+
+  /**
+   * 编辑一条已发送的提问：只换文字（页码、引用、截图沿用原问题），服务端停止在写的回答并生成新分支的一轮
+   * 新提问；随后用当前分支（不含隐藏分支）继续生成回答。文字没变、空或超长时不建分支。
+   * @param {string} messageId 那条 user 提问消息的 id（不是 requestId）
+   * @param {string} text 新文字
+   * @param {{ range?: { before: number, after: number } }} [options]
+   */
+  async editQuestion(messageId, text, options = {}) {
+    const workspace = this.snapshot.workspace
+    if (this.locked || !this.snapshot.ready || !workspace) return false
+    const original = this.records.find(message => message.id === messageId
+      && message.kind === 'question' && message.role === 'user')
+    const conversationId = original?.conversationId
+    if (!original || !conversationId) return false
+    const conversation = this.conversation(conversationId)
+    if (!conversation) return false
+    const question = String(text ?? '').trim()
+    if (!question || question.length > 4000) {
+      this.reportError(t('workbench.invalidQuestion'))
+      return false
+    }
+    if (question === original.content) return false
+    await this.stop('question', conversationId)
+    let result
+    try {
+      result = await this.sequence(() => this.store.editQuestion(conversationId, original.id, question))
+    } catch (cause) {
+      this.reportError(cause instanceof Error && cause.message ? cause.message : t('workbench.storageFailed'))
+      return false
+    }
+    if (!result?.changed || !result.requestId || !result.user || !result.answer) return false
+    const branchPath = Array.isArray(result.branchPath) && result.branchPath.length ? result.branchPath : [result.requestId]
+    this.records = [...this.records, result.user, result.answer]
+    this.setBranchPath(conversationId, branchPath)
+    const request = {
+      id: result.requestId, kind: 'question', lane: conversationId, page: result.user.pageNumber, conversationId,
+      documentId: workspace.documentId, answerId: result.answer.id, valid: true,
+      abort: new AbortController(), content: '', reasoning: '', tools: [], budget: undefined,
+    }
+    this.active.set(request.lane, request)
+    this.publish({ messages: [...this.records], error: '' })
+    // 新分支的祖先才是模型历史：被编辑的旧轮与隐藏分支都不带（根提问的祖先为空）。
+    const ancestorIds = new Set(branchPath.slice(0, -1))
+    const thread = this.records.filter(message => message.kind === 'explain'
+      || (message.conversationId === conversationId && ancestorIds.has(message.requestId)))
+    const history = this.historyFor(thread, workspace, request.page)
+    const attachments = [...(result.user.attachments ?? [])]
+    const input = composeInput(question, result.user.quotes ?? [])
+    await this.streamRequest(request, { input, range: options.range, history, attachments })
+    return true
+  }
+
+  /**
+   * 在某个提问位置切换兄弟分支（服务端恢复目标最近的合法后代）；只写选择，不调用模型。
+   * 该对话有在写的回答时先停止，避免在飞续写跨分支。
+   */
+  async selectBranch(messageId, requestId) {
+    if (this.locked || !this.snapshot.ready || !requestId) return false
+    const message = this.records.find(item => item.id === messageId && item.kind === 'question' && item.role === 'user')
+    const conversationId = message?.conversationId
+    if (!message || !conversationId || !this.conversation(conversationId)) return false
+    await this.stop('question', conversationId)
+    try {
+      const result = await this.sequence(() => this.store.selectBranch(conversationId, message.id, requestId))
+      if (!Array.isArray(result?.branchPath) || !result.branchPath.length) return false
+      const conversations = this.snapshot.conversations.map(item => (
+        item.id === conversationId ? { ...item, branchPath: [...result.branchPath] } : item))
+      this.publish({ conversations, error: '' })
+      return true
+    } catch (cause) {
+      this.reportError(cause instanceof Error && cause.message ? cause.message : t('workbench.storageFailed'))
+      return false
+    }
+  }
+
   /**
    * @param {string} text
    * @param {'question'|'explain'} kind
@@ -283,7 +491,7 @@ export class LearningController {
    *   page defaults to the focused page; quotes are stored with the question and prepended to its model input;
    *   attachments are the ids of uploaded screenshots, stored with the question and sent to the model with it;
    *   range is how many pages before / after the page go along with a question (「设置 → 对话」; explanations use 5 / 5).
-   *   A question goes to the open conversation.
+   *   A question goes to the open conversation; with a branch tree it is appended to the selected leaf.
    */
   async send(text, kind = 'question', options = {}) {
     const workspace = this.snapshot.workspace
@@ -301,29 +509,26 @@ export class LearningController {
       this.reportError(t('workbench.invalidQuestion'))
       return
     }
+    const conversation = this.conversation(conversationId)
+    const branch = kind === 'question' ? conversationBranchPath(conversation)
+      ?? this.records.filter(message => message.kind === 'question' && message.role === 'user' && message.conversationId === conversationId).map(message => message.requestId) : null
+    const parentRequestId = branch ? branch.at(-1) ?? null : undefined
     const id = crypto.randomUUID()
     const request = {
       id, kind, lane, page, conversationId, documentId: workspace.documentId, answerId: crypto.randomUUID(), valid: true,
-      abort: new AbortController(), content: '', reasoning: '', tools: [],
+      abort: new AbortController(), content: '', reasoning: '', tools: [], budget: undefined,
     }
     this.active.set(lane, request)
-    // The model sees this conversation's questions and the session's explanations.
-    const thread = this.records.filter(message => message.kind === 'explain' || message.conversationId === conversationId)
-    const history = candidateHistory(thread, page, workspace.documentId).map(message => ({
-      id: message.id,
-      documentId: message.documentId,
-      sequence: message.sequence,
-      role: message.role,
-      pageNumber: message.pageNumber,
-      kind: message.kind,
-      content: modelContent(message),
-      status: message.status,
-      requestId: message.requestId,
-      ...(message.error ? { error: message.error } : {}),
-    }))
+    // The model sees this conversation's selected branch and the session's explanations.
+    const thread = visibleConversationMessages(this.records, conversation)
+      .filter(message => message.kind === 'explain' || message.conversationId === conversationId)
+    const history = this.historyFor(thread, workspace, page)
     const sequence = this.records.reduce((max, message) => Math.max(max, message.sequence), -1) + 1
     const common = {
-      documentId: workspace.documentId, pageNumber: page, kind, requestId: id, ...(kind === 'question' ? { conversationId } : {}),
+      documentId: workspace.documentId, pageNumber: page, kind, requestId: id,
+      ...(kind === 'question'
+        ? { conversationId, ...(parentRequestId !== undefined ? { parentRequestId } : {}) }
+        : {}),
     }
     const user = {
       ...common, id: crypto.randomUUID(), sequence, role: 'user', content: text, status: 'completed',
@@ -335,29 +540,10 @@ export class LearningController {
     try {
       await this.enqueue(() => this.store.messages([user, answer]))
       if (!this.isCurrent(request)) return
+      // With a branch tree, the new question is the selected leaf; a linear conversation stays linear.
+      if (kind === 'question' && branch) this.setBranchPath(conversationId, [...branch, id])
       this.publish({ messages: [...this.records] })
-      const snapshot = { documentId: workspace.documentId, pageNumber: page, totalPages: workspace.totalPages, input, kind }
-      const material = await this.dependencies.prepare(snapshot, request.abort.signal, kind === 'explain' ? EXPLAIN_CONTEXT_PAGES : options.range)
-      if (!this.isCurrent(request)) return
-      this.publishLane(request, 'submitted')
-      const session = this.dependencies.session?.() ?? this.session
-      await this.dependencies.stream({
-        sessionId: session?.id ?? '', conversationId, ...(session?.title ? { sessionTitle: session.title } : {}),
-        ...snapshot, requestId: id, ...material, history, ...(attachments.length ? { attachments } : {}),
-      }, request.abort.signal, content => {
-        if (!this.isCurrent(request)) return
-        request.content = content
-        this.scheduleFlush(request)
-      }, reasoning => {
-        if (!this.isCurrent(request)) return
-        request.reasoning = typeof reasoning === 'string' ? reasoning : ''
-        this.scheduleFlush(request)
-      }, tools => {
-        if (!this.isCurrent(request) || !Array.isArray(tools)) return
-        request.tools = tools
-        this.scheduleFlush(request)
-      })
-      if (this.isCurrent(request)) await this.finalize(request, 'completed')
+      await this.streamRequest(request, { input, range: options.range, history, attachments })
     } catch (cause) {
       if (this.isCurrent(request)) {
         request.abort.abort()

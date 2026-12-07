@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import type { ModelMessage } from 'ai';
 import { envInt } from '@/server/config';
 import type { Db, DbRow } from '@/server/db';
+import { threadRows } from '@/server/learning/branches';
 import {
   CHAT_CONTEXT_CHECKPOINT_PREFIX,
   CHAT_CONTEXT_COMPACTION_SYSTEM,
@@ -121,8 +122,7 @@ function extendSourceHash(previousHash: string | null, rows: readonly StoredMess
   }), 'utf8').digest('hex');
 }
 
-/** 一个对话的模型上下文原文：整个会话的讲解（conversation_id 为空）+ 本对话的问答；参数为 [会话 id, 对话 id]。 */
-const THREAD_ROWS = 'session_id = ? AND (conversation_id IS NULL OR conversation_id = ?)';
+/** 一个对话的模型上下文原文：整个会话的讲解（conversation_id 为空）+ 本对话当前分支的问答。 */
 
 /** 幂等建 checkpoint 行；对话不属于该会话时抛错。 */
 export function ensureCheckpointRow(db: Db, sessionId: string, conversationId: string): void {
@@ -145,9 +145,10 @@ function sourceMetadataValid(db: Db, checkpoint: CheckpointSnapshot): boolean {
   const through = checkpoint.coveredThroughMessageId;
   if (through === null) return !checkpoint.checkpointText && checkpoint.sourceMessageCount === 0;
   if (!checkpoint.sourceHash) return false;
+  const thread = threadRows(db, checkpoint.sessionId, checkpoint.conversationId);
   const row = db.get<{ count: number; first_id: number | null; last_id: number | null }>(
-    `SELECT count(*) AS count, min(id) AS first_id, max(id) AS last_id FROM chat_messages WHERE ${THREAD_ROWS} AND id <= ?`,
-    [checkpoint.sessionId, checkpoint.conversationId, through],
+    `SELECT count(*) AS count, min(id) AS first_id, max(id) AS last_id FROM chat_messages WHERE ${thread.clause} AND id <= ?`,
+    [...thread.params, through],
   );
   return Number(row?.count ?? 0) === checkpoint.sourceMessageCount
     && (row?.first_id ?? null) === checkpoint.coveredFromMessageId
@@ -220,14 +221,15 @@ export function loadCheckpointSnapshot(db: Db, sessionId: string, conversationId
   } else if (!sourceMetadataValid(db, checkpoint)) {
     checkpoint = rawRebuildSnapshot(checkpoint, true);
   }
+  const thread = threadRows(db, sessionId, conversationId);
   const active = checkpoint.coveredThroughMessageId === null
     ? db.all<{ id: number; role: string; content: string; status: string }>(
-      `SELECT id, role, content, status FROM chat_messages WHERE ${THREAD_ROWS} AND id < ? ORDER BY id ASC`,
-      [sessionId, conversationId, currentUserMessageId],
+      `SELECT id, role, content, status FROM chat_messages WHERE ${thread.clause} AND id < ? ORDER BY id ASC`,
+      [...thread.params, currentUserMessageId],
     )
     : db.all<{ id: number; role: string; content: string; status: string }>(
-      `SELECT id, role, content, status FROM chat_messages WHERE ${THREAD_ROWS} AND id < ? AND id > ? ORDER BY id ASC`,
-      [sessionId, conversationId, currentUserMessageId, checkpoint.coveredThroughMessageId],
+      `SELECT id, role, content, status FROM chat_messages WHERE ${thread.clause} AND id < ? AND id > ? ORDER BY id ASC`,
+      [...thread.params, currentUserMessageId, checkpoint.coveredThroughMessageId],
     );
   return {
     checkpoint,
@@ -251,14 +253,15 @@ export interface CommitCheckpointInput {
 export function commitCheckpoint(db: Db, input: CommitCheckpointInput): void {
   const { checkpoint, sourceRows, targetThrough, generated } = input;
   const previousThrough = checkpoint.coveredThroughMessageId;
+  const thread = threadRows(db, checkpoint.sessionId, checkpoint.conversationId);
   const current = previousThrough === null
     ? db.all<{ id: number; role: string; content: string }>(
-      `SELECT id, role, content FROM chat_messages WHERE ${THREAD_ROWS} AND id <= ? ORDER BY id ASC`,
-      [checkpoint.sessionId, checkpoint.conversationId, targetThrough],
+      `SELECT id, role, content FROM chat_messages WHERE ${thread.clause} AND id <= ? ORDER BY id ASC`,
+      [...thread.params, targetThrough],
     )
     : db.all<{ id: number; role: string; content: string }>(
-      `SELECT id, role, content FROM chat_messages WHERE ${THREAD_ROWS} AND id <= ? AND id > ? ORDER BY id ASC`,
-      [checkpoint.sessionId, checkpoint.conversationId, targetThrough, previousThrough],
+      `SELECT id, role, content FROM chat_messages WHERE ${thread.clause} AND id <= ? AND id > ? ORDER BY id ASC`,
+      [...thread.params, targetThrough, previousThrough],
     );
   const currentRows: StoredMessage[] = current.map(item => ({
     id: Number(item.id), role: String(item.role), content: String(item.content),

@@ -19,6 +19,20 @@ const clip = (value, length) => (typeof value === 'string' ? Array.from(value.tr
 const record = value => (value && typeof value === 'object' && !Array.isArray(value) ? value : {})
 
 /**
+ * The server's context-budget data part (`{ usedTokens, contextWindow, estimated }`): the last model request's
+ * input + output, not cumulative usage. Anything unknown or non-positive is dropped, never shown as 0.
+ */
+export function contextBudgetOf(part) {
+  if (!part || part.type !== 'data-context-budget') return undefined
+  const data = record(part.data)
+  const usedTokens = data.usedTokens
+  const contextWindow = data.contextWindow
+  if (!Number.isFinite(usedTokens) || usedTokens <= 0) return undefined
+  if (!Number.isFinite(contextWindow) || contextWindow <= 0) return undefined
+  return { usedTokens, contextWindow, estimated: data.estimated === true }
+}
+
+/**
  * A compact, storable record of one tool call: what it was asked for and what came back, for the reasoning timeline.
  * `after` is how much reasoning text came before it, so the timeline keeps the calls where they happened.
  * Page text and search snippets are not kept.
@@ -67,8 +81,10 @@ export function collectTools(parts) {
 /**
  * Reads one answer stream (AI SDK UI message stream); `api` defaults to /api/chat.
  * `text` receives the answer text, `reasoning` the model's thinking text and `tools` its tool calls, all on every update.
+ * `budget` receives `{ usedTokens, contextWindow, estimated }` whenever the server sends a valid context budget
+ * (last model request, not cumulative); invalid or missing budgets are never passed on.
  */
-export async function streamAnswer(request, signal, text, reasoning = () => {}, tools = () => {}, api = '/api/chat') {
+export async function streamAnswer(request, signal, text, reasoning = () => {}, tools = () => {}, budget = () => {}, api = '/api/chat') {
   const transport = new DefaultChatTransport({
     api,
     prepareSendMessagesRequest: () => ({ body: request }),
@@ -79,6 +95,9 @@ export async function streamAnswer(request, signal, text, reasoning = () => {}, 
     chatId: request.documentId, trigger: 'submit-message', messageId: undefined, messages: [], abortSignal: signal,
   })
   let finished = false
+  // readUIMessageStream resets the message when the `start` chunk arrives, so a budget the server writes before the
+  // model's first chunk must be delivered after `start`; otherwise the initial value would be dropped.
+  const earlyBudget = { chunk: undefined, started: false }
   const inspected = stream.pipeThrough(new TransformStream({
     transform(chunk, controller) {
       if (chunk.type === 'finish') {
@@ -87,14 +106,37 @@ export async function streamAnswer(request, signal, text, reasoning = () => {}, 
         if (request.kind === 'explain' && chunk.finishReason && chunk.finishReason !== 'stop') throw new Error(t('chat.explainIncomplete'))
       }
       if (chunk.type === 'abort') throw new Error(t('chat.aborted'))
+      if (chunk.type === 'data-context-budget' && !earlyBudget.started) {
+        earlyBudget.chunk = chunk
+        return
+      }
+      if (chunk.type === 'start') {
+        earlyBudget.started = true
+        controller.enqueue(chunk)
+        if (earlyBudget.chunk) controller.enqueue(earlyBudget.chunk)
+        earlyBudget.chunk = undefined
+        return
+      }
       controller.enqueue(chunk)
     },
+    flush(controller) {
+      if (earlyBudget.chunk) controller.enqueue(earlyBudget.chunk)
+    },
   }))
+  let lastBudget = ''
   for await (const message of readUIMessageStream({ stream: inspected, terminateOnError: true })) {
     signal.throwIfAborted()
     text(collect(message.parts, 'text'))
     reasoning(collect(message.parts, 'reasoning').slice(0, MAX_REASONING_LENGTH))
     tools(collectTools(message.parts))
+    const next = contextBudgetOf(message.parts.find(part => part.type === 'data-context-budget'))
+    if (next) {
+      const key = `${next.usedTokens}/${next.contextWindow}/${next.estimated}`
+      if (key !== lastBudget) {
+        lastBudget = key
+        budget(next)
+      }
+    }
   }
   signal.throwIfAborted()
   if (!finished) throw new Error(t('chat.disconnected'))

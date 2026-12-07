@@ -31,6 +31,7 @@ export const EXACT = {
   '翻译失败，请稍后重试。': 'Translation failed. Please try again later.',
   '阅读位置不属于当前会话。': 'The reading position does not belong to this session.',
   '消息内容无效。': 'Invalid message content.',
+  '回答正在生成，请先停止回答再切换分支。': 'An answer is still being generated. Stop it before switching branches.',
   '消息不属于当前会话。': 'The message does not belong to this session.',
   '消息归属不可修改。': 'A message cannot be moved to another session.',
   '模型上下文窗口不足以容纳输出与安全余量。': 'The model context window cannot fit the output and safety margin.',

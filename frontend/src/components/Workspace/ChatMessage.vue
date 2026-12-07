@@ -28,6 +28,12 @@
       </p>
       <p v-if="status === 'stopped'" class="msg-stopped">{{ t('explanation.stopped') }}</p>
       <p v-if="status === 'error'" class="msg-error">{{ error ?? t('chat.answerFailed') }}</p>
+      <div v-if="answerVisible" class="message-actions answer-actions">
+        <n-button text size="tiny" data-testid="message-copy" :aria-label="copyLabel" :title="copyLabel" @click="copyText">
+          <n-icon :size="15" :component="copied ? CheckmarkOutline : CopyOutline" />
+        </n-button>
+        <ContextBudgetIndicator v-if="showBudget && budget" :budget="budget" />
+      </div>
       <slot />
     </div>
     <div v-else class="user-col">
@@ -40,25 +46,43 @@
         />
         <ScreenshotThumb v-for="(src, index) in screenshots" :key="src" :src="src" :index="index + 1" />
       </div>
-      <div class="bubble">
-        <div class="user-text">{{ content }}</div>
+      <div class="bubble" :class="{ 'is-editing': editing }">
+        <n-input v-if="editing" ref="editor" v-model:value="draft" type="textarea" :autosize="{ minRows: 2, maxRows: 10 }"
+          :maxlength="4000" :input-props="{ 'aria-label': t('messageActions.editText') }" @keydown="editKeydown" />
+        <div v-else class="user-text">{{ content }}</div>
+        <div v-if="editing" class="edit-actions">
+          <n-button size="tiny" @click="editing = false">{{ t('messageActions.cancel') }}</n-button>
+          <n-button size="tiny" type="primary" :disabled="!canEditSend" data-testid="message-edit-send" @click="sendEdit">{{ t('messageActions.send') }}</n-button>
+        </div>
       </div>
-      <n-button
-        v-if="pageNumber"
-        text
-        size="tiny"
-        class="msg-page"
-        data-testid="message-page"
-        :aria-label="t('chat.backTo', { label: pageLabel(pageNumber) })"
-        @click="emit('reveal-page', pageNumber)"
-      >{{ pageLabel(pageNumber) }}</n-button>
+      <div class="message-actions user-actions">
+        <n-button v-if="editable && !editing" text size="tiny" data-testid="message-edit" :disabled="disabled"
+          :aria-label="t('messageActions.edit')" :title="t('messageActions.edit')" @click="startEdit">
+          <n-icon :size="15" :component="PencilOutline" />
+        </n-button>
+        <n-button text size="tiny" data-testid="message-copy" :aria-label="copyLabel" :title="copyLabel" @click="copyText">
+          <n-icon :size="15" :component="copied ? CheckmarkOutline : CopyOutline" />
+        </n-button>
+        <n-button v-if="pageNumber" text size="tiny" class="msg-page" data-testid="message-page"
+          :aria-label="t('chat.backTo', { label: pageLabel(pageNumber) })" @click="emit('reveal-page', pageNumber)">
+          {{ pageLabel(pageNumber) }}
+        </n-button>
+      </div>
+      <div v-if="branch?.requestIds.length > 1" class="message-branches" data-testid="message-branches" :aria-label="t('messageActions.branch')">
+        <n-button text size="tiny" :disabled="disabled || branch.index === 0" :aria-label="t('messageActions.previous')"
+          @click="emit('branch', branch.requestIds[branch.index - 1])">&lt;</n-button>
+        <span>{{ branch.index + 1 }}/{{ branch.requestIds.length }}</span>
+        <n-button text size="tiny" :disabled="disabled || branch.index >= branch.requestIds.length - 1" :aria-label="t('messageActions.next')"
+          @click="emit('branch', branch.requestIds[branch.index + 1])">&gt;</n-button>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
-import { NButton, NSkeleton } from 'naive-ui'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { NButton, NIcon, NInput, NSkeleton } from 'naive-ui'
+import { CheckmarkOutline, CopyOutline, PencilOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
 import { normalizeMathDelimiters } from '@/lib/learning/math-delimiters.js'
 import { usePageLabel } from '@/lib/learning/page-label.js'
@@ -67,6 +91,7 @@ import GenerationFeedback from './GenerationFeedback.vue'
 import QuoteChip from './QuoteChip.vue'
 import ReasoningSection from './ReasoningSection.vue'
 import ScreenshotThumb from './ScreenshotThumb.vue'
+import ContextBudgetIndicator from './ContextBudgetIndicator.vue'
 
 const props = defineProps({
   role: { type: String, required: true },
@@ -84,8 +109,13 @@ const props = defineProps({
   screenshots: { type: Array, default: () => [] },
   /** Message id: a finished answer becomes a quote source under it. */
   messageId: { type: String, default: '' },
+  editable: { type: Boolean, default: false },
+  disabled: { type: Boolean, default: false },
+  branch: { type: Object, default: null },
+  budget: { type: Object, default: null },
+  showBudget: { type: Boolean, default: false },
 })
-const emit = defineEmits(['reveal-page', 'reveal-quote'])
+const emit = defineEmits(['reveal-page', 'reveal-quote', 'edit', 'branch'])
 const pageLabel = usePageLabel()
 
 const answerVisible = computed(() => !!normalizeMathDelimiters(props.content, true, true).trim())
@@ -95,6 +125,46 @@ const waiting = computed(() => (props.status === 'pending' || props.status === '
 const thinking = computed(() => (props.status === 'pending' || props.status === 'streaming')
   && !answerVisible.value)
 const quotable = computed(() => !!props.messageId && props.status === 'completed' && props.pageNumber > 0)
+
+const copied = ref(false)
+const copyFailed = ref(false)
+let copyTimer
+const copyLabel = computed(() => t(copied.value ? 'messageActions.copied' : copyFailed.value ? 'messageActions.copyFailed' : 'messageActions.copy'))
+async function copyText() {
+  try {
+    await navigator.clipboard.writeText(props.content)
+    copied.value = true
+    copyFailed.value = false
+  } catch {
+    copied.value = false
+    copyFailed.value = true
+  }
+  clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => { copied.value = false; copyFailed.value = false }, 1400)
+}
+onBeforeUnmount(() => clearTimeout(copyTimer))
+
+const editing = ref(false)
+const draft = ref('')
+const editor = ref(null)
+const canEditSend = computed(() => !props.disabled && draft.value.trim().length > 0 && draft.value.trim().length <= 4000 && draft.value.trim() !== props.content.trim())
+async function startEdit() {
+  draft.value = props.content
+  editing.value = true
+  await nextTick()
+  editor.value?.focus()
+}
+function sendEdit() {
+  if (!canEditSend.value) return
+  emit('edit', draft.value.trim())
+  editing.value = false
+}
+function editKeydown(event) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Escape') editing.value = false
+  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendEdit() }
+}
+watch(() => props.messageId, () => { editing.value = false })
 </script>
 
 <style scoped>
@@ -153,4 +223,10 @@ const quotable = computed(() => !!props.messageId && props.status === 'completed
   color: var(--nw-text-tertiary);
 }
 .msg-page:hover { color: var(--nw-primary); }
+.message-actions { display: flex; align-items: center; gap: 10px; min-height: 20px; color: var(--nw-text-tertiary); }
+.answer-actions { margin-top: 8px; }
+.user-actions { justify-content: flex-end; }
+.message-branches { display: flex; align-items: center; gap: 10px; color: var(--nw-text-tertiary); font-size: 12px; }
+.bubble.is-editing { width: min(400px, 100%); min-width: 200px; }
+.edit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 </style>

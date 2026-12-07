@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createUIMessageStreamResponse } from 'ai'
-import { collectTools, streamAnswer } from '@/lib/learning/transport.js'
+import { collectTools, contextBudgetOf, streamAnswer } from '@/lib/learning/transport.js'
 import { locale } from '@/i18n/Index.js'
 
 beforeEach(() => { locale.value = 'zh-CN' })
@@ -118,4 +118,57 @@ it('marks a failed tool call and a search that returned only an error as failed'
     { id: 'a', name: 'web_search', status: 'failed', after: 0, query: 'q', results: [], error: '所有搜索服务都失败了。' },
     { id: 'b', name: 'read_pages', status: 'failed', after: 0, pages: [{ page: 1 }], error: 'boom' },
   ])
+})
+
+it('reports only valid context budgets from the stream, keeping the latest', async () => {
+  fetchStream([
+    { type: 'start', messageId: 'm' },
+    { type: 'data-context-budget', id: 'context-budget', data: { usedTokens: 1200, contextWindow: 131072, estimated: true } },
+    { type: 'data-context-budget', id: 'context-budget', data: { usedTokens: 0, contextWindow: 131072, estimated: false } },
+    { type: 'data-context-budget', id: 'context-budget', data: { usedTokens: 4200, contextWindow: 131072, estimated: false } },
+    { type: 'text-start', id: 't' },
+    { type: 'text-delta', id: 't', delta: '正文' },
+    { type: 'text-end', id: 't' },
+    { type: 'finish', finishReason: 'stop' },
+  ])
+  const budget = vi.fn()
+  await streamAnswer(request, new AbortController().signal, vi.fn(), vi.fn(), vi.fn(), budget)
+  expect(budget.mock.calls).toEqual([
+    [{ usedTokens: 1200, contextWindow: 131072, estimated: true }],
+    [{ usedTokens: 4200, contextWindow: 131072, estimated: false }],
+  ])
+})
+
+it('delivers a context budget written before the start chunk (server initial value)', async () => {
+  fetchStream([
+    { type: 'data-context-budget', id: 'context-budget', data: { usedTokens: 900, contextWindow: 131072, estimated: true } },
+    { type: 'start', messageId: 'server-message' },
+    { type: 'text-start', id: 't' },
+    { type: 'text-delta', id: 't', delta: '正文' },
+    { type: 'text-end', id: 't' },
+    { type: 'data-context-budget', id: 'context-budget', data: { usedTokens: 1500, contextWindow: 131072, estimated: false } },
+    { type: 'finish', finishReason: 'stop' },
+  ])
+  const budget = vi.fn()
+  await streamAnswer(request, new AbortController().signal, vi.fn(), vi.fn(), vi.fn(), budget)
+  expect(budget.mock.calls).toEqual([
+    [{ usedTokens: 900, contextWindow: 131072, estimated: true }],
+    [{ usedTokens: 1500, contextWindow: 131072, estimated: false }],
+  ])
+})
+
+it('drops unknown, non-positive or malformed context budgets', () => {
+  expect(contextBudgetOf({ type: 'data-context-budget', data: { usedTokens: Number.NaN, contextWindow: 1024, estimated: false } })).toBeUndefined()
+  expect(contextBudgetOf({ type: 'data-context-budget', data: { usedTokens: 0, contextWindow: 1024, estimated: false } })).toBeUndefined()
+  expect(contextBudgetOf({ type: 'data-context-budget', data: { usedTokens: 10, contextWindow: -1, estimated: false } })).toBeUndefined()
+  expect(contextBudgetOf({ type: 'data-context-budget', data: { usedTokens: 10, contextWindow: 1024 } }))
+    .toEqual({ usedTokens: 10, contextWindow: 1024, estimated: false })
+  expect(contextBudgetOf({ type: 'text-delta' })).toBeUndefined()
+})
+
+it('keeps the custom api path as the seventh argument', async () => {
+  fetchStream([...body, { type: 'finish', finishReason: 'stop' }])
+  await streamAnswer(request, new AbortController().signal, vi.fn(), vi.fn(), vi.fn(), vi.fn(), '/api/custom')
+  const input = vi.mocked(globalThis.fetch).mock.calls[0]?.[0]
+  expect(input instanceof Request ? input.url : String(input)).toBe('/api/custom')
 })
