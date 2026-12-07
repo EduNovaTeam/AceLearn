@@ -3,7 +3,6 @@
     <template #trigger>
       <span class="context-budget" tabindex="0" data-testid="context-budget" :aria-label="label">
         <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
-          <circle cx="10" cy="10" r="7" fill="none" class="budget-border" stroke-width="3.5" />
           <circle cx="10" cy="10" r="7" fill="none" class="budget-track" stroke-width="2" />
           <circle cx="10" cy="10" r="7" fill="none" class="budget-used" stroke-width="2"
             pathLength="100" :stroke-dasharray="`${used} 100`" transform="rotate(-90 10 10)" />
@@ -32,7 +31,7 @@ const label = computed(() => `${t('messageActions.budget')}: ${values.value}`)
 
 <style scoped>
 .context-budget { display: inline-flex; align-items: center; color: var(--nw-primary); cursor: help; }
-.budget-track { stroke: var(--nw-bg-base); }
-.budget-border, .budget-used { stroke: currentColor; }
+.budget-track { stroke: var(--nw-border-strong); }
+.budget-used { stroke: currentColor; }
 .budget-note { font-size: 11px; opacity: 0.75; }
 </style>

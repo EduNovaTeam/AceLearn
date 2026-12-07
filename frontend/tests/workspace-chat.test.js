@@ -243,6 +243,18 @@ describe('QuestionEditor', () => {
     expect(original.quotes).toHaveLength(1)
     expect(original.screenshots).toHaveLength(1)
   })
+  it('keeps the sent-message order for multiple quotes and screenshots while editing', () => {
+    const original = draft()
+    original.quotes.push({ ...original.quotes[0], id: 'q2', text: '第二条引用' })
+    original.screenshots.push({ id: 's2', url: '/second-shot' })
+    const sent = mountView(ChatMessage, { role: 'user', status: 'completed', content: original.text,
+      quotes: original.quotes, screenshots: original.screenshots.map(item => item.url) })
+    const editor = mountView(QuestionEditor, { draft: original })
+    const order = wrapper => wrapper.findAll('.quote-chip, .shot').map(item => item.find('img').exists()
+      ? item.get('img').attributes('src') : item.get('.quote-chip-text').text())
+    expect(order(editor)).toEqual(order(sent))
+    expect(order(editor)).toEqual(['原引用', '第二条引用', '/shot', '/second-shot'])
+  })
   it('sends attachment-only changes but rejects unchanged, empty and capturing drafts', async () => {
     const wrapper = mountView(QuestionEditor, { draft: draft() })
     const send = () => wrapper.get('[data-testid="message-edit-send"]')

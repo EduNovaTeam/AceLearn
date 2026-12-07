@@ -1,10 +1,10 @@
 <template>
   <div class="question-editor glass-surface" data-testid="message-editor">
     <div v-if="draft.quotes.length || draft.screenshots.length || draftQuote" class="editor-attachments">
-      <ScreenshotThumb v-for="(shot, index) in draft.screenshots" :key="shot.id" :src="shot.url" :index="index + 1"
-        removable large :disabled="disabled" @remove="emit('remove-screenshot', shot)" />
       <QuoteChip v-for="quote in draft.quotes" :key="quote.id" :quote="quote" removable :disabled="disabled"
         @open="emit('reveal-quote', quote)" @remove="emit('remove-quote', quote)" />
+      <ScreenshotThumb v-for="(shot, index) in draft.screenshots" :key="shot.id" :src="shot.url" :index="index + 1"
+        removable large :disabled="disabled" @remove="emit('remove-screenshot', shot)" />
       <QuoteChip v-if="draftQuote" :quote="draftQuote" draft />
     </div>
     <n-input ref="input" :value="draft.text" type="textarea" :autosize="{ minRows: 2, maxRows: 10 }" :bordered="false"
@@ -61,7 +61,7 @@ onMounted(() => input.value?.focus())
   color: var(--nw-text-primary);
 }
 .question-editor:focus-within { border-color: var(--nw-primary); }
-.editor-attachments { display: flex; align-items: flex-end; gap: 8px; overflow-x: auto; padding-bottom: 8px; }
+.editor-attachments { display: flex; flex-wrap: nowrap; align-items: flex-end; gap: 8px; min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding-bottom: 8px; }
 .editor-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 8px; }
 .editor-actions > :deep(.n-button) { max-width: 100%; min-height: 34px; height: auto; padding-block: 6px; }
 .editor-actions :deep(.n-button__content) { min-width: 0; white-space: normal; overflow-wrap: anywhere; }

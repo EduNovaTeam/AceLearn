@@ -222,11 +222,36 @@ test('full-width editing retains all sent attachments, routes new quotes and scr
   const copy = (await users.first().getByTestId('message-copy').boundingBox())!;
   const edit = (await users.first().getByTestId('message-edit').boundingBox())!;
   expect(copy.x).toBeLessThan(edit.x);
+  const resize = page.getByTestId('chat-slot').getByRole('separator');
+  for (let step = 0; step < 8; step += 1) await resize.press('ArrowRight');
   await input.fill('尚未发送的下一问');
   const fixed = (await page.getByTestId('focus-page-chip').boundingBox())!;
+  const attachmentOrder = (row: Locator) => row.locator('.quote-chip, .shot').evaluateAll(cards => cards.map(card =>
+    card.querySelector('img')?.getAttribute('src') ?? card.querySelector('.quote-chip-open')?.getAttribute('title')));
+  const sentOrder = await attachmentOrder(users.first().locator('.attachment-row'));
   await users.first().getByTestId('message-edit').click();
   await expect(editor.getByTestId('quote-chip')).toHaveCount(1);
   await expect(editor.getByTestId('screenshot-chip')).toHaveCount(1);
+  const row = editor.locator('.editor-attachments');
+  expect(await attachmentOrder(row)).toEqual(sentOrder);
+  await expect(row).toHaveCSS('flex-wrap', 'nowrap');
+  await expect(row).toHaveCSS('overflow-x', 'auto');
+  const geometry = await row.evaluate(element => {
+    const first = element.firstElementChild!.getBoundingClientRect();
+    const last = element.lastElementChild!.getBoundingClientRect();
+    return { scroll: element.scrollWidth, client: element.clientWidth, bottomDelta: Math.abs(first.bottom - last.bottom) };
+  });
+  expect(geometry.scroll).toBeGreaterThan(geometry.client);
+  expect(geometry.bottomDelta).toBeLessThanOrEqual(1);
+  await row.evaluate(element => { element.scrollLeft = element.scrollWidth; });
+  expect(await row.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+  const rowBox = (await row.boundingBox())!;
+  const lastBox = (await row.locator('.shot').last().boundingBox())!;
+  expect(lastBox.x).toBeGreaterThanOrEqual(rowBox.x);
+  expect(lastBox.x + lastBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + 1);
+  await row.evaluate(element => { element.scrollLeft = 0; });
+  const firstBox = (await row.locator('.quote-chip').first().boundingBox())!;
+  expect(Math.abs(firstBox.x - rowBox.x)).toBeLessThanOrEqual(1);
   await expect(editor.getByTestId('focus-page-chip')).toHaveCount(0);
   await expect(users.first().getByTestId('message-page')).toHaveText('第 1 页');
   await expect(input).toBeDisabled();
@@ -255,6 +280,7 @@ test('full-width editing retains all sent attachments, routes new quotes and scr
   await expect(page.getByTestId('pending-quotes').getByTestId('quote-chip')).toHaveCount(0);
   await capture(editor.getByTestId('composer-capture'), 1, editor);
   const newImage = await editor.getByTestId('screenshot-chip').locator('img').getAttribute('src');
+  expect(await attachmentOrder(row)).toEqual([newQuote, newImage]);
   await page.screenshot({ path: 'test-results/message-editor-attachments.png', fullPage: true });
   // Same question text: changing only quotes and images still creates a new branch.
   await editor.getByTestId('message-edit-send').click();

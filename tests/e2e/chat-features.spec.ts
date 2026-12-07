@@ -33,18 +33,33 @@ test('copies input and output, shows context occupancy and restores it', async (
   await ring.hover();
   await expect(page.getByTestId('context-budget-tooltip')).toContainText(/\d.*\|.*131,072.*\|.*%/);
   const budget = await ring.getAttribute('aria-label');
-  const colors = await ring.evaluate(element => ({
-    primary: getComputedStyle(element).color,
-    used: getComputedStyle(element.querySelector('.budget-used')!).stroke,
-    border: getComputedStyle(element.querySelector('.budget-border')!).stroke,
-    unused: getComputedStyle(element.querySelector('.budget-track')!).stroke,
-    background: getComputedStyle(element.closest('.history')!).backgroundColor,
-  }));
-  expect(colors.used).toBe(colors.primary);
-  expect(colors.border).toBe(colors.primary);
-  expect(colors.unused).toBe(colors.background);
-  await page.reload();
-  await expect(page.getByTestId('context-budget')).toHaveAttribute('aria-label', budget!);
+  const { settings } = await (await page.request.get('/api/settings')).json();
+  const headers = { Origin: new URL(page.url()).origin };
+  try {
+    for (const theme of ['rose-pine-dawn', 'rose-pine-moon']) {
+      expect((await page.request.put('/api/settings', { headers, data: { theme } })).ok()).toBe(true);
+      await page.reload();
+      await expect(page.getByTestId('context-budget')).toHaveAttribute('aria-label', budget!);
+      const colors = await ring.evaluate(element => {
+        const style = getComputedStyle(element);
+        const context = document.createElement('canvas').getContext('2d')!;
+        const normalized = (color: string) => { context.fillStyle = color; return context.fillStyle; };
+        return {
+          primary: normalized(style.color),
+          used: normalized(getComputedStyle(element.querySelector('.budget-used')!).stroke),
+          unused: normalized(getComputedStyle(element.querySelector('.budget-track')!).stroke),
+          neutral: normalized(style.getPropertyValue('--nw-border-strong')),
+          background: normalized(getComputedStyle(element.closest('.history')!).backgroundColor),
+        };
+      });
+      expect(colors.used).toBe(colors.primary);
+      expect(colors.unused).toBe(colors.neutral);
+      expect(colors.unused).not.toBe(colors.background);
+      await page.getByTestId('chat-panel').screenshot({ path: `test-results/context-ring-${theme}.png` });
+    }
+  } finally {
+    await page.request.put('/api/settings', { headers, data: { theme: settings.theme } });
+  }
 });
 
 test('editing text creates a persistent branch, preserves the old continuation and excludes it from new model context', async ({ page }) => {
