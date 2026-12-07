@@ -272,3 +272,29 @@ test('full-width editing retains all sent attachments, routes new quotes and scr
   await expect(users.first().locator('.quote-chip-open')).toHaveAttribute('title', oldQuote);
   expect((await page.request.get(newImage!)).status()).toBe(200);
 });
+
+test.describe('narrow English editor', () => {
+  test.use({ locale: 'en-US', viewport: { width: 1024, height: 640 } });
+  test('keeps screenshot and action buttons inside the editor at the minimum desktop width', async ({ page }) => {
+    await uploadDocument(page, { name: 'Narrow.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Narrow') });
+    const input = page.locator('.composer textarea');
+    await input.fill('Edit this question');
+    await input.press('Enter');
+    await expect(page.locator('[data-testid="message"].assistant').last()).toHaveAttribute('data-status', 'completed');
+    await page.getByTestId('message-edit').click();
+    const editor = page.getByTestId('message-editor');
+    const bounds = (await editor.boundingBox())!;
+    for (const button of await editor.locator('.editor-actions button').all()) {
+      const box = (await button.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(bounds.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+    }
+    await editor.getByTestId('composer-capture').click();
+    await expect(page.getByTestId('screenshot-overlay')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('screenshot-overlay')).toHaveCount(0);
+    await editor.getByTestId('message-edit-cancel').click();
+    await expect(editor).toHaveCount(0);
+    await expect(page.locator('[data-testid="message"].user')).toContainText('Edit this question');
+  });
+});

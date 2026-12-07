@@ -66,7 +66,7 @@ export interface DocumentFile {
  */
 export async function uploadDocument(page: Page, file: DocumentFile): Promise<void> {
   await expect(page.getByTestId('upload-dragger')).toBeVisible();
-  await expect(page.getByRole('button', { name: '新建会话', exact: true }))
+  await expect(page.getByRole('button', { name: /^(新建会话|New session)$/ }))
     .not.toHaveAttribute('aria-disabled', 'true');
   await uploadInput(page).setInputFiles(file);
   await expect(page).toHaveURL(/\/read\/[0-9a-f-]{36}$/);

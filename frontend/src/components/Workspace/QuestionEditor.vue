@@ -62,5 +62,7 @@ onMounted(() => input.value?.focus())
 }
 .question-editor:focus-within { border-color: var(--nw-primary); }
 .editor-attachments { display: flex; align-items: flex-end; gap: 8px; overflow-x: auto; padding-bottom: 8px; }
-.editor-actions { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 8px; }
+.editor-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 8px; }
+.editor-actions > :deep(.n-button) { max-width: 100%; min-height: 34px; height: auto; padding-block: 6px; }
+.editor-actions :deep(.n-button__content) { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 </style>
