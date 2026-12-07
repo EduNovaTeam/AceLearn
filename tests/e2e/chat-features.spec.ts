@@ -33,6 +33,16 @@ test('copies input and output, shows context occupancy and restores it', async (
   await ring.hover();
   await expect(page.getByTestId('context-budget-tooltip')).toContainText(/\d.*\|.*131,072.*\|.*%/);
   const budget = await ring.getAttribute('aria-label');
+  const colors = await ring.evaluate(element => ({
+    primary: getComputedStyle(element).color,
+    used: getComputedStyle(element.querySelector('.budget-used')!).stroke,
+    border: getComputedStyle(element.querySelector('.budget-border')!).stroke,
+    unused: getComputedStyle(element.querySelector('.budget-track')!).stroke,
+    background: getComputedStyle(element.closest('.history')!).backgroundColor,
+  }));
+  expect(colors.used).toBe(colors.primary);
+  expect(colors.border).toBe(colors.primary);
+  expect(colors.unused).toBe(colors.background);
   await page.reload();
   await expect(page.getByTestId('context-budget')).toHaveAttribute('aria-label', budget!);
 });
@@ -81,4 +91,42 @@ test('pins the sent question during reasoning, then pins reasoning and final out
   await expect(answers(page).last().getByTestId('message-reasoning')).toBeVisible();
   await expect(answers(page).last()).toHaveAttribute('data-status', 'completed');
   await expect.poll(async () => Math.abs(await offset('assistant'))).toBeLessThan(16);
+});
+
+test('composer layout follows two lines, width and font changes without oscillating', async ({ page }) => {
+  const input = page.getByRole('textbox', { name: '你的问题', exact: true });
+  const composer = page.locator('.composer');
+  const separator = page.getByTestId('chat-slot').getByRole('separator');
+  const resize = async (grow: boolean) => {
+    const box = (await separator.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + (grow ? -450 : 450), box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+  };
+  await resize(true);
+  await input.fill('第一行\n第二行');
+  await expect(composer).toHaveClass(/stacked/);
+  await input.fill('中文换行边界测试中文换行边界测试');
+  await expect(composer).not.toHaveClass(/stacked/);
+  await resize(false);
+  await expect(composer).toHaveClass(/stacked/);
+  const states = await composer.evaluate(element => new Promise<boolean[]>(resolve => {
+    const values: boolean[] = [];
+    const sample = () => { values.push(element.classList.contains('stacked')); if (values.length === 12) resolve(values); else requestAnimationFrame(sample); };
+    requestAnimationFrame(sample);
+  }));
+  expect(states).toEqual(Array(12).fill(true));
+  await resize(true);
+  await expect(composer).not.toHaveClass(/stacked/);
+  await input.evaluate(element => { element.style.fontSize = '40px'; });
+  await expect(composer).toHaveClass(/stacked/);
+  await input.evaluate(element => { element.style.removeProperty('font-size'); });
+  await expect(composer).not.toHaveClass(/stacked/);
+  await input.fill('');
+  await expect(composer).not.toHaveClass(/stacked/);
+  await input.fill('一行\n');
+  await expect(composer).toHaveClass(/stacked/);
+  await input.fill('短句');
+  await expect(composer).not.toHaveClass(/stacked/);
 });

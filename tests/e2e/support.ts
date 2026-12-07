@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 export const E2E_BASE_URL = 'http://127.0.0.1:3100';
 /** Full output of the app server started by Playwright, for diagnosing failures. */
@@ -123,8 +123,8 @@ export async function scrollToPage(page: Page, pageNumber: number): Promise<void
  * 在预览区第 `pageNumber` 页从第一个非空白字符起选中 `length` 个字符，再点「引用」把它加进待发送的引用。
  * 返回被引用的文字（已折叠空白），与引用卡片上的标签同源。
  */
-export async function quotePageText(page: Page, pageNumber: number, length: number): Promise<string> {
-  const before = await page.getByTestId('pending-quotes').getByTestId('quote-chip').count();
+export async function quotePageText(page: Page, pageNumber: number, length: number, destination: Locator = page.getByTestId('pending-quotes')): Promise<string> {
+  const before = await destination.getByTestId('quote-chip').count();
   const box = (await page.locator('.pdf-page').nth(pageNumber - 1).boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
@@ -163,7 +163,7 @@ export async function quotePageText(page: Page, pageNumber: number, length: numb
   await page.mouse.up();
   expect(selection.length).toBeGreaterThanOrEqual(length);
   await page.getByTestId('quote-selection').click();
-  const chips = page.getByTestId('pending-quotes').getByTestId('quote-chip');
+  const chips = destination.getByTestId('quote-chip');
   await expect(chips).toHaveCount(before + 1);
   return selection.replace(/\s+/g, ' ').trim();
 }

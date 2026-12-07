@@ -30,15 +30,25 @@
             :quotes="message.quotes ?? []"
             :screenshots="(message.attachments ?? []).map(id => attachmentUrl(sessionId, id))"
             :editable="message.role === 'user'"
-            :disabled="disabled || streaming"
+            :editing="editDraft?.messageId === message.id"
+            :disabled="disabled || streaming || editSubmitting"
             :branch="message.branch ?? null"
             :budget="message.budget ?? null"
             :show-budget="message.id === lastAnswer?.id"
-            @edit="(text) => emit('edit', message.id, text)"
+            @edit="emit('start-edit', message.id)"
             @branch="(requestId) => emit('branch', message.id, requestId)"
             @reveal-page="(page) => emit('reveal-page', page)"
             @reveal-quote="(quote) => emit('reveal-quote', quote)"
-          ><slot name="actions" :message="message" /></ChatMessage>
+          >
+            <template v-if="editDraft?.messageId === message.id" #editor>
+              <QuestionEditor :draft="editDraft" :changed="editChanged" :disabled="disabled || streaming || editSubmitting"
+                :draft-quote="draftQuote" :screenshots-enabled="screenshotsEnabled" :capture-blocked="captureBlocked" :capturing="capturing"
+                @update-text="emit('update-edit-text', $event)" @submit="emit('edit', message.id, $event)" @cancel="emit('cancel-edit')"
+                @capture="emit('capture')" @remove-quote="emit('remove-quote', $event)" @remove-screenshot="emit('remove-screenshot', $event)"
+                @reveal-quote="emit('reveal-quote', $event)" />
+            </template>
+            <slot name="actions" :message="message" />
+          </ChatMessage>
         </div>
         <!-- Room below a short new answer so its top can still reach the top of the feed. -->
         <div ref="roomEl" class="answer-room" :style="{ height: `${answerRoom}px` }" />
@@ -59,7 +69,7 @@
             <template #icon><n-icon :size="16" :component="ArrowDownOutline" /></template>
           </n-button>
         </Transition>
-        <div v-if="focusedPage || quotes.length || screenshots.length || draftQuote" class="quote-row" data-testid="pending-quotes">
+        <div v-if="focusedPage || (!editDraft && (quotes.length || screenshots.length || draftQuote))" class="quote-row" data-testid="pending-quotes">
           <!-- 当前聚焦页始终是第一个引用：问题绑定它，不能删除；点击回到原处。 -->
           <QuoteChip
             v-if="focusedPage"
@@ -67,6 +77,7 @@
             pinned
             @open="emit('reveal-page', focusedPage)"
           />
+          <template v-if="!editDraft">
           <QuoteChip
             v-for="quote in quotes"
             :key="quote.id"
@@ -85,17 +96,18 @@
           />
           <!-- 预览或讲解中尚未点「引用」的选区：虚线预引用，点击「引用」后变成上面的正式引用。 -->
           <QuoteChip v-if="draftQuote" :quote="draftQuote" draft />
+          </template>
         </div>
         <ChatComposer
           ref="composer"
-          :disabled="disabled"
+          :disabled="disabled || !!editDraft"
           :streaming="streaming"
           @submit="onSubmit"
           @stop="emit('stop')"
         >
           <template v-if="screenshotsEnabled" #leading>
             <ComposerCaptureButton
-              :disabled="disabled"
+              :disabled="disabled || !!editDraft"
               :blocked="captureBlocked"
               :capturing="capturing"
               @capture="emit('capture')"
@@ -118,6 +130,7 @@ import { normalizeMathDelimiters } from '@/lib/learning/math-delimiters.js'
 import { attachmentUrl } from '@/api/Index.js'
 import ChatMessage from './ChatMessage.vue'
 import ChatComposer from './ChatComposer.vue'
+import QuestionEditor from './QuestionEditor.vue'
 import ComposerCaptureButton from './ComposerCaptureButton.vue'
 import QuoteChip from './QuoteChip.vue'
 import ScreenshotThumb from './ScreenshotThumb.vue'
@@ -144,8 +157,12 @@ const props = defineProps({
   /** Why the screenshot button is disabled ('' = enabled). */
   captureBlocked: { type: String, default: '' },
   capturing: { type: Boolean, default: false },
+  editDraft: { type: Object, default: null },
+  editChanged: { type: Boolean, default: false },
+  editSubmitting: { type: Boolean, default: false },
 })
-const emit = defineEmits(['send', 'stop', 'reveal-page', 'reveal-quote', 'remove-quote', 'capture', 'remove-screenshot', 'edit', 'branch'])
+const emit = defineEmits(['send', 'stop', 'reveal-page', 'reveal-quote', 'remove-quote', 'capture', 'remove-screenshot',
+  'start-edit', 'update-edit-text', 'cancel-edit', 'edit', 'branch'])
 
 const visibleMessages = computed(() => props.messages.filter(message => message.kind !== 'explain'))
 const pageLabel = usePageLabel()

@@ -6,6 +6,8 @@ import ChatComposer from '@/components/Workspace/ChatComposer.vue'
 import ChatMessage from '@/components/Workspace/ChatMessage.vue'
 import LearningChat from '@/components/Workspace/LearningChat.vue'
 import QuoteChip from '@/components/Workspace/QuoteChip.vue'
+import QuestionEditor from '@/components/Workspace/QuestionEditor.vue'
+import ContextBudgetIndicator from '@/components/Workspace/ContextBudgetIndicator.vue'
 
 beforeEach(() => { locale.value = 'zh-CN' })
 
@@ -194,19 +196,17 @@ describe('ChatMessage', () => {
     expect(failed.get('[data-testid="message-copy"]').attributes('aria-label')).toBe('复制失败')
   })
 
-  it('edits only the text and sends no unchanged or empty edit, keeping quotes in place', async () => {
-    const wrapper = mountView(ChatMessage, { role: 'user', content: '原来的问题', status: 'completed', editable: true,
-      pageNumber: 2, quotes: [quote('q1')], screenshots: ['/shots/a'] })
+  it('places copy before edit and keeps the page link outside the full-width editor', async () => {
+    const wrapper = mountView(ChatMessage, { role: 'user', content: '原来的问题', status: 'completed', editable: true, pageNumber: 2 })
+    expect(wrapper.findAll('.user-actions button').map(button => button.attributes('data-testid')))
+      .toEqual(['message-copy', 'message-edit', 'message-page'])
     await wrapper.get('[data-testid="message-edit"]').trigger('click')
-    expect(wrapper.get('textarea').element.value).toBe('原来的问题')
-    expect(wrapper.get('[data-testid="message-edit-send"]').attributes('disabled')).toBeDefined()
-    await wrapper.get('textarea').setValue('   ')
-    expect(wrapper.get('[data-testid="message-edit-send"]').attributes('disabled')).toBeDefined()
-    await wrapper.get('textarea').setValue('新的问题')
-    await wrapper.get('[data-testid="message-edit-send"]').trigger('click')
-    expect(wrapper.emitted('edit')).toEqual([['新的问题']])
-    expect(wrapper.findAllComponents(QuoteChip)).toHaveLength(1)
-    expect(wrapper.get('[data-testid="message-screenshot"] img').attributes('src')).toBe('/shots/a')
+    expect(wrapper.emitted('edit')).toHaveLength(1)
+    await wrapper.setProps({ editing: true })
+    expect(wrapper.find('[data-testid="message-copy"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-page"]').text()).toBe('第 2 页')
+    await wrapper.get('[data-testid="message-page"]').trigger('click')
+    expect(wrapper.emitted('reveal-page')).toEqual([[2]])
   })
 
   it('shows branch arrows below the page and emits the selected request ID', async () => {
@@ -218,14 +218,64 @@ describe('ChatMessage', () => {
     expect(wrapper.get('button[aria-label="下一个分支"]').attributes('disabled')).toBeDefined()
   })
 
-  it('renders the remaining-context ring with the last answer only and labels estimates', async () => {
+  it('renders the used-context ring with the last answer only and labels estimates', async () => {
     const wrapper = mountView(LearningChat, { messages: [
       { id: 'a1', role: 'assistant', content: '旧回答', status: 'completed', budget: { usedTokens: 5, contextWindow: 100, estimated: true } },
       { id: 'a2', role: 'assistant', content: '新回答', status: 'completed', budget: { usedTokens: 25, contextWindow: 100, estimated: false } },
     ] })
     expect(wrapper.findAll('[data-testid="context-budget"]')).toHaveLength(1)
     expect(wrapper.get('[data-testid="context-budget"]').attributes('aria-label')).toContain('25 | 100 | 25.0%')
-    expect(wrapper.get('.budget-remaining').attributes('stroke-dasharray')).toBe('75 100')
+    expect(wrapper.get('.budget-used').attributes('stroke-dasharray')).toBe('25 100')
+  })
+})
+
+describe('QuestionEditor', () => {
+  const draft = () => ({ text: '原问题', quotes: [{ id: 'q', kind: 'page', page: 2, text: '原引用' }], screenshots: [{ id: 's', url: '/shot' }] })
+  it('includes sent quotes and screenshots, and removes them without changing the original arrays', async () => {
+    const original = draft()
+    const wrapper = mountView(QuestionEditor, { draft: original })
+    expect(wrapper.get('[data-testid="quote-chip"]').text()).toContain('原引用')
+    expect(wrapper.get('[data-testid="screenshot-chip"] img').attributes('src')).toBe('/shot')
+    await wrapper.get('.quote-chip-remove').trigger('click')
+    await wrapper.get('.shot-remove').trigger('click')
+    expect(wrapper.emitted('remove-quote')).toEqual([[original.quotes[0]]])
+    expect(wrapper.emitted('remove-screenshot')).toEqual([[original.screenshots[0]]])
+    expect(original.quotes).toHaveLength(1)
+    expect(original.screenshots).toHaveLength(1)
+  })
+  it('sends attachment-only changes but rejects unchanged, empty and capturing drafts', async () => {
+    const wrapper = mountView(QuestionEditor, { draft: draft() })
+    const send = () => wrapper.get('[data-testid="message-edit-send"]')
+    expect(send().attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ changed: true })
+    await send().trigger('click')
+    expect(wrapper.emitted('submit')).toEqual([['原问题']])
+    await wrapper.setProps({ capturing: true })
+    expect(send().attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ capturing: false, draft: { ...draft(), text: '   ' } })
+    expect(send().attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ draft: { ...draft(), text: 'x'.repeat(4001) } })
+    expect(send().attributes('disabled')).toBeDefined()
+  })
+  it('keeps IME and Shift+Enter local; Escape cancels and plain Enter submits', async () => {
+    const wrapper = mountView(QuestionEditor, { draft: draft(), changed: true })
+    const input = wrapper.get('textarea')
+    keydown(input.element, { key: 'Enter', isComposing: true })
+    keydown(input.element, { key: 'Enter', keyCode: 229 })
+    await input.trigger('keydown', { key: 'Enter', shiftKey: true })
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    await input.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.emitted('cancel')).toHaveLength(1)
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('submit')).toEqual([['原问题']])
+  })
+})
+
+describe('ContextBudgetIndicator', () => {
+  it.each([[0, '0 100'], [25, '25 100'], [100, '100 100'], [125, '100 100']])('draws used occupancy at %s percent without wrapping past a full ring', (usedTokens, dash) => {
+    const wrapper = mountView(ContextBudgetIndicator, { budget: { usedTokens, contextWindow: 100, estimated: false } })
+    expect(wrapper.get('.budget-used').attributes('stroke-dasharray')).toBe(dash)
+    expect(wrapper.get('[data-testid="context-budget"]').attributes('aria-label')).toContain(`${usedTokens.toFixed(1)}%`)
   })
 })
 

@@ -83,6 +83,12 @@
         :screenshots="screenshots"
         :capture-blocked="captureBlocked"
         :capturing="capturing"
+        :edit-draft="editDraft"
+        :edit-changed="editChanged"
+        :edit-submitting="editSubmitting"
+        @start-edit="startEditQuestion"
+        @cancel-edit="cancelEditQuestion"
+        @update-edit-text="text => { if (editDraft) editDraft.text = text }"
         @send="onSend"
         @stop="controller.stop('question')"
         @edit="onEditQuestion"
@@ -142,7 +148,7 @@ import { readingSettings } from '@/lib/learning/reading-settings.js'
 import { pageExplanation } from '@/lib/learning/explanations.js'
 import { PAGE_COUNT, PAGE_LABEL } from '@/lib/learning/page-label.js'
 import {
-  FLASH_HIGHLIGHT, paintHighlight, QUOTE_HIGHLIGHT, resolveQuote, sameQuote,
+  FLASH_HIGHLIGHT, paintHighlight, QUOTE_HIGHLIGHT, resolveQuote, sameQuote, storedQuotes,
 } from '@/lib/learning/quotes.js'
 import { desktopCapture, questionAcceptsImages } from '@/lib/learning/screenshots.js'
 import { CHAT_PANEL, EXPLANATION_PANEL, panelLayout } from '@/lib/layout/panels.js'
@@ -187,6 +193,19 @@ const renderTick = ref(0)
 const quotes = ref([])
 /** Selection waiting for 「引用」: shown dashed above the composer, not sent. */
 const draftQuote = ref(null)
+const editDraft = ref(null)
+const editSubmitting = ref(false)
+const activeQuotes = computed({
+  get: () => editDraft.value?.quotes ?? quotes.value,
+  set: value => { if (editDraft.value) editDraft.value.quotes = value; else quotes.value = value },
+})
+const editChanged = computed(() => {
+  const draft = editDraft.value
+  const original = draft && conversationMessages.value.find(item => item.id === draft.messageId)
+  return !!original && (draft.text.trim() !== original.content.trim()
+    || JSON.stringify(storedQuotes(draft.quotes)) !== JSON.stringify(storedQuotes(original.quotes))
+    || JSON.stringify(draft.screenshots.map(item => item.id)) !== JSON.stringify(original.attachments ?? []))
+})
 let observer = null
 let flashTimer = null
 
@@ -279,24 +298,24 @@ function onExplain(page) {
 const selection = useQuoteSelection(root, {
   onQuote: addQuote,
   onPreview: (quote) => { draftQuote.value = quote },
-  enabled: () => columns.value.chat,
+  enabled: () => columns.value.chat && !editSubmitting.value,
 })
 
 /** Adds a pending quote; past the 「设置 → 对话」 limit the oldest ones make room. */
 function addQuote(quote) {
-  if (quotes.value.some(item => sameQuote(item, quote))) return
-  const next = [...quotes.value, quote]
+  if (editSubmitting.value || activeQuotes.value.some(item => sameQuote(item, quote))) return
+  const next = [...activeQuotes.value, quote]
   const limit = chatLimits.value.maxQuotes
   if (next.length > limit) {
     next.splice(0, next.length - limit)
     message.info(t('chat.quoteLimit', { count: limit }))
   }
-  quotes.value = next
+  activeQuotes.value = next
   if (props.app.chatPanel.collapsed) props.coordinator.setChatPanel({ collapsed: false })
 }
 
 function removeQuote(quote) {
-  quotes.value = quotes.value.filter(item => item.id !== quote.id)
+  if (!editSubmitting.value) activeQuotes.value = activeQuotes.value.filter(item => item.id !== quote.id)
 }
 
 /**
@@ -304,8 +323,8 @@ function removeQuote(quote) {
  * selected (their chips above the bubble still reveal and flash the source).
  * Pages render lazily and the explanation panel follows the focused page: repaint whenever either changes.
  */
-watch([quotes, renderTick, () => workspace.value.currentPage, () => presentations.value.get(workspace.value.currentPage)], () => {
-  paintHighlight(QUOTE_HIGHLIGHT, root.value ? quotes.value.map(quote => resolveQuote(root.value, quote)) : [])
+watch([activeQuotes, renderTick, () => workspace.value.currentPage, () => presentations.value.get(workspace.value.currentPage)], () => {
+  paintHighlight(QUOTE_HIGHLIGHT, root.value ? activeQuotes.value.map(quote => resolveQuote(root.value, quote)) : [])
 }, { flush: 'post', deep: true })
 
 // One yellow pulse; a pending quote's highlight underneath stays.
@@ -343,26 +362,33 @@ const chatLimits = computed(() => chatSettings(appSettings.value))
 /** Screenshots uploaded for the next question: [{ id, url }]. */
 const screenshots = ref([])
 const screenshotActive = ref(false)
+let captureTarget = null
+const activeScreenshots = computed({
+  get: () => editDraft.value?.screenshots ?? screenshots.value,
+  set: value => { if (editDraft.value) editDraft.value.screenshots = value; else screenshots.value = value },
+})
 /** Capturing or uploading a screenshot (the composer button spins). */
 const capturing = ref(false)
 let disposed = false
 const captureBlocked = computed(() => {
   if (!questionAcceptsImages(appSettings.value)) return t('chat.screenshotNoImageInput')
-  if (screenshots.value.length >= chatLimits.value.maxScreenshots) return t('chat.screenshotLimit', { count: chatLimits.value.maxScreenshots })
+  if (activeScreenshots.value.length >= chatLimits.value.maxScreenshots) return t('chat.screenshotLimit', { count: chatLimits.value.maxScreenshots })
   return ''
 })
 
 function openScreenshot() {
-  if (!capture || disabled.value || captureBlocked.value || capturing.value) return
+  if (!capture || disabled.value || editSubmitting.value || captureBlocked.value || capturing.value) return
   // A pending 「引用」 button or selection would sit on top of the frame.
   selection.dismiss()
   window.getSelection()?.removeAllRanges()
+  captureTarget = { draft: editDraft.value, conversationId: snapshot.value.conversationId }
   screenshotActive.value = true
 }
 
 /** The overlay has hidden itself: capture the framed part of the window, close it, then upload the image. */
 async function onScreenshotConfirm(rect) {
   const sessionId = props.app.activeSessionId
+  const target = captureTarget
   capturing.value = true
   let image = null
   try {
@@ -374,11 +400,11 @@ async function onScreenshotConfirm(rect) {
   try {
     if (!image) return
     const attachment = await apiUploadAttachment(sessionId, new Blob([image.data], { type: image.mediaType }))
-    if (disposed) {
+    if (disposed || editDraft.value !== target?.draft || snapshot.value.conversationId !== target?.conversationId) {
       discardScreenshot(sessionId, attachment.id)
       return
     }
-    screenshots.value = [...screenshots.value, { id: attachment.id, url: attachmentUrl(sessionId, attachment.id) }]
+    activeScreenshots.value = [...activeScreenshots.value, { id: attachment.id, url: attachmentUrl(sessionId, attachment.id) }]
     if (props.app.chatPanel.collapsed) props.coordinator.setChatPanel({ collapsed: false })
   } catch (error) {
     if (!disposed) message.error(error.message)
@@ -393,12 +419,15 @@ function discardScreenshot(sessionId, id) {
 }
 
 function removeScreenshot(item) {
-  screenshots.value = screenshots.value.filter(entry => entry.id !== item.id)
-  discardScreenshot(props.app.activeSessionId, item.id)
+  if (editSubmitting.value) return
+  activeScreenshots.value = activeScreenshots.value.filter(entry => entry.id !== item.id)
+  // Removing a sent screenshot only detaches it from this draft; the original branch still owns its file.
+  if (!item.persisted) discardScreenshot(props.app.activeSessionId, item.id)
 }
 
 // ── Chat ─────────────────────────────────────────────────────────────────
 function onSend(text) {
+  if (editDraft.value) return
   const { pagesBefore: before, pagesAfter: after } = chatLimits.value
   void controller.send(text, 'question', {
     quotes: quotes.value, attachments: screenshots.value.map(item => item.id), range: { before, after },
@@ -411,10 +440,55 @@ function onSend(text) {
   }
 }
 
-function onEditQuestion(messageId, text) {
-  const { pagesBefore: before, pagesAfter: after } = chatLimits.value
-  void controller.editQuestion(messageId, text, { range: { before, after } })
+function startEditQuestion(messageId) {
+  if (disabled.value || asking.value || editSubmitting.value) return
+  const original = conversationMessages.value.find(item => item.id === messageId && item.role === 'user')
+  if (!original) return
+  cancelEditQuestion()
+  editDraft.value = {
+    messageId, conversationId: snapshot.value.conversationId, text: original.content,
+    quotes: [...(original.quotes ?? [])],
+    screenshots: (original.attachments ?? []).map(id => ({ id, url: attachmentUrl(props.app.activeSessionId, id), persisted: true })),
+  }
 }
+
+function cancelEditQuestion() {
+  if (editDraft.value) {
+    for (const item of editDraft.value.screenshots) if (!item.persisted) discardScreenshot(props.app.activeSessionId, item.id)
+  }
+  editDraft.value = null
+  editSubmitting.value = false
+  draftQuote.value = null
+  selection.dismiss()
+}
+
+async function onEditQuestion(messageId, text) {
+  const draft = editDraft.value
+  if (!draft || draft.messageId !== messageId || editSubmitting.value || capturing.value) return
+  const { pagesBefore: before, pagesAfter: after } = chatLimits.value
+  editSubmitting.value = true
+  try {
+    await controller.editQuestion(messageId, text, {
+      range: { before, after }, quotes: draft.quotes, attachments: draft.screenshots.map(item => item.id),
+      onAccepted: () => {
+        if (editDraft.value !== draft) return
+        // The new branch now owns these screenshots. Do not run cancellation's orphan cleanup.
+        editDraft.value = null
+        editSubmitting.value = false
+        draftQuote.value = null
+        selection.dismiss()
+      },
+    })
+  } finally {
+    if (editDraft.value === draft) editSubmitting.value = false
+  }
+}
+
+watch([() => snapshot.value.conversationId, conversationMessages], () => {
+  const draft = editDraft.value
+  if (draft && (draft.conversationId !== snapshot.value.conversationId
+    || !conversationMessages.value.some(item => item.id === draft.messageId))) cancelEditQuestion()
+})
 
 // ── Conversations (the chat column's tabs) ───────────────────────────────
 /** One tab per conversation, titled by its first question; `used` tabs ask before closing. */
@@ -461,6 +535,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  cancelEditQuestion()
   for (const item of screenshots.value) discardScreenshot(props.app.activeSessionId, item.id)
   observer?.disconnect()
   clearTimeout(flashTimer)

@@ -175,14 +175,14 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
   }));
 
   /**
-   * POST /api/learning/sessions/:sessionId/conversations/:conversationId/questions/:messageId/edit {text}：
-   * 编辑已发送的提问文字（页码、引用、截图沿用原问题），生成一轮新提问并切到这条新分支；文字没变时 changed=false。
+   * POST /api/learning/sessions/:sessionId/conversations/:conversationId/questions/:messageId/edit {text, quotes?, attachments?}：
+   * 编辑提问并创建新分支，页码不变；省略引用/截图时沿用原问题，空数组清空，完全未变时 changed=false。
    */
   app.post('/api/learning/sessions/:sessionId/conversations/:conversationId/questions/:messageId/edit', async (c) => {
     const data = await readJsonObject(c.req.raw);
     if (!data) return fail('请求格式错误', 400);
     const { sessionId, conversationId, messageId } = c.req.param();
-    return guarded(() => ok({ ...editQuestion(db, sessionId, conversationId, messageId, data['text']) }));
+    return guarded(() => ok({ ...editQuestion(db, sessionId, conversationId, messageId, data['text'], data) }));
   });
 
   /**

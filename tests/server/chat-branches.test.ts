@@ -9,7 +9,7 @@ import {
   createSession, editQuestion, newSessionInput, openSession, saveMessages, selectBranch,
 } from '@/server/learning/store';
 import { readBranchPath } from '@/server/learning/branches';
-import { saveAttachment } from '@/server/learning/attachments';
+import { deleteAttachment, readAttachment, saveAttachment } from '@/server/learning/attachments';
 import { createTestServer, pdfBytes, type TestServer } from './helpers';
 
 let server: TestServer;
@@ -135,6 +135,44 @@ describe('question branches', () => {
     expect(() => editQuestion(server.db, sessionId, conversationId(), first.userId, 'x'.repeat(4001)))
       .toThrow('消息内容无效。');
     expect(messages()).toHaveLength(4);
+  });
+
+  it('branches on quote or screenshot changes alone, preserves old attachments and restores both variants', () => {
+    const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    const oldShot = saveAttachment(server.db, server.dataDir, sessionId, png);
+    const newShot = saveAttachment(server.db, server.dataDir, sessionId, png);
+    const quote = { id: 'old-quote', text: '原引用', kind: 'page' as const, page: 2, start: 0, length: 3 };
+    const first = turn({ requestId: REQ.old, parent: null, sequence: 0, question: '同一个问题', answer: '旧答', quote, attachments: [oldShot.id] });
+    const edited = editQuestion(server.db, sessionId, conversationId(), first.userId, '同一个问题', { quotes: [], attachments: [newShot.id] });
+    expect(edited.changed).toBe(true);
+    expect(edited.user).toMatchObject({ pageNumber: 1, content: '同一个问题', attachments: [newShot.id] });
+    expect(edited.user!.quotes ?? []).toEqual([]);
+    finish(edited);
+    expect(messages().find(message => message.id === first.userId)).toMatchObject({ quotes: [quote], attachments: [oldShot.id] });
+    expect(() => deleteAttachment(server.db, server.dataDir, sessionId, oldShot.id)).toThrow('截图已随问题发送');
+    expect(readAttachment(server.db, server.dataDir, sessionId, oldShot.id)).not.toBeNull();
+    expect(selectBranch(server.db, sessionId, conversationId(), edited.user!.id, REQ.old)).toEqual([REQ.old]);
+    const onlyQuote = editQuestion(server.db, sessionId, conversationId(), first.userId, '同一个问题', { quotes: [{ ...quote, id: 'new-quote', text: '新引用' }] });
+    expect(onlyQuote.user).toMatchObject({ quotes: [{ id: 'new-quote', text: '新引用' }], attachments: [oldShot.id] });
+    finish(onlyQuote);
+    const cleared = editQuestion(server.db, sessionId, conversationId(), onlyQuote.user!.id, '同一个问题', { quotes: [], attachments: [] });
+    expect(cleared.changed).toBe(true);
+    expect(cleared.user!.attachments ?? []).toEqual([]);
+    expect(cleared.user!.quotes ?? []).toEqual([]);
+  });
+
+  it('rejects foreign/missing screenshots and invalid or excessive quotes before creating a branch', () => {
+    const first = turn({ requestId: REQ.old, parent: null, sequence: 0, question: '原问题', answer: '旧答' });
+    const foreignSession = randomUUID();
+    createSession(server.db, server.dataDir, newSessionInput({ id: foreignSession, documentId: randomUUID(), title: '另一个课件', fileName: 'other.pdf', fileType: 'pdf', totalPages: 1 }), { content: pdfBytes() });
+    const foreignShot = saveAttachment(server.db, server.dataDir, foreignSession, Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]));
+    const quote = { id: 'q', text: '引用', kind: 'page', page: 1, start: 0, length: 2 };
+    for (const selection of [{ attachments: [foreignShot.id] }, { attachments: [randomUUID()] },
+      { attachments: Array(11).fill(foreignShot.id) }, { quotes: [{ ...quote, page: 9 }] }, { quotes: Array(21).fill(quote) }]) {
+      expect(() => editQuestion(server.db, sessionId, conversationId(), first.userId, '新问题', selection)).toThrow();
+      expect(messages()).toHaveLength(2);
+      expect(path()).toEqual([REQ.old]);
+    }
   });
 
   it('switches sibling branches, restores the latest descendant, and persists the selection', () => {
@@ -321,7 +359,8 @@ describe('question branches', () => {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
     });
     const edited = await call(
-      `/api/learning/sessions/${sessionId}/conversations/${conversationId()}/questions/${q1.userId}/edit`, { text: '问题一（改）' },
+      `/api/learning/sessions/${sessionId}/conversations/${conversationId()}/questions/${q1.userId}/edit`,
+      { text: '问题一（改）', quotes: [{ id: 'http-quote', text: '引用文字', kind: 'page', page: 2, start: 0, length: 4 }], attachments: [] },
     );
     expect(edited.status).toBe(200);
     const body = await edited.json() as {
@@ -329,7 +368,7 @@ describe('question branches', () => {
     };
     expect(body.changed).toBe(true);
     expect(body.branchPath).toEqual([body.requestId]);
-    expect(body.user).toMatchObject({ content: '问题一（改）' });
+    expect(body.user).toMatchObject({ content: '问题一（改）', quotes: [{ id: 'http-quote', text: '引用文字' }] });
     finish({ changed: true, requestId: body.requestId, branchPath: body.branchPath, user: body.user, answer: body.answer });
 
     const switched = await server.app.request(

@@ -410,11 +410,11 @@ export class LearningController {
   }
 
   /**
-   * 编辑一条已发送的提问：只换文字（页码、引用、截图沿用原问题），服务端停止在写的回答并生成新分支的一轮
-   * 新提问；随后用当前分支（不含隐藏分支）继续生成回答。文字没变、空或超长时不建分支。
+   * 编辑一条已发送的提问：沿用原页码，用编辑后的文字、引用和截图生成新分支；旧轮和后续仍可切回。
+   * 完全未变、文字为空或超长时不建分支；只有持久化成功后才通知调用方清理草稿。
    * @param {string} messageId 那条 user 提问消息的 id（不是 requestId）
    * @param {string} text 新文字
-   * @param {{ range?: { before: number, after: number } }} [options]
+   * @param {{ range?: { before: number, after: number }, quotes?: object[], attachments?: string[], onAccepted?: () => void }} [options]
    */
   async editQuestion(messageId, text, options = {}) {
     const workspace = this.snapshot.workspace
@@ -430,17 +430,22 @@ export class LearningController {
       this.reportError(t('workbench.invalidQuestion'))
       return false
     }
-    if (question === original.content) return false
+    const quotes = storedQuotes(options.quotes ?? original.quotes)
+    const selectedAttachments = options.attachments ?? original.attachments ?? []
+    if (question === original.content.trim() && JSON.stringify(quotes) === JSON.stringify(storedQuotes(original.quotes))
+      && JSON.stringify(selectedAttachments) === JSON.stringify(original.attachments ?? [])) return false
     await this.stop('question', conversationId)
     let result
     try {
-      result = await this.sequence(() => this.store.editQuestion(conversationId, original.id, question))
+      result = await this.sequence(() => this.store.editQuestion(conversationId, original.id, question,
+        { quotes, attachments: selectedAttachments }))
     } catch (cause) {
       this.reportError(cause instanceof Error && cause.message ? cause.message : t('workbench.storageFailed'))
       return false
     }
     if (!result?.changed || !result.requestId || !result.user || !result.answer) return false
     const branchPath = Array.isArray(result.branchPath) && result.branchPath.length ? result.branchPath : [result.requestId]
+    options.onAccepted?.()
     this.records = [...this.records, result.user, result.answer]
     this.setBranchPath(conversationId, branchPath)
     const request = {

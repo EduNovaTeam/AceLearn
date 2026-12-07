@@ -681,7 +681,7 @@ describe('question branches', () => {
     })
 
     expect(await controller.editQuestion('u-old', '新问题', { range: { before: 2, after: 3 } })).toBe(true)
-    expect(store.editQuestion).toHaveBeenCalledWith('c1', 'u-old', '新问题')
+    expect(store.editQuestion).toHaveBeenCalledWith('c1', 'u-old', '新问题', { quotes: [quote], attachments: ['shot-1'] })
     expect(streamed).toMatchObject({ requestId: 'r-new', conversationId: 'c1', attachments: ['shot-1'] })
     expect(streamed.input).toBe(composeInput('新问题', [quote]))
     expect(streamed.history).toEqual([])
@@ -690,6 +690,35 @@ describe('question branches', () => {
     expect(edited).toMatchObject({ content: '新回答', status: 'completed', budget: { usedTokens: 1234, contextWindow: 131_072, estimated: true } })
     const saved = vi.mocked(store.messages).mock.calls.flatMap(([messages]) => messages)
     expect(saved.find(message => message.id === 'a-new')?.budget).toEqual({ usedTokens: 1234, contextWindow: 131_072, estimated: true })
+  })
+
+  it('resends attachment-only edits and consumes the draft only after persistence succeeds', async () => {
+    const { controller, store, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    await controller.restore()
+    const onAccepted = vi.fn()
+    vi.mocked(store.editQuestion).mockRejectedValueOnce(new Error('保存失败'))
+    expect(await controller.editQuestion('u-old', '旧问题', { quotes: [], attachments: ['shot-2'], onAccepted })).toBe(false)
+    expect(onAccepted).not.toHaveBeenCalled()
+    expect(controller.getSnapshot().messages).toHaveLength(2)
+    vi.mocked(store.editQuestion).mockResolvedValueOnce({
+      changed: true, requestId: 'r-new', branchPath: ['r-new'],
+      user: { ...oldUser, id: 'u-new', requestId: 'r-new', quotes: [], attachments: ['shot-2'] },
+      answer: { ...oldAnswer, id: 'a-new', requestId: 'r-new', content: '', status: 'pending' },
+    })
+    await controller.editQuestion('u-old', '旧问题', { quotes: [], attachments: ['shot-2'], onAccepted })
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(onAccepted.mock.invocationCallOrder[0]).toBeLessThan(deps.stream.mock.invocationCallOrder[0])
+    expect(deps.stream.mock.calls[0][0]).toMatchObject({ input: '旧问题', attachments: ['shot-2'] })
+    expect(controller.getSnapshot().messages.find(message => message.id === 'u-old')).toEqual(oldUser)
+  })
+
+  it('does not persist or consume a completely unchanged edit', async () => {
+    const { controller, store } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    await controller.restore()
+    const onAccepted = vi.fn()
+    expect(await controller.editQuestion('u-old', ' 旧问题 ', { quotes: [quote], attachments: ['shot-1'], onAccepted })).toBe(false)
+    expect(store.editQuestion).not.toHaveBeenCalled()
+    expect(onAccepted).not.toHaveBeenCalled()
   })
 
   it('switches branches without calling the model and keeps the selected path', async () => {

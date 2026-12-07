@@ -127,13 +127,12 @@ export class LearningStore {
       /** 关闭对话：服务端一并删除它的问答与模型上下文。 */
       deleteConversation: (id) => call('delete', `${sessionPath(sessionId)}/conversations/${encodeURIComponent(id)}`),
       /**
-       * 编辑已发送的提问（只改文字，沿用页码/引用/截图）：服务端停止该对话在写的回答、生成新分支的一轮
-       * 新提问并切过去，返回 `{changed, requestId, branchPath, user, answer}`。
+       * 编辑已发送提问的文字、引用和截图，保留原页码，返回新分支 `{changed, requestId, branchPath, user, answer}`。
        */
-      editQuestion: (conversationId, messageId, text) => call(
+      editQuestion: (conversationId, messageId, text, { quotes, attachments } = {}) => call(
         'post',
         `${sessionPath(sessionId)}/conversations/${encodeURIComponent(conversationId)}/questions/${encodeURIComponent(messageId)}/edit`,
-        { data: { text } },
+        { data: { text, ...(quotes !== undefined ? { quotes } : {}), ...(attachments !== undefined ? { attachments } : {}) } },
       ),
       /** 在某个提问位置切换兄弟分支（只写选择、不调用模型）：服务端返回新的 `branchPath`。 */
       selectBranch: (conversationId, messageId, requestId) => call(

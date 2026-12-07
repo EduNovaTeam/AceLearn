@@ -75,10 +75,10 @@ it('edits a sent question and switches its branch through the conversation endpo
     .mockResolvedValueOnce(reply(200, { ok: true, changed: true, requestId: 'r2', branchPath: ['r2'] }))
     .mockResolvedValueOnce(reply(200, { ok: true, branchPath: ['r1', 'r2'] }))
   const store = new LearningStore().scoped('s1')
-  expect(await store.editQuestion('c1', 'm1', '新问题')).toMatchObject({ changed: true, requestId: 'r2' })
+  expect(await store.editQuestion('c1', 'm1', '新问题', { quotes: [], attachments: ['shot-2'] })).toMatchObject({ changed: true, requestId: 'r2' })
   expect(await store.selectBranch('c1', 'm1', 'r1')).toEqual({ ok: true, branchPath: ['r1', 'r2'] })
   expect(request.mock.calls.map(([config]) => [config.method, config.url, config.data])).toEqual([
-    ['post', '/api/learning/sessions/s1/conversations/c1/questions/m1/edit', { text: '新问题' }],
+    ['post', '/api/learning/sessions/s1/conversations/c1/questions/m1/edit', { text: '新问题', quotes: [], attachments: ['shot-2'] }],
     ['put', '/api/learning/sessions/s1/conversations/c1/branch', { messageId: 'm1', requestId: 'r1' }],
   ])
 })

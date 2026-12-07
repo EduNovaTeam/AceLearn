@@ -47,6 +47,8 @@ import { newSession } from '@/lib/storage/learning-store.js'
 import { MemoryLearningStore } from './memory-learning-store.js'
 import { SessionCoordinator } from '@/lib/learning/sessions.js'
 import { useExternalStore } from '@/composables/useExternalStore.js'
+import * as attachments from '@/api/Attachments.js'
+import RegionScreenshotOverlay from '@/components/Workspace/RegionScreenshotOverlay.vue'
 
 beforeEach(() => {
   locale.value = 'zh-CN'
@@ -106,6 +108,8 @@ afterEach(async () => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
   for (const coordinator of coordinators.splice(0)) coordinator.close()
   document.body.innerHTML = ''
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 const quote = (index, page = 2) => ({
@@ -367,5 +371,83 @@ describe('LearningArea columns', () => {
     // No 「讲解本页」 on the pages and no 「引用」 for a selection while their columns are off.
     expect(preview(wrapper).props('explainable')).toBe(false)
     expect(mocks.selection.enabled()).toBe(false)
+  })
+})
+
+describe('LearningArea question editing', () => {
+  async function editingArea(withScreenshot = false) {
+    if (withScreenshot) vi.stubGlobal('deckrush', { captureRegion: vi.fn(async () => ({ mediaType: 'image/png', data: new Uint8Array([1]) })) })
+    const state = await setup()
+    const controller = state.coordinator.getSnapshot().controller
+    await controller.send('原问题', 'question', { quotes: [quote(1)], attachments: withScreenshot ? ['sent-shot'] : [] })
+    const wrapper = await mountArea(state.coordinator)
+    await wrapper.get('[data-testid="message-edit"]').trigger('click')
+    return { ...state, controller, wrapper, editor: () => wrapper.get('[data-testid="message-editor"]') }
+  }
+
+  it('routes new quotes into the edit, keeps fixed page references outside, and cancels without touching old or pending input', async () => {
+    const { coordinator, wrapper, editor } = await editingArea()
+    expect(editor().get('[data-testid="quote-chip"]').text()).toContain(quote(1).text)
+    expect(wrapper.get('[data-testid="focus-page-chip"]').find('.quote-chip-remove').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-page"]').text()).toBe('第 1 页')
+    await addQuote(quote(2))
+    expect(editor().findAll('[data-testid="quote-chip"]')).toHaveLength(2)
+    expect(pendingChips(wrapper)).toHaveLength(0)
+    await editor().findAll('.quote-chip-remove')[0].trigger('click')
+    await editor().get('textarea').setValue('临时修改')
+    await editor().get('[data-testid="message-edit-cancel"]').trigger('click')
+    expect(messagesOf(coordinator).find(item => item.role === 'user')).toMatchObject({ content: '原问题', quotes: [quote(1)] })
+    expect(wrapper.find('[data-testid="message-editor"]').exists()).toBe(false)
+    expect(pendingChips(wrapper)).toHaveLength(0)
+  })
+
+  it('uses quote limits in the editor and keeps the draft when saving fails', async () => {
+    const { controller, wrapper, editor } = await editingArea()
+    mocks.settings.value = { chat: { maxQuotes: 2 } }
+    await addQuote(quote(2)); await addQuote(quote(3))
+    expect(editor().findAll('.quote-chip-text').map(item => item.text())).toEqual([quote(2).text, quote(3).text])
+    const send = vi.spyOn(controller, 'editQuestion').mockResolvedValueOnce(false)
+    await editor().get('[data-testid="message-edit-send"]').trigger('click')
+    await flushPromises()
+    expect(send).toHaveBeenCalledWith(expect.any(String), '原问题', expect.objectContaining({ quotes: [quote(2), quote(3)], attachments: [] }))
+    expect(wrapper.find('[data-testid="message-editor"]').exists()).toBe(true)
+    send.mockImplementationOnce(async (_id, _text, options) => { options.onAccepted(); return true })
+    await editor().get('[data-testid="message-edit-send"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-editor"]').exists()).toBe(false)
+  })
+
+  it('detaches sent screenshots without deleting their files, and deletes only unsent captures on cancel', async () => {
+    const uploaded = vi.spyOn(attachments, 'apiUploadAttachment').mockResolvedValue({ id: 'new-shot' })
+    const deleted = vi.spyOn(attachments, 'apiDeleteAttachment').mockResolvedValue(undefined)
+    const { wrapper, editor, controller } = await editingArea(true)
+    await editor().get('.shot-remove').trigger('click')
+    expect(deleted).not.toHaveBeenCalled()
+    await editor().get('[data-testid="composer-capture"]').trigger('click')
+    wrapper.findComponent(RegionScreenshotOverlay).vm.$emit('confirm', { x: 0, y: 0, width: 20, height: 20 })
+    await flushPromises()
+    expect(uploaded).toHaveBeenCalledTimes(1)
+    expect(editor().get('[data-testid="screenshot-chip"] img').attributes('src')).toContain('new-shot')
+    await editor().get('[data-testid="message-edit-cancel"]').trigger('click')
+    expect(deleted).toHaveBeenCalledWith(expect.any(String), 'new-shot')
+    expect(deleted).toHaveBeenCalledTimes(1)
+    expect(controller.getSnapshot().messages.find(item => item.role === 'user').attachments).toEqual(['sent-shot'])
+  })
+
+  it('discards a late capture after cancelling or switching conversations instead of attaching it to another draft', async () => {
+    let finishUpload
+    vi.spyOn(attachments, 'apiUploadAttachment').mockImplementation(() => new Promise(resolve => { finishUpload = resolve }))
+    const deleted = vi.spyOn(attachments, 'apiDeleteAttachment').mockResolvedValue(undefined)
+    const { controller, wrapper, editor } = await editingArea(true)
+    await editor().get('[data-testid="composer-capture"]').trigger('click')
+    wrapper.findComponent(RegionScreenshotOverlay).vm.$emit('confirm', { x: 0, y: 0, width: 20, height: 20 })
+    await flushPromises()
+    await editor().get('[data-testid="message-edit-cancel"]').trigger('click')
+    await controller.createConversation()
+    finishUpload({ id: 'late-shot' })
+    await flushPromises()
+    expect(deleted).toHaveBeenCalledWith(expect.any(String), 'late-shot')
+    expect(wrapper.find('[data-testid="screenshot-chip"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="message-editor"]').exists()).toBe(false)
   })
 })

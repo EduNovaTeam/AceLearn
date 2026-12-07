@@ -33,6 +33,7 @@
       text
       size="tiny"
       class="quote-chip-remove"
+      :disabled="disabled"
       :aria-label="t('chat.removeQuote')"
       @click="emit('remove', quote)"
     >
@@ -52,6 +53,7 @@ import { usePageLabel } from '@/lib/learning/page-label.js'
 const props = defineProps({
   quote: { type: Object, required: true },
   removable: { type: Boolean, default: false },
+  disabled: { type: Boolean, default: false },
   pinned: { type: Boolean, default: false },
   /** Pre-quote of the current selection: dashed, inert until 「引用」 is clicked. */
   draft: { type: Boolean, default: false },
@@ -87,7 +89,9 @@ const pageLabel = usePageLabel()
 .quote-chip-open :deep(.n-button__icon) { color: var(--nw-primary); }
 .quote-chip-open :deep(.n-button__content) { min-width: 0; }
 .quote-chip-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.quote-chip-remove { flex: 0 0 auto; color: var(--nw-text-tertiary); }
+.quote-chip-remove { flex: 0 0 auto; color: var(--nw-text-tertiary); opacity: 0; transition: opacity 120ms; }
+.quote-chip:hover .quote-chip-remove, .quote-chip:focus-within .quote-chip-remove { opacity: 1; }
+@media (hover: none) { .quote-chip-remove { opacity: 1; } }
 .quote-chip-remove:hover { color: var(--nw-danger); }
 .quote-chip.pinned {
   border-color: color-mix(in srgb, var(--nw-primary) 35%, var(--nw-border));

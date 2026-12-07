@@ -92,8 +92,11 @@ const Budget = z.object({
   contextWindow: z.number().int().min(1).max(CONTEXT_WINDOW_MAX_TOKENS),
   estimated: z.boolean(),
 });
-/** 编辑已发送的提问：只改文字（引用、截图、页码沿用原问题）；与发送时同一长度上限。 */
+/** 编辑提问：文字与发送时同一长度上限；省略的引用/截图沿用原问题，空数组表示移除全部。 */
 const EditedQuestionText = z.string().trim().min(1).max(4000);
+const EditedQuestionSelection = z.object({
+  quotes: z.array(Quote).max(CHAT_LIMITS.quotes.max).optional(), attachments: Attachments.optional(),
+});
 /** 浏览器提交的一条界面消息（形状同前端 LearningMessage）。 */
 const Message = z.object({
   id: Uuid, documentId: Uuid, sequence: z.number().int().min(0).max(1_000_000), role: z.enum(['user', 'assistant']),
@@ -595,15 +598,15 @@ export interface EditedQuestion {
 }
 
 /**
- * 编辑一条已发送的提问：仅在本对话没有在飞回答时，用原提问的父节点、页码、引用与截图生成一轮新提问
- * （文字换掉，答案待生成），并把当前分支切到它。旧回答与后续轮完整保留，可在 <n/m> 里切回。
- * 文字没变时不建分支；空或超长按「消息内容无效」拒绝。
+ * 编辑已发送提问的文字、引用和截图，沿用原父节点与页码并创建新分支；旧轮及后续完整保留。
+ * 只有文字、引用与截图都没变时不建分支；无效内容或截图归属错误不产生任何写入。
  */
 export function editQuestion(
-  db: Db, sessionId: string, conversationId: string, messageId: string, value: unknown, now = Date.now(),
+  db: Db, sessionId: string, conversationId: string, messageId: string, value: unknown, selection: unknown = {}, now = Date.now(),
 ): EditedQuestion {
   if (!isUuid(conversationId) || !isUuid(messageId)) throw new LearningInputError('消息内容无效。');
   const text = parse(EditedQuestionText, value, '消息内容无效。');
+  const selected = parse(EditedQuestionSelection, selection, '消息内容无效。');
   return db.transaction(() => {
     const session = lockSession(db, sessionId);
     if (!db.get('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?', [conversationId, sessionId])) {
@@ -623,7 +626,18 @@ export function editQuestion(
       throw new LearningInputError('消息内容无效。');
     }
     const currentPath = readBranchPath(db, conversationId) ?? [];
-    if (text === String(original.content).trim()) return { changed: false, branchPath: currentPath };
+    const originalQuotes = storedJson(z.array(Quote), original.quotes_json) ?? [];
+    const originalAttachments = storedJson(Attachments, original.attachments_json) ?? [];
+    const quotes = selected.quotes ?? originalQuotes;
+    const attachments = selected.attachments ?? originalAttachments;
+    if (quotes.some(quote => quote.page > session.totalPages)) throw new LearningInputError('页码无效。');
+    for (const id of attachments) {
+      if (!db.get('SELECT 1 FROM attachments WHERE id = ? AND session_id = ?', [id, sessionId])) {
+        throw new LearningConflictError('截图不属于当前会话。');
+      }
+    }
+    if (text === String(original.content).trim() && JSON.stringify(quotes) === JSON.stringify(originalQuotes)
+      && JSON.stringify(attachments) === JSON.stringify(originalAttachments)) return { changed: false, branchPath: currentPath };
 
     if (hasRunningMessages(db, conversationId)) {
       throw new LearningConflictError('回答正在生成，请先停止回答再切换分支。');
@@ -641,7 +655,7 @@ export function editQuestion(
          attachments_json, reasoning, tools_json, status, error, request_id, parent_request_id, budget_json, updated_at)
        VALUES (?, ?, ?, ?, 'user', ?, 'question', ?, ?, ?, NULL, NULL, 'completed', NULL, ?, ?, NULL, ?)`,
       [userId, sessionId, conversationId, userSequence, original.page_number, text,
-        original.quotes_json, original.attachments_json, requestId, parent, now],
+        quotes.length ? JSON.stringify(quotes) : null, attachments.length ? JSON.stringify(attachments) : null, requestId, parent, now],
     );
     db.run(
       `INSERT INTO messages (id, session_id, conversation_id, sequence, role, page_number, kind, content, quotes_json,
