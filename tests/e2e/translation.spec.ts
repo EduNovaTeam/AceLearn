@@ -86,7 +86,20 @@ test('text selected in the translation is quoted as the translation', async ({ p
   await page.mouse.down();
   await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2, { steps: 8 });
   await page.mouse.up();
-  await page.getByTestId('quote-selection').click();
+  const quote = page.getByTestId('quote-selection');
+  await quote.hover();
+  await quote.evaluate(async element => {
+    const frame = Promise.withResolvers<number>();
+    requestAnimationFrame(frame.resolve);
+    await frame.promise;
+    await Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => undefined)));
+  });
+  const hover = await quote.evaluate(element => ({ background: getComputedStyle(element).backgroundColor, color: getComputedStyle(element).color }));
+  await quote.click();
+  const translate = page.getByTestId('translate-toggle');
+  await translate.hover();
+  await expect(translate).toHaveCSS('background-color', hover.background);
+  await expect(translate).toHaveCSS('color', hover.color);
   // 拖动从块内 2px 起，可能越过全角「【」；「译】」只出现在译文里。
   await expect(page.getByTestId('quote-chip')).toContainText('译】Definitions');
 });

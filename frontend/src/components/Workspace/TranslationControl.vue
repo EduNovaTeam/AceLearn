@@ -16,7 +16,7 @@
     <n-tooltip v-if="available === false" placement="top-end">
       <template #trigger>
         <span class="doc-translate-trigger" data-testid="translate-unavailable">
-          <n-button text disabled class="doc-translate-button" data-testid="translate-toggle" :aria-label="t('translation.toggleOn')">
+          <n-button circle type="primary" :bordered="false" disabled class="doc-translate-button" data-testid="translate-toggle" :aria-label="t('translation.toggleOn')">
             <template #icon><n-icon :component="LanguageOutline" /></template>
           </n-button>
         </span>
@@ -34,7 +34,9 @@
     >
       <template #trigger>
         <n-button
-          text
+          circle
+          type="primary"
+          :bordered="false"
           class="doc-translate-button"
           data-testid="translate-toggle"
           :disabled="available !== true"
