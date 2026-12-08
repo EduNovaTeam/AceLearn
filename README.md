@@ -1,6 +1,10 @@
 <h1 align="center"><img src="build/icon.svg" width="112" alt="AceLearn"/><br>AceLearn</h1>
 
 <p align="center">
+	<a href="https://suxue.pro"><strong>Try our Web version for more features and a more convenient experience!<br>尝试我们的Web版，包含更多的功能与更方便的使用体验！</strong></a>
+</p>
+
+<p align="center">
 	<a href="README.md">English</a>
 	&nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;
 	<a href="README_zh.md">简体中文</a>
@@ -20,10 +24,6 @@
 	<img src="https://img.shields.io/github/last-commit/EduNovaTeam/AceLearn?color=rebeccapurple&logo=git&logoColor=white" alt="Last Commit">
 	<img src="https://img.shields.io/github/commit-activity/m/EduNovaTeam/AceLearn?style=flat&color=FF69B4&logo=github&logoColor=white" alt="Commit Activity">
 	<img src="https://img.shields.io/github/languages/code-size/EduNovaTeam/AceLearn?style=flat&color=blueviolet&logo=github&logoColor=white" alt="Code Size">
-</p>
-
-<p align="center">
-	<a href="https://suxue.pro"><strong>Try our Web version for more features and a more convenient experience!<br>尝试我们的Web版，包含更多的功能与更方便的使用体验！</strong></a>
 </p>
 
 ## Project Overview
