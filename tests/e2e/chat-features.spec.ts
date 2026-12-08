@@ -62,6 +62,33 @@ test('copies input and output, shows context occupancy and restores it', async (
   }
 });
 
+test('a code block copy button stays behind the composer when they overlap', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await ask(page, '滚动回答，附上代码示例');
+  const feed = page.getByTestId('chat-viewport');
+  const copy = answers(page).last().getByRole('button', { name: '复制代码' });
+  const input = page.getByRole('textbox', { name: '你的问题', exact: true });
+  await input.fill('第一行\n第二行');
+  await expect(page.locator('.composer')).toHaveClass(/stacked/);
+  await input.press('Tab');
+  await expect(input).not.toBeFocused();
+
+  const textbox = (await input.boundingBox())!;
+  const button = (await copy.boundingBox())!;
+  const targetY = textbox.y + textbox.height / 2;
+  await feed.evaluate((el, dy) => { el.scrollTop += dy; }, button.y + button.height / 2 - targetY);
+  const covered = (await copy.boundingBox())!;
+  await page.mouse.click(covered.x + covered.width / 2, covered.y + covered.height / 2);
+  await expect(input).toBeFocused();
+  await page.keyboard.insertText('继续');
+  await expect(input).toHaveValue(/继续/);
+
+  await feed.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await copy.click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('const answer = 42;\n');
+});
+
 test('editing text creates a persistent branch, preserves the old continuation and excludes it from new model context', async ({ page }) => {
   await ask(page, '原始问题甲');
   await ask(page, '旧分支后续乙');

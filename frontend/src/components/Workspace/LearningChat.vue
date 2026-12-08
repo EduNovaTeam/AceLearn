@@ -339,6 +339,7 @@ onBeforeUnmount(() => {
   position: relative;
 }
 .msg-scroll {
+  isolation: isolate;
   flex: 1 1 auto;
   overflow-y: auto;
   padding: 52px 24px 16px;
