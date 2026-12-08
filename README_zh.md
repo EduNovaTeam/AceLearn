@@ -22,6 +22,10 @@
 	<img src="https://img.shields.io/github/languages/code-size/EduNovaTeam/AceLearn?style=flat&color=blueviolet&logo=github&logoColor=white" alt="Code Size">
 </p>
 
+<p align="center">
+	<a href="https://suxue.pro"><strong>尝试我们的Web版，包含更多的功能与更方便的使用体验！</strong></a>
+</p>
+
 ## 项目概述
 
 AceLearn 是一个在本机运行的课件速读桌面应用。
