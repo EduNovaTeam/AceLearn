@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-	<a href="https://suxue.pro"><strong>尝试我们的Web版，包含更多的功能与更方便的使用体验！</strong></a>
+	<a href="https://suxue.pro"><strong>尝试我们的Web版，包含更多的功能与更方便的使用体验！<br>Try our Web version for more features and a more convenient experience!</strong></a>
 </p>
 
 ## 项目概述
