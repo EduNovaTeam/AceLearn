@@ -83,10 +83,58 @@ test('closing the active unused tab selects its neighbour and closing the last r
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
   await expect(page.getByTestId('upload-dragger')).toBeVisible();
   await uploadDocument(page, { name: 'Beta.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Beta') });
+  await sessionRow(page, 'Beta.pdf').hover();
   await sessionRow(page, 'Beta.pdf').getByTestId('session-close').click();
   await expect(page).toHaveURL(alpha);
   await expect(sessionRow(page, 'Alpha.pdf')).toHaveClass(/active/);
+  await sessionRow(page, 'Alpha.pdf').hover();
   await sessionRow(page, 'Alpha.pdf').getByTestId('session-close').click();
   await expect(page.getByTestId('upload-dragger')).toBeVisible();
   await expect(page.getByTestId('session-row')).toHaveCount(0);
 });
+
+for (const position of ['left', 'top'] as const) {
+  test(`${position} tabs reveal an internal close button and fade the title without changing width`, async ({ page }) => {
+    const name = 'zen-browser-desktop-courseware-tabs-and-close-button-hover.md';
+    await uploadDocument(page, { name, mimeType: 'text/markdown', buffer: Buffer.from('# Courseware\n\nA small local document.\n') });
+    if (position === 'top') {
+      await settings(page);
+      await page.getByTestId('settings-navigation-position').click();
+      await page.getByText('顶部栏', { exact: true }).click();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('settings-tab-personalization')).toBeHidden();
+    }
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const row = sessionRow(page, name);
+    const close = row.getByTestId('session-close');
+    const title = row.locator('.session-title');
+    await page.mouse.move(900, 500);
+    await expect(close).toHaveCSS('opacity', '0');
+    await expect(close).toHaveCSS('pointer-events', 'none');
+    const before = (await row.boundingBox())!;
+    const titleBefore = await title.boundingBox();
+    const idleMask = await title.evaluate(element => getComputedStyle(element).maskImage);
+    expect(idleMask).toContain('linear-gradient');
+    await row.screenshot({ path: `test-results/tab-close-${position}-idle.png` });
+    await row.hover();
+    await expect(close).toHaveCSS('opacity', '1');
+    const after = (await row.boundingBox())!;
+    const button = (await close.boundingBox())!;
+    expect(after).toEqual(before);
+    expect(await title.boundingBox()).toEqual(titleBefore);
+    expect(after.x + after.width - button.x - button.width).toBeCloseTo(6, 1);
+    expect(button.y).toBeGreaterThanOrEqual(after.y);
+    expect(button.y + button.height).toBeLessThanOrEqual(after.y + after.height);
+    expect(await title.evaluate(element => getComputedStyle(element).maskImage)).not.toBe(idleMask);
+    await row.screenshot({ path: `test-results/tab-close-${position}-hover.png` });
+    await page.mouse.move(900, 500);
+    await expect(close).toHaveCSS('opacity', '0');
+    expect(await row.boundingBox()).toEqual(before);
+    expect(await title.evaluate(element => getComputedStyle(element).maskImage)).toBe(idleMask);
+    await row.getByRole('tab').focus();
+    await page.keyboard.press('Tab');
+    await expect(close).toBeFocused();
+    await expect(close).toHaveCSS('opacity', '1');
+    expect(await row.boundingBox()).toEqual(before);
+  });
+}

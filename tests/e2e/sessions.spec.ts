@@ -33,10 +33,14 @@ test('closes a used courseware tab only after a second click and never offers re
   await ask(page, '这份课件的重点');
   const row = sessionRow(page, 'Alpha.pdf');
   await expect(page.getByRole('button', { name: '修改名称' })).toHaveCount(0);
+  const beforeClose = await row.boundingBox();
+  await row.hover();
   await row.getByTestId('session-close').click();
   await expect(row).toBeVisible();
+  expect(await row.boundingBox()).toEqual(beforeClose);
   await expect(page).toHaveURL(url);
   await page.mouse.move(600, 200);
+  await row.hover();
   await row.getByTestId('session-close').click();
   await expect(row).toBeVisible();
   await row.getByTestId('session-close').click();
@@ -64,6 +68,7 @@ test('sessions keep their own messages; deleting another session leaves the open
   await expect(page.locator('[data-testid="message"].user').first()).toContainText('Alpha 的问题');
 
   // An unused background tab closes immediately without affecting the current document.
+  await sessionRow(page, 'Beta.pdf').hover();
   await sessionRow(page, 'Beta.pdf').getByTestId('session-close').click();
   await expect(sessionRow(page, 'Beta.pdf')).toHaveCount(0);
   await expect(sessionRow(page, 'Alpha.pdf')).toBeVisible();

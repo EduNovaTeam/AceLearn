@@ -322,6 +322,7 @@ defineExpose({ reveal })
 .session-list.position-top::-webkit-scrollbar { display: none; }
 
 .session-tab {
+  --session-close-room: 28px;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -366,7 +367,7 @@ defineExpose({ reveal })
   gap: 8px;
   min-width: 0;
   height: 34px;
-  padding: 0 4px 0 10px;
+  padding: 0 calc(var(--session-close-room) + 4px) 0 10px;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -391,34 +392,45 @@ defineExpose({ reveal })
 .session-title {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
   white-space: nowrap;
-  text-overflow: ellipsis;
+  /* Paint into the close slot without changing the title's intrinsic contribution to tab width. */
+  padding-inline-end: var(--session-close-room);
+  margin-inline-end: calc(-1 * var(--session-close-room));
+  mask-image: linear-gradient(to right,
+    #000 calc(100% - var(--session-title-cutoff, 0px) - 16px),
+    transparent calc(100% - var(--session-title-cutoff, 0px)));
+}
+.session-tab:is(:hover, :has(:focus-visible), .confirming) .session-title {
+  --session-title-cutoff: var(--session-close-room);
 }
 
-/* The close button keeps its room (hovering never shifts the tabs) and shows
-   on the hovered, open, focused or confirming tab. */
+/* The close button overlays the right edge; only the painted title mask changes on reveal. */
 .session-close {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
   display: inline-flex;
-  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   width: 22px;
   height: 22px;
-  margin: 0 6px 0 0;
+  margin: 0;
   padding: 0;
   border: none;
   border-radius: 6px;
-  background: transparent;
-  color: var(--nw-text-tertiary, #8a94a6);
+  background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06));
+  color: var(--nw-text-primary, #1F2329);
   cursor: pointer;
   opacity: 0;
+  pointer-events: none;
 }
-.session-tab:hover .session-close,
-.session-tab.active .session-close,
-.session-tab:focus-within .session-close,
-.session-tab.confirming .session-close { opacity: 1; }
-.session-close:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.08)); color: var(--nw-text-primary, #1F2329); }
+.session-tab:is(:hover, :has(:focus-visible), .confirming) .session-close {
+  opacity: 1;
+  pointer-events: auto;
+}
+.session-close:hover { background: var(--nw-glass-hover-bg-strong, rgba(15, 23, 42, 0.12)); }
 .session-tab.confirming .session-close { color: var(--nw-danger, #D03050); }
 
 .empty-hint {
