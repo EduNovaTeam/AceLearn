@@ -12,14 +12,28 @@ files:
   - frontend/dist/**
   - LICENSE
   - THIRD_PARTY_NOTICES.md
+extraResources:
+  # Linux desktop integration copies this into the user's icon theme; AppImage's mounted icon path is temporary.
+  - from: build/icon.png
+    to: icon.png
 asar: true
 win:
   icon: build/icon.ico
   target:
     - target: portable
       arch: [x64]
+    - target: nsis
+      arch: [x64]
 portable:
   artifactName: ${productName}-${version}-win-x64-portable.${ext}
+nsis:
+  # The installer is the only Windows package that can register a candidate "Open with" entry; the portable .exe
+  # stays available and untouched.
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  include: build/installer.nsh
+  artifactName: ${productName}-${version}-win-x64-setup.${ext}
 mac:
   icon: build/icon.png
   category: public.app-category.education
@@ -31,6 +45,16 @@ mac:
     - target: zip
       arch: [arm64, x64]
   artifactName: ${productName}-${version}-mac-${arch}.${ext}
+  # Candidate handler: the app can open these types from Finder, but is not claiming the default (rank Alternate).
+  fileAssociations:
+    - ext: [pdf, pptx, docx]
+      name: AceLearn Courseware
+      role: Viewer
+      rank: Alternate
+    - ext: [md, markdown]
+      name: AceLearn Markdown
+      role: Viewer
+      rank: Alternate
 linux:
   icon: build/icon.png
   category: Education
@@ -38,3 +62,10 @@ linux:
     - target: AppImage
       arch: [x64]
   artifactName: ${productName}-${version}-linux-${arch}.${ext}
+  # AppImage metadata only; the app's File menu writes the actual user-level desktop entry on request.
+  mimeTypes:
+    - application/pdf
+    - application/vnd.openxmlformats-officedocument.presentationml.presentation
+    - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+    - text/markdown
+    - text/x-markdown

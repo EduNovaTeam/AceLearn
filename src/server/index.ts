@@ -3,7 +3,8 @@ import { serve, type ServerType } from '@hono/node-server';
 import { createApp, createContext } from './app';
 import { openDatabase } from './db';
 import { MemoryWorker } from './memory/worker';
-import { createSettingsStore } from './settings';
+import { NativeOpenRegistry } from './native-open';
+import { createSettingsStore, type SettingsStore } from './settings';
 
 export interface ServerOptions {
   dataDir: string;
@@ -15,11 +16,14 @@ export interface ServerOptions {
   port?: number;
   /** 额外允许的 Origin（开发时 Vite 地址）。 */
   allowedOrigins?: string[];
+  /** 主进程持有同一队列，用于登记系统打开的文件；不传时创建一个空队列。 */
+  nativeOpen?: NativeOpenRegistry;
 }
 
 export interface RunningServer {
   url: string;
   port: number;
+  settings: SettingsStore;
   close(): Promise<void>;
 }
 
@@ -37,6 +41,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     allowedOrigins: options.allowedOrigins ?? [],
     port: 0,
     memoryWorker,
+    nativeOpen: options.nativeOpen ?? new NativeOpenRegistry(),
   });
   const app = createApp(context);
   const host = options.host ?? '127.0.0.1';
@@ -63,6 +68,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   return {
     url: `http://${host}:${context.port}`,
     port: context.port,
+    settings,
     close: () => {
       if (closed) return closed;
       const done = Promise.withResolvers<void>();

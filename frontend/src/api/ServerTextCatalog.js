@@ -8,6 +8,7 @@ export const EXACT = {
   '服务器内部错误，请稍后重试。': 'The server encountered an error. Please try again later.',
   '服务器未启动。': 'The server did not start.',
   '找不到课件文件，它可能已被移动、改名或删除。': 'The courseware file cannot be found; it may have been moved, renamed or deleted.',
+  '文件打开请求已失效，请重新打开该文件。': 'The file-open request has expired; open the file again.',
   '课件路径无效。': 'Invalid courseware path.',
   '课件页数无效。': 'Invalid page count.',
   '文件不存在。': 'The file does not exist.',

@@ -6,12 +6,16 @@
  * the page two capabilities: capturing a region of the window (the chat's screenshot button) and the result of the
  * startup check for a newer release (shown on the new-conversation page).
  */
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type OpenDialogOptions } from 'electron';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { databasePath } from '@/server/db';
 import { startServer, type RunningServer } from '@/server/index';
+import { NativeOpenRegistry } from '@/server/native-open';
 import { CAPTURE_CHANNEL, captureRegion } from './capture';
+import { desktopExecutable, installLinuxDesktopIntegration, removeLinuxDesktopIntegration } from './desktop-integration';
+import { NATIVE_OPEN_ACK_CHANNEL, NATIVE_OPEN_AVAILABLE_CHANNEL, NATIVE_OPEN_PENDING_CHANNEL } from './native-open-protocol';
+import { queueDocumentArguments } from './native-open';
 import { resolveDataDir } from './paths';
 import { checkForUpdate, UPDATE_CHANNEL } from './update';
 
@@ -34,6 +38,49 @@ app.setPath('sessionData', join(dataDir, 'browser'));
 
 let server: RunningServer | null = null;
 let window: BrowserWindow | null = null;
+/** 主进程收到的系统文档（命令行、第二实例、macOS open-file、File→Open），页面按随机 id 消费。 */
+const nativeOpen = new NativeOpenRegistry();
+
+function notifyDocuments(): void {
+  if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
+  window.webContents.send(NATIVE_OPEN_AVAILABLE_CHANNEL, nativeOpen.pending());
+}
+
+/** 登记已归一化的绝对路径；新增时才通知页面。 */
+function queueDocuments(paths: readonly string[]): void {
+  let added = false;
+  for (const path of paths) if (nativeOpen.add(path)) added = true;
+  if (added) notifyDocuments();
+}
+
+function queueArguments(argv: readonly string[], workingDirectory?: string): void {
+  const added = queueDocumentArguments(nativeOpen, argv, { cwd: workingDirectory || process.cwd() });
+  if (added.length > 0) notifyDocuments();
+}
+
+function focusWindow(): void {
+  if (!window) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+/** 反馈文案跟随设置里的界面语言（auto 时跟随系统）。 */
+function feedbackLanguage(): 'zh' | 'en' {
+  const preference = server?.settings.get().language ?? 'auto';
+  if (preference === 'en') return 'en';
+  if (preference === 'zh-CN') return 'zh';
+  return /^en/i.test(app.getLocale()) ? 'en' : 'zh';
+}
+
+function localized(zh: string, en: string): string {
+  return feedbackLanguage() === 'en' ? en : zh;
+}
+
+function showFeedback(type: 'info' | 'error', zh: string, en: string): void {
+  const options = { type, message: localized(zh, en), buttons: ['OK'] };
+  void (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
+}
 
 /**
  * The page origin includes the port, and the renderer's localStorage (theme/language cache for the first paint) is
@@ -53,18 +100,93 @@ async function launchServer(): Promise<RunningServer> {
   const port = preferredPort();
   let running: RunningServer;
   try {
-    running = await startServer({ dataDir, staticDir, port });
+    running = await startServer({ dataDir, staticDir, port, nativeOpen });
   } catch (error) {
     if (!port) throw error;
-    running = await startServer({ dataDir, staticDir, port: 0 });
+    running = await startServer({ dataDir, staticDir, port: 0, nativeOpen });
   }
   if (running.port !== port) writeFileSync(join(dataDir, PORT_FILE), String(running.port));
   return running;
 }
 
+async function openDocumentsFromDialog(): Promise<void> {
+  const options: OpenDialogOptions = {
+    title: localized('打开课件', 'Open courseware'),
+    buttonLabel: localized('打开', 'Open'),
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: localized('课件', 'Courseware'), extensions: ['pdf', 'pptx', 'docx', 'md', 'markdown'] }],
+  };
+  let result;
+  try {
+    result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+  } catch (error) {
+    console.warn('[native-open] open dialog failed:', error);
+    return;
+  }
+  if (result.canceled) return;
+  queueDocuments(result.filePaths);
+  focusWindow();
+}
+
+async function installDesktopIntegration(): Promise<void> {
+  if (process.platform !== 'linux') return;
+  const executable = desktopExecutable(process.env, process.execPath, app.isPackaged);
+  if (!executable) {
+    showFeedback('info',
+      '桌面集成只在打包版本可用。请从 AppImage 或安装包运行后再试。',
+      'Desktop integration is available in packaged builds. Run the AppImage or installer and try again.');
+    return;
+  }
+  try {
+    const result = installLinuxDesktopIntegration({
+      env: process.env,
+      executable,
+      dataDir,
+      iconSource: join(process.resourcesPath, 'icon.png'),
+    });
+    showFeedback('info',
+      `桌面集成已安装：${result.desktopFile}\n文件管理器的「打开方式」会出现 AceLearn；默认程序未被修改。`,
+      `Desktop integration installed: ${result.desktopFile}\nAceLearn now appears in the file manager's "Open with"; your default apps were not changed.`);
+  } catch (error) {
+    showFeedback('error',
+      `无法安装桌面集成：${error instanceof Error ? error.message : String(error)}`,
+      `Could not install desktop integration: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+async function removeDesktopIntegration(): Promise<void> {
+  if (process.platform !== 'linux') return;
+  try {
+    if (removeLinuxDesktopIntegration({ env: process.env })) {
+      showFeedback('info',
+        '已移除 AceLearn 的桌面集成；默认程序没有改动。',
+        'AceLearn desktop integration removed; your default apps were not changed.');
+    } else {
+      showFeedback('info',
+        '没有找到 AceLearn 安装的桌面集成，未改动任何文件。',
+        'No AceLearn desktop integration was installed; nothing was changed.');
+    }
+  } catch (error) {
+    showFeedback('error',
+      `无法移除桌面集成：${error instanceof Error ? error.message : String(error)}`,
+      `Could not remove desktop integration: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 function installMenu(): void {
   const template: MenuItemConstructorOptions[] = [
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' } as const] : []),
+    {
+      label: '文件 / File',
+      submenu: [
+        { label: '打开… / Open…', accelerator: 'CmdOrCtrl+O', click: () => void openDocumentsFromDialog() },
+        ...(process.platform === 'linux' ? [
+          { type: 'separator' as const },
+          { label: '安装桌面集成 / Install Desktop Integration', click: () => void installDesktopIntegration() },
+          { label: '移除桌面集成 / Remove Desktop Integration', click: () => void removeDesktopIntegration() },
+        ] : []),
+      ],
+    },
     { role: 'editMenu' },
     { role: 'viewMenu' },
     { role: 'windowMenu' },
@@ -114,6 +236,11 @@ function handleBridge(origin: string): void {
   // One request per launch, started before the window opens; every ask gets the same result.
   const update = checkForUpdate((url, init) => net.fetch(url, init), app.getVersion());
   ipcMain.handle(UPDATE_CHANNEL, (event) => (fromAppPage(event) ? update : null));
+  ipcMain.handle(NATIVE_OPEN_PENDING_CHANNEL, (event) => (fromAppPage(event) ? nativeOpen.pending() : []));
+  ipcMain.handle(NATIVE_OPEN_ACK_CHANNEL, (event, id: unknown) => {
+    if (!fromAppPage(event)) throw new Error('Document acknowledgement is not allowed here.');
+    if (typeof id === 'string') nativeOpen.acknowledge(id);
+  });
 }
 
 async function start(): Promise<void> {
@@ -130,13 +257,23 @@ async function start(): Promise<void> {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (!window) return;
-    if (window.isMinimized()) window.restore();
-    window.focus();
+  // macOS delivers Finder double-clicks here, possibly before the app is ready; the queue keeps them until the page asks.
+  app.on('open-file', (event, path) => {
+    event.preventDefault();
+    queueDocuments([path]);
+    focusWindow();
+  });
+  // Cold start (packaged app: argv[0] is the executable; dev: argv[1] is the app path and is ignored as a directory).
+  queueArguments(process.argv);
+  app.on('second-instance', (_event, argv, workingDirectory) => {
+    queueArguments(argv, workingDirectory);
+    focusWindow();
   });
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', (event) => {
+    nativeOpen.clear();
+    ipcMain.removeHandler(NATIVE_OPEN_PENDING_CHANNEL);
+    ipcMain.removeHandler(NATIVE_OPEN_ACK_CHANNEL);
     if (!server) return;
     event.preventDefault();
     const running = server;
