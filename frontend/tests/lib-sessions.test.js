@@ -47,8 +47,9 @@ function loader() {
   return { load, created }
 }
 
-async function setup(overrides = {}) {
+async function setup(overrides = {}, settings = {}) {
   const db = new MemoryLearningStore()
+  db.settings = { ...db.settings, ...settings }
   const a = newSession('A'), b = newSession('B')
   await db.create(a, { documentId: 'a', fileName: 'a.pdf', fileType: 'pdf', fileSize: 1, totalPages: 3, currentPage: 1 }, { blob: pdf('A') })
   await db.create(b, { documentId: 'b', fileName: 'b.pdf', fileType: 'pdf', fileSize: 1, totalPages: 3, currentPage: 2 }, { blob: pdf('B') })
@@ -131,9 +132,11 @@ it('stores every route it settles on for 「启动时恢复上次的会话」, b
   expect(next.getSnapshot().lastSessionId).toBe(b.id)
 })
 
-it('creates a session from an upload with the document type and blob (no file path in a plain browser)', async () => {
+it('creates a session from an upload with the document type and the picked file (no file path in a plain browser)', async () => {
   const { sessions, db, dependencies, a } = await setup()
-  const id = await sessions.upload(new File(['new pdf'], 'new.pdf', { type: 'application/pdf' }))
+  const create = vi.spyOn(db, 'create')
+  const file = new File(['new pdf'], 'new.pdf', { type: 'application/pdf' })
+  const id = await sessions.upload(file)
   expect(id).toEqual(expect.any(String))
   const { session, workspace } = await db.readSession(id)
   expect(session.title).toBe('new.pdf')
@@ -142,13 +145,36 @@ it('creates a session from an upload with the document type and blob (no file pa
   })
   expect(workspace).not.toHaveProperty('canvasView')
   expect((await db.readDocument(id)).size).toBe('new pdf'.length)
+  // 浏览器没有文件路径：直接上传用户选中的文件，不先 copy 一份。
+  expect(create.mock.calls[0][2]).toEqual({ blob: file })
   const [uploaded, uploadedKind] = vi.mocked(dependencies.load).mock.calls[0]
-  expect(uploaded.type).toBe('application/pdf')
-  expect(uploaded.size).toBe('new pdf'.length)
+  expect(uploaded).toBe(file)
   expect(uploadedKind).toBe('pdf')
   expect(sessions.getSnapshot()).toMatchObject({ activeSessionId: id, document: { kind: 'pdf' } })
   expect(sessions.getSnapshot().sessions.map(item => item.id)).toEqual(expect.arrayContaining([a.id, id]))
   expect(await db.listSessions()).toHaveLength(3)
+})
+
+it('takes an explicit document path and records it without reading the file into a copy', async () => {
+  const { sessions, db, dependencies } = await setup()
+  const create = vi.spyOn(db, 'create')
+  const arrayBuffer = vi.spyOn(Blob.prototype, 'arrayBuffer')
+  const file = new File(['picked'], 'picked.pdf', { type: 'application/pdf' })
+  const id = await sessions.upload(file, { path: '/home/user/picked.pdf' })
+  expect(dependencies.load).toHaveBeenCalledWith(file, 'pdf')
+  expect(create.mock.calls[0][2]).toEqual({ path: '/home/user/picked.pdf' })
+  expect(arrayBuffer).not.toHaveBeenCalled()
+  expect((await db.readSession(id)).workspace.filePath).toBe('/home/user/picked.pdf')
+  arrayBuffer.mockRestore()
+})
+
+it('caps the session title at 80 code points but keeps the full file name', async () => {
+  const { sessions, db } = await setup()
+  const longName = `${'🎓'.repeat(90)}.pdf`
+  const id = await sessions.upload(new File(['x'], longName, { type: 'application/pdf' }))
+  const { session, workspace } = await db.readSession(id)
+  expect([...session.title]).toHaveLength(80)
+  expect(workspace.fileName).toBe(longName)
 })
 
 describe('desktop documents on disk', () => {
@@ -283,7 +309,7 @@ it('checkpoints the open position before switching documents', async () => {
   expect((await db.readSession(a.id)).workspace).toMatchObject({ currentPage: 3 })
 })
 
-it('switches documents while an answer streams, keeping only its stopped partial text', async () => {
+it('waits for a running answer to finish and save before switching documents', async () => {
   const gate = deferred()
   let emit, signal
   const { sessions, db, a, b } = await setup({
@@ -292,20 +318,109 @@ it('switches documents while an answer streams, keeping only its stopped partial
       emit = text
       text('部分回答')
       await gate.promise
+      emit('完整回答')
     }),
   })
   await sessions.open(a.id)
-  const sending = sessions.getSnapshot().controller.send('旧问题')
-  await vi.waitFor(() => expect(sessions.getSnapshot().controller.getSnapshot().phase).toBe('submitted'))
-  expect(await sessions.open(b.id)).toBe(true)
-  expect(signal.aborted).toBe(true)
-  emit('迟到内容')
+  const controller = sessions.getSnapshot().controller
+  const sending = controller.send('旧问题')
+  await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe('submitted'))
+  const switching = sessions.open(b.id)
+  await vi.waitFor(() => expect(controller.getSnapshot().settling).toBe(true))
+  expect(sessions.getSnapshot()).toMatchObject({ busy: true, settling: true })
+  expect(signal.aborted).toBe(false)
   gate.resolve()
+  expect(await switching).toBe(true)
   await sending
-  expect((await db.readSession(a.id)).messages[1]).toMatchObject({ status: 'stopped', content: '部分回答' })
+  expect(controller.getSnapshot().settling).toBe(false)
+  expect(sessions.getSnapshot().settling).toBe(false)
+  expect((await db.readSession(a.id)).messages[1]).toMatchObject({ status: 'completed', content: '完整回答' })
   expect(sessions.getSnapshot().controller.getSnapshot()).toMatchObject({
     workspace: { documentId: 'b' }, messages: [],
   })
+})
+
+it('queues rapid switches behind the answer that has to finish first', async () => {
+  const gate = deferred()
+  const { sessions, db, a, b } = await setup({
+    stream: vi.fn(async (_request, _signal, text) => {
+      text('回答')
+      await gate.promise
+    }),
+  })
+  await sessions.open(a.id)
+  const controller = sessions.getSnapshot().controller
+  const sending = controller.send('问题')
+  await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe('submitted'))
+  const toB = sessions.open(b.id)
+  const toUpload = sessions.open(null)
+  await vi.waitFor(() => expect(controller.getSnapshot().settling).toBe(true))
+  expect(sessions.getSnapshot().settling).toBe(true)
+  gate.resolve()
+  expect(await toB).toBe(true)
+  expect(await toUpload).toBe(true)
+  await sending
+  expect(sessions.getSnapshot()).toMatchObject({ activeSessionId: null, controller: null, document: null, busy: false, settling: false })
+  expect((await db.readSession(a.id)).messages[1]).toMatchObject({ status: 'completed', content: '回答' })
+})
+
+it('keeps and unlocks the open session when its final save fails before a switch', async () => {
+  const gate = deferred()
+  const { sessions, db, a, b } = await setup({
+    stream: vi.fn(async (request, _signal, text) => {
+      if (request.input === '第一次') {
+        text('完整回答')
+        await gate.promise
+      } else {
+        text('成功回答')
+      }
+    }),
+  })
+  await sessions.open(a.id)
+  const controller = sessions.getSnapshot().controller
+  const store = controller.store
+  const saveMessages = store.messages
+  const sending = controller.send('第一次')
+  await vi.waitFor(() => expect(controller.getSnapshot().messages[1]?.content).toBe('完整回答'))
+  store.messages = vi.fn(async () => { throw new Error('quota') })
+  const switching = sessions.open(b.id)
+  await vi.waitFor(() => expect(controller.getSnapshot().settling).toBe(true))
+  expect(sessions.getSnapshot().settling).toBe(true)
+  gate.resolve()
+  expect(await switching).toBe(false)
+  await sending
+  expect(sessions.getSnapshot()).toMatchObject({ activeSessionId: a.id, busy: false, settling: false })
+  expect(sessions.getSnapshot().error).toContain('保留当前会话')
+  // 切换被拒绝后控制器已解锁：用户可以继续当前课件。
+  store.messages = saveMessages
+  await controller.send('第二次')
+  expect(controller.getSnapshot().messages.at(-1)).toMatchObject({ status: 'completed', content: '成功回答' })
+})
+
+it('replaces the current courseware only after the running answer finishes', async () => {
+  const gate = deferred()
+  const { sessions, db, a, dependencies } = await setup({
+    stream: vi.fn(async (_request, _signal, text) => {
+      text('回答')
+      await gate.promise
+    }),
+  })
+  await sessions.open(a.id)
+  const controller = sessions.getSnapshot().controller
+  const sending = controller.send('问题')
+  await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe('submitted'))
+  const loads = vi.mocked(dependencies.load).mock.calls.length
+  const uploading = sessions.upload(new File(['replacement'], 'new.pdf', { type: 'application/pdf' }))
+  await vi.waitFor(() => expect(controller.getSnapshot().settling).toBe(true))
+  expect(sessions.getSnapshot().settling).toBe(true)
+  gate.resolve()
+  const id = await uploading
+  await sending
+  expect(sessions.getSnapshot().settling).toBe(false)
+  expect(id).toEqual(expect.any(String))
+  expect(vi.mocked(dependencies.load).mock.calls.length).toBe(loads + 1)
+  expect((await db.readSession(a.id)).messages[1]).toMatchObject({ status: 'completed', content: '回答' })
+  expect(sessions.getSnapshot().activeSessionId).toBe(id)
 })
 
 it('reports load and storage failures in Chinese and keeps the open session', async () => {
@@ -390,17 +505,111 @@ it('ignores layout writes before the store is restored', async () => {
   expect(db.settings.chatPanel).toBeNull()
 })
 
-it('persists session titles and sidebar pinning', async () => {
-  const { sessions, db, a } = await setup()
-  await sessions.rename(a.id, '  我的课件  ')
-  expect((await db.readSession(a.id)).session).toMatchObject({ title: '我的课件', customTitle: true })
-  expect(sessions.getSnapshot().sessions.find(session => session.id === a.id).title).toBe('我的课件')
-
-  await sessions.rename(a.id, ' '.repeat(3))
-  expect(sessions.getSnapshot().error).toBe('会话名称需为 1～80 个字符。')
-  expect((await db.readSession(a.id)).session.title).toBe('我的课件')
-
+it('persists sidebar pinning (false = completely hidden)', async () => {
+  const { sessions, db } = await setup()
   await sessions.setPinned(false)
   expect(sessions.getSnapshot().sidebarPinned).toBe(false)
   expect(db.settings.sidebarPinned).toBe(false)
+  await sessions.setPinned(true)
+  expect(sessions.getSnapshot().sidebarPinned).toBe(true)
+  expect(db.settings.sidebarPinned).toBe(true)
+})
+
+it('defaults the sidebar to the left and restores a saved top position', async () => {
+  const { sessions } = await setup()
+  expect(sessions.getSnapshot().sidebarPosition).toBe('left')
+
+  const top = await setup({}, { sidebarPosition: 'top' })
+  expect(top.sessions.getSnapshot().sidebarPosition).toBe('top')
+
+  const db = new MemoryLearningStore()
+  db.settings = { ...db.settings, sidebarPosition: 'top' }
+  const next = new SessionCoordinator(db, { load: vi.fn(), stream: vi.fn() })
+  coordinators.push(next)
+  await next.restore()
+  expect(next.getSnapshot().sidebarPosition).toBe('top')
+})
+
+it('persists the sidebar position and keeps the visible choice when the write fails', async () => {
+  const { sessions, db } = await setup()
+  await sessions.setSidebarPosition('top')
+  expect(sessions.getSnapshot().sidebarPosition).toBe('top')
+  expect(db.settings.sidebarPosition).toBe('top')
+
+  const write = vi.spyOn(db, 'sidebarPosition').mockRejectedValueOnce(new Error('quota'))
+  await sessions.setSidebarPosition('left')
+  expect(sessions.getSnapshot()).toMatchObject({
+    sidebarPosition: 'left',
+    error: '布局保存失败；当前显示保留，刷新将恢复最后保存的布局。',
+  })
+  write.mockRestore()
+  await sessions.restore()
+  expect(sessions.getSnapshot().sidebarPosition).toBe('top')
+})
+
+it('saves the dragged tab order and restores the previous order when the server refuses it', async () => {
+  const { sessions, db } = await setup()
+  const before = sessions.getSnapshot().sessions.map(session => session.id)
+  const reversed = [...before].reverse()
+  const write = vi.spyOn(db, 'reorder')
+  expect(await sessions.reorder(reversed)).toBe(true)
+  expect(write).toHaveBeenCalledWith(reversed)
+  expect(sessions.getSnapshot().sessions.map(session => session.id)).toEqual(reversed)
+  // 顺序是持久化的：重新打开仍是拖动后的顺序。
+  expect(await db.listSessions()).toHaveLength(2)
+  expect((await db.listSessions()).map(session => session.id)).toEqual(reversed)
+
+  write.mockRejectedValueOnce(new Error('会话列表已变化，请重新排序。'))
+  expect(await sessions.reorder(before)).toBe(false)
+  expect(sessions.getSnapshot().sessions.map(session => session.id)).toEqual(reversed)
+  expect(sessions.getSnapshot().error).toBe('会话列表已变化，请重新排序。')
+})
+
+it('appends sessions missing from a dragged order instead of dropping them', async () => {
+  const { sessions, db, a, b } = await setup()
+  const create = sessions.getSnapshot().sessions.map(session => session.id)
+  const [first] = create
+  const write = vi.spyOn(db, 'reorder')
+  expect(await sessions.reorder([first, 'unknown'])).toBe(true)
+  expect(write).toHaveBeenCalledWith([first, ...create.filter(id => id !== first)])
+  expect(sessions.getSnapshot().sessions.map(session => session.id)).toEqual([first, ...create.filter(id => id !== first)])
+  expect(sessions.getSnapshot().sessions.map(session => session.id).sort()).toEqual([a.id, b.id].sort())
+})
+
+it('serializes a failed reorder with closing a tab instead of restoring a deleted tab', async () => {
+  const { sessions, db, a, b } = await setup()
+  const gate = deferred()
+  vi.spyOn(db, 'reorder').mockImplementationOnce(async () => {
+    await gate.promise
+    throw new Error('会话列表已变化，请重新排序。')
+  })
+  const remove = vi.spyOn(db, 'remove')
+  const ordering = sessions.reorder([b.id, a.id])
+  await vi.waitFor(() => expect(db.reorder).toHaveBeenCalledTimes(1))
+  const closing = sessions.remove(b.id)
+  expect(remove).not.toHaveBeenCalled()
+  gate.resolve()
+  expect(await ordering).toBe(false)
+  await closing
+  expect(sessions.getSnapshot().sessions.map(session => session.id)).toEqual([a.id])
+})
+
+it('waits for document translation tasks and resumes them if saving prevents a switch', async () => {
+  const { sessions, a, b } = await setup()
+  await sessions.open(a.id)
+  const gate = deferred()
+  const tasks = { settle: vi.fn(() => gate.promise), resume: vi.fn() }
+  sessions.registerDocumentTasks(a.id, tasks)
+  const switching = sessions.open(b.id)
+  await vi.waitFor(() => expect(tasks.settle).toHaveBeenCalledTimes(1))
+  expect(sessions.getSnapshot().activeSessionId).toBe(a.id)
+  gate.resolve()
+  expect(await switching).toBe(true)
+  expect(tasks.resume).not.toHaveBeenCalled()
+  await sessions.open(a.id)
+  const controller = sessions.getSnapshot().controller
+  vi.spyOn(controller, 'checkpoint').mockRejectedValueOnce(new Error('保存失败，保留当前会话'))
+  expect(await sessions.open(b.id)).toBe(false)
+  expect(sessions.getSnapshot().activeSessionId).toBe(a.id)
+  expect(tasks.resume).toHaveBeenCalledTimes(1)
 })

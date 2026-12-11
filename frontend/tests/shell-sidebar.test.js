@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+
+enableAutoUnmount(afterEach)
 
 const mocks = vi.hoisted(() => {
   const message = { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() }
@@ -50,15 +52,21 @@ vi.mock('@/composables/useAppSettings.js', async () => {
   }
 })
 
+const SESSIONS = [
+  { id: 1, title: '甲.pdf', customTitle: false, createdAt: 1, updatedAt: 2, fileType: 'pdf', used: true },
+  { id: 2, title: '乙.pptx', customTitle: false, createdAt: 1, updatedAt: 2, fileType: 'pptx', used: false },
+]
+
 const coordinatorState = vi.hoisted(() => {
   const state = {
     snapshot: {
       sessions: [
-        { id: 1, title: '甲', customTitle: '', createdAt: 1, updatedAt: 2 },
-        { id: 2, title: '乙', customTitle: '', createdAt: 1, updatedAt: 2 },
+        { id: 1, title: '甲.pdf', customTitle: false, createdAt: 1, updatedAt: 2, fileType: 'pdf', used: true },
+        { id: 2, title: '乙.pptx', customTitle: false, createdAt: 1, updatedAt: 2, fileType: 'pptx', used: false },
       ],
       activeSessionId: 1,
       sidebarPinned: false,
+      sidebarPosition: 'left',
       explanationPanel: { collapsed: false, width: 380 },
       chatPanel: { collapsed: false, width: 400 },
       busy: false,
@@ -75,9 +83,10 @@ const coordinatorState = vi.hoisted(() => {
     },
     restore: vi.fn(),
     open: vi.fn(),
-    rename: vi.fn(async () => {}),
     remove: vi.fn(async () => false),
+    reorder: vi.fn(async () => []),
     setPinned: vi.fn(),
+    setSidebarPosition: vi.fn(),
     setExplanationPanel: vi.fn(),
     setChatPanel: vi.fn(),
     close: vi.fn(),
@@ -102,15 +111,14 @@ import UserSettingsModal from '@/components/MainPage-components/UserSettingsModa
 import MainPage from '@/page/MainPage.vue'
 
 const coordinator = coordinatorState.coordinator
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function resetCoordinatorSnapshot() {
   coordinatorState.state.snapshot = {
-    sessions: [
-      { id: 1, title: '甲', customTitle: '', createdAt: 1, updatedAt: 2 },
-      { id: 2, title: '乙', customTitle: '', createdAt: 1, updatedAt: 2 },
-    ],
+    sessions: SESSIONS.map((session) => ({ ...session })),
     activeSessionId: 1,
     sidebarPinned: false,
+    sidebarPosition: 'left',
     explanationPanel: { collapsed: false, width: 380 },
     chatPanel: { collapsed: false, width: 400 },
     busy: false,
@@ -126,13 +134,16 @@ beforeEach(() => {
   mocks.message.warning.mockClear()
   mocks.router.push.mockReset()
   mocks.router.replace.mockReset()
-  for (const key of ['restore', 'rename', 'remove', 'setPinned', 'setExplanationPanel', 'setChatPanel', 'close']) {
+  for (const key of [
+    'restore', 'remove', 'reorder', 'setPinned', 'setSidebarPosition',
+    'setExplanationPanel', 'setChatPanel', 'close',
+  ]) {
     coordinator[key].mockClear()
   }
   coordinator.open.mockReset()
   coordinator.open.mockResolvedValue(true)
-  coordinator.rename.mockResolvedValue(undefined)
   coordinator.remove.mockResolvedValue(false)
+  coordinator.reorder.mockResolvedValue([])
   coordinatorState.state.listeners.clear()
   resetCoordinatorSnapshot()
   routeState.route.name = 'main'
@@ -147,86 +158,177 @@ describe('SideBar', () => {
   const baseProps = () => ({
     pinned: false,
     hovered: false,
-    sessions: coordinatorState.state.snapshot.sessions,
+    sessions: SESSIONS,
     activeSessionId: 1,
   })
 
-  it('pins from the logo and collapses from the trailing button', async () => {
+  it('stays out of the layout until pinned and expands as an overlay', async () => {
     const wrapper = mount(SideBar, { props: baseProps() })
-    expect(wrapper.find('aside').attributes('aria-label')).toBe('会话导航')
-    expect(wrapper.find('.logo-btn').attributes('aria-label')).toBe('固定侧边栏')
-    expect(wrapper.find('.collapse-btn').attributes('aria-label')).toBe('收起侧边栏')
+    const aside = wrapper.find('aside')
+    expect(aside.attributes('data-testid')).toBe('app-sidebar')
+    expect(aside.attributes('aria-label')).toBe('会话导航')
+    expect(aside.classes()).toContain('left')
+    expect(aside.classes()).toContain('floating')
+    expect(aside.classes()).toContain('hidden')
+    expect(aside.attributes('aria-hidden')).toBe('true')
+    expect(aside.attributes('inert')).toBeDefined()
 
-    await wrapper.find('.logo-btn').trigger('click')
-    expect(wrapper.emitted('update:pinned').at(-1)).toEqual([true])
-
-    await wrapper.setProps({ pinned: true })
-    await wrapper.find('.collapse-btn').trigger('click')
-    expect(wrapper.emitted('update:pinned').at(-1)).toEqual([false])
-  })
-
-  it('stays expanded while the session dropdown is open', async () => {
-    const wrapper = mount(SideBar, { props: baseProps() })
-    await wrapper.find('aside').trigger('mouseenter')
+    await aside.trigger('mouseenter')
     expect(wrapper.emitted('update:hovered').at(-1)).toEqual([true])
 
     await wrapper.setProps({ hovered: true })
-    expect(wrapper.find('aside').classes()).toContain('expanded')
-    expect(wrapper.find('aside').classes()).toContain('floating')
+    expect(aside.classes()).not.toContain('hidden')
+    expect(aside.classes()).toContain('floating')
+    expect(aside.attributes('inert')).toBeUndefined()
 
-    wrapper.vm.onSessionMenuChange(true)
+    await wrapper.setProps({ pinned: true, hovered: false })
+    expect(aside.classes()).toContain('pinned')
+    expect(aside.classes()).not.toContain('floating')
+    expect(aside.classes()).not.toContain('hidden')
+    expect(aside.attributes('inert')).toBeUndefined()
+  })
+
+  it('closes shortly after the pointer leaves and never collapses the slot itself', async () => {
+    const wrapper = mount(SideBar, { props: { ...baseProps(), hovered: true } })
     await wrapper.find('aside').trigger('mouseleave')
-    expect(wrapper.emitted('update:hovered')).toHaveLength(1)
+    expect(wrapper.emitted('update:hovered')).toBeUndefined()
 
-    wrapper.vm.onSessionMenuChange(false)
+    await sleep(260)
     expect(wrapper.emitted('update:hovered').at(-1)).toEqual([false])
   })
 
-  it('expands on hover when pinned but never floats', async () => {
-    const wrapper = mount(SideBar, { props: { ...baseProps(), pinned: true } })
-    expect(wrapper.find('aside').classes()).toContain('expanded')
-    expect(wrapper.find('aside').classes()).not.toContain('floating')
-    await wrapper.find('.action-row').trigger('click')
-    expect(wrapper.emitted('new-chat')).toHaveLength(1)
+  it('closes when the pointer leaves an overlay opened from the edge hotzone', async () => {
+    const wrapper = mount(SideBar, { props: { ...baseProps(), hovered: true } })
+    const aside = wrapper.find('aside').element
+    aside.getBoundingClientRect = () => ({
+      left: 0, right: 240, top: 0, bottom: 600, width: 240, height: 600, x: 0, y: 0, toJSON() {},
+    })
+
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 10, clientY: 10 }))
+    await sleep(260)
+    expect(wrapper.emitted('update:hovered')).toBeUndefined()
+
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 600, clientY: 400 }))
+    await sleep(260)
+    expect(wrapper.emitted('update:hovered').at(-1)).toEqual([false])
   })
 
-  it('forwards new-session, search, settings, select, rename and delete', async () => {
+  it('keeps the hotzone open while the panel is still outside the viewport during its animation', async () => {
+    const wrapper = mount(SideBar, { props: { ...baseProps(), hovered: true, position: 'top' } })
+    wrapper.find('aside').element.getBoundingClientRect = () => ({
+      left: 0, right: 1000, top: -52, bottom: 0, width: 1000, height: 52, x: 0, y: -52, toJSON() {},
+    })
+    const edge = document.createElement('div')
+    edge.className = 'navigation-edge top'
+    document.body.append(edge)
+    edge.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 500, clientY: 1 }))
+    await sleep(260)
+    expect(wrapper.emitted('update:hovered')).toBeUndefined()
+  })
+
+  it('holds open while a tab is being dragged', async () => {
+    const wrapper = mount(SideBar, { props: { ...baseProps(), hovered: true } })
+    const list = wrapper.findComponent(SessionList)
+
+    await wrapper.find('aside').trigger('mouseleave')
+    list.vm.$emit('drag-change', true)
+    await sleep(260)
+    expect(wrapper.emitted('update:hovered')).toBeUndefined()
+
+    list.vm.$emit('drag-change', false)
+    await sleep(260)
+    expect(wrapper.emitted('update:hovered').at(-1)).toEqual([false])
+  })
+
+  it('holds open while a close is waiting for its second click', async () => {
+    const wrapper = mount(SideBar, { props: { ...baseProps(), hovered: true } })
+    const list = wrapper.findComponent(SessionList)
+
+    await wrapper.find('aside').trigger('mouseleave')
+    list.vm.$emit('confirm-change', true)
+    await sleep(260)
+    expect(wrapper.emitted('update:hovered')).toBeUndefined()
+
+    list.vm.$emit('confirm-change', false)
+    await sleep(260)
+    expect(wrapper.emitted('update:hovered').at(-1)).toEqual([false])
+  })
+
+  it('opens on focus and closes after focus leaves', async () => {
     const wrapper = mount(SideBar, { props: baseProps() })
-    await wrapper.findAll('.action-row')[0].trigger('click')
+    const aside = wrapper.find('aside')
+    await aside.trigger('focusin')
+    expect(wrapper.emitted('update:hovered').at(-1)).toEqual([true])
+
+    await aside.trigger('focusout', { relatedTarget: null })
+    await sleep(260)
+    expect(wrapper.emitted('update:hovered').at(-1)).toEqual([false])
+  })
+
+  it('pins and auto-hides from the switch', async () => {
+    const pinned = mount(SideBar, { props: { ...baseProps(), pinned: true } })
+    const hide = pinned.find('[data-testid="sidebar-autohide"]')
+    await hide.trigger('click')
+    expect(pinned.emitted('update:pinned').at(-1)).toEqual([false])
+    expect(pinned.emitted('update:hovered').at(-1)).toEqual([false])
+
+    const floating = mount(SideBar, { props: { ...baseProps(), hovered: true } })
+    const pin = floating.find('[data-testid="sidebar-autohide"]')
+    await pin.trigger('click')
+    expect(floating.emitted('update:pinned').at(-1)).toEqual([true])
+  })
+
+  it('forwards new-chat, search, settings, select, delete and reorder', async () => {
+    const wrapper = mount(SideBar, { props: { ...baseProps(), pinned: true } })
+    await wrapper.find('[data-testid="sidebar-new-chat"]').trigger('click')
     await wrapper.find('[data-testid="sidebar-search"]').trigger('click')
     await wrapper.find('[data-testid="sidebar-settings"]').trigger('click')
-    wrapper.findComponent(SessionList).vm.$emit('select', baseProps().sessions[0])
-    wrapper.findComponent(SessionList).vm.$emit('rename', 1, '新名称')
-    wrapper.findComponent(SessionList).vm.$emit('delete', 2)
+
+    const list = wrapper.findComponent(SessionList)
+    list.vm.$emit('select', SESSIONS[0])
+    list.vm.$emit('delete', 2)
+    list.vm.$emit('reorder', [2, 1])
+
     expect(wrapper.emitted('new-chat')).toHaveLength(1)
     expect(wrapper.emitted('search-chat')).toHaveLength(1)
     expect(wrapper.emitted('open-settings')).toHaveLength(1)
-    expect(wrapper.emitted('select-session')[0]).toEqual([baseProps().sessions[0]])
-    expect(wrapper.emitted('rename-session')[0]).toEqual([1, '新名称'])
+    expect(wrapper.emitted('select-session')[0]).toEqual([SESSIONS[0]])
     expect(wrapper.emitted('delete-session')[0]).toEqual([2])
+    expect(wrapper.emitted('reorder')[0]).toEqual([[2, 1]])
+    expect(wrapper.emitted('rename-session')).toBeUndefined()
+    expect(wrapper.find('.more-btn').exists()).toBe(false)
   })
 
-  it('shows a settings entry instead of an account footer', () => {
-    const wrapper = mount(SideBar, { props: baseProps() })
+  it('lays the top position out as one compact bar with settings last', async () => {
+    const wrapper = mount(SideBar, { props: { ...baseProps(), pinned: true, position: 'top' } })
+    const aside = wrapper.find('aside')
+    expect(aside.attributes('data-position')).toBe('top')
+    expect(aside.classes()).toContain('top')
+    expect(aside.classes()).not.toContain('left')
+    expect(wrapper.find('.brand-logo').exists()).toBe(true)
+    expect(wrapper.find('.brand-name').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sidebar-autohide"]').exists()).toBe(false)
+
     const settings = wrapper.find('[data-testid="sidebar-settings"]')
-    expect(settings.attributes('aria-label')).toBe('设置')
-    expect(settings.text()).toBe('设置')
-    expect(wrapper.find('.user-footer').exists()).toBe(false)
+    expect(settings.element.closest('.trailing')).not.toBeNull()
+    const newChat = wrapper.find('[data-testid="sidebar-new-chat"]')
+    const search = wrapper.find('[data-testid="sidebar-search"]')
+    // The parent's Ctrl+B focuses the first enabled button: it must be new-session.
+    expect(wrapper.findAll('button')[0].attributes('data-testid')).toBe('sidebar-new-chat')
+    expect(newChat.element.compareDocumentPosition(search.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(newChat.element.compareDocumentPosition(wrapper.find('.sessions').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('disables the new-session and row actions while the coordinator is busy', async () => {
-    const wrapper = mount(SideBar, { props: { ...baseProps(), disabled: true } })
-    await wrapper.findAll('.action-row')[0].trigger('click')
+  it('shows the empty hint and disables new-chat while busy', async () => {
+    const wrapper = mount(SideBar, { props: { ...baseProps(), disabled: true, sessions: [] } })
+    await wrapper.find('[data-testid="sidebar-new-chat"]').trigger('click')
     expect(wrapper.emitted('new-chat')).toBeUndefined()
-    const list = wrapper.findComponent(SessionList)
-    await list.findAll('.row')[0].trigger('click')
-    expect(wrapper.emitted('select-session')).toBeUndefined()
-    expect(list.find('.more-btn').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('暂无会话')
   })
 })
 
 describe('SessionList', () => {
-  const sessions = () => coordinatorState.state.snapshot.sessions
+  const sessions = () => SESSIONS.map((session) => ({ ...session }))
 
   function mountList(extra = {}) {
     return mount(SessionList, {
@@ -235,125 +337,113 @@ describe('SessionList', () => {
     })
   }
 
-  const menuLabels = () => [...document.querySelectorAll('.n-dropdown-option-body__label')]
-  const optionTexts = () => menuLabels().map((label) => label.textContent.trim())
-  const optionByText = (text) => menuLabels().find((label) => label.textContent.trim() === text)
-  const moreButtons = (wrapper) => wrapper.findAll('.more-btn')
-  const renameInput = (wrapper) => wrapper.find('input[aria-label="会话名称"]')
+  const mainButtons = (wrapper) => wrapper.findAll('.session-tab-main')
+  const closeButtons = (wrapper) => wrapper.findAll('.session-close')
 
-  async function openMenu(wrapper, index) {
-    await moreButtons(wrapper)[index].trigger('click')
-    await flushPromises()
-  }
-
-  async function clickOption(text) {
-    const label = optionByText(text)
-    expect(label, `menu option ${text}`).toBeTruthy()
-    // naive-ui attaches the click handler on the option body
-    label.closest('.n-dropdown-option-body').click()
-    await flushPromises()
-  }
-
-  async function pick(wrapper, index, text) {
-    await openMenu(wrapper, index)
-    await clickOption(text)
-  }
-
-  it('selects a session by clicking its row', async () => {
+  it('renders one tab per courseware with its format icon and title', () => {
     const wrapper = mountList()
-    const rows = wrapper.findAll('.row')
-    expect(rows).toHaveLength(2)
-    expect(rows[0].classes()).toContain('active')
-
-    await rows[1].trigger('click')
-    expect(wrapper.emitted('select')).toEqual([[sessions()[1]]])
+    const tabs = wrapper.findAll('.session-tab')
+    expect(tabs).toHaveLength(2)
+    expect(tabs[0].classes()).toContain('active')
+    expect(tabs[0].find('.session-kind').exists()).toBe(true)
+    expect(tabs[0].text()).toContain('甲.pdf')
+    expect(tabs[1].text()).toContain('乙.pptx')
+    expect(mainButtons(wrapper)[0].attributes('aria-selected')).toBe('true')
+    expect(mainButtons(wrapper)[1].attributes('aria-selected')).toBe('false')
+    expect(wrapper.find('.more-btn').exists()).toBe(false)
   })
 
-  it('does not select while the list is disabled', async () => {
+  it('selects a session from its tab', async () => {
+    const wrapper = mountList()
+    await mainButtons(wrapper)[1].trigger('click')
+    expect(wrapper.emitted('select')).toEqual([[SESSIONS[1]]])
+  })
+
+  it('does not select or close while disabled', async () => {
     const wrapper = mountList({ disabled: true })
-    await wrapper.findAll('.row')[1].trigger('click')
+    await mainButtons(wrapper)[1].trigger('click')
+    await closeButtons(wrapper)[1].trigger('click')
     expect(wrapper.emitted('select')).toBeUndefined()
-    expect(moreButtons(wrapper)[0].attributes('disabled')).toBeDefined()
-  })
-
-  it('offers rename and the first delete step in the row menu', async () => {
-    const wrapper = mountList()
-    await openMenu(wrapper, 0)
-    expect(wrapper.emitted('menu-change').at(-1)).toEqual([true])
-    expect(optionTexts()).toEqual(['修改名称', '删除会话'])
-
-    await clickOption('删除会话')
-    expect(optionTexts()).toEqual(['修改名称', '确认删除'])
     expect(wrapper.emitted('delete')).toBeUndefined()
+    expect(closeButtons(wrapper)[0].attributes('disabled')).toBeDefined()
   })
 
-  it('renames inline on Enter with the trimmed title', async () => {
-    const wrapper = mountList()
-    await pick(wrapper, 0, '修改名称')
-    const input = renameInput(wrapper)
-    expect(input.exists()).toBe(true)
-    expect(input.element.value).toBe('甲')
-
-    await input.setValue('  新名称  ')
-    await input.trigger('keydown', { key: 'Enter' })
-    await flushPromises()
-    expect(wrapper.emitted('rename')).toEqual([[1, '新名称']])
-    expect(renameInput(wrapper).exists()).toBe(false)
-    expect(wrapper.emitted('menu-change').at(-1)).toEqual([false])
+  it('closes a session without messages in one click, even the last one', async () => {
+    const wrapper = mountList({ sessions: [SESSIONS[1]], activeSessionId: 2 })
+    await closeButtons(wrapper)[0].trigger('click')
+    expect(wrapper.emitted('delete')).toEqual([[2]])
+    expect(wrapper.emitted('confirm-change')).toBeUndefined()
   })
 
-  it('renames on blur but keeps the title when it did not change', async () => {
+  it('turns × into a trash can and deletes only on the second click', async () => {
     const wrapper = mountList()
-    await pick(wrapper, 0, '修改名称')
-    await renameInput(wrapper).setValue('  乙  ')
-    await renameInput(wrapper).trigger('blur')
-    await flushPromises()
-    expect(wrapper.emitted('rename')).toEqual([[1, '乙']])
+    await closeButtons(wrapper)[0].trigger('click')
+    expect(wrapper.findAll('.session-tab')[0].classes()).toContain('confirming')
+    expect(wrapper.emitted('confirm-change').at(-1)).toEqual([true])
+    expect(wrapper.emitted('delete')).toBeUndefined()
 
-    await pick(wrapper, 0, '修改名称')
-    await renameInput(wrapper).setValue('甲')
-    await renameInput(wrapper).trigger('blur')
-    await flushPromises()
-    expect(wrapper.emitted('rename')).toHaveLength(1)
-  })
-
-  it('cancels a rename on Escape and ignores an empty title', async () => {
-    const wrapper = mountList()
-    await pick(wrapper, 0, '修改名称')
-    await renameInput(wrapper).setValue('未保存')
-    await renameInput(wrapper).trigger('keydown', { key: 'Escape' })
-    await flushPromises()
-    expect(wrapper.emitted('rename')).toBeUndefined()
-    expect(renameInput(wrapper).exists()).toBe(false)
-
-    await pick(wrapper, 0, '修改名称')
-    await renameInput(wrapper).setValue('   ')
-    await renameInput(wrapper).trigger('blur')
-    await flushPromises()
-    expect(wrapper.emitted('rename')).toBeUndefined()
-    expect(renameInput(wrapper).exists()).toBe(false)
-  })
-
-  it('deletes only after the second click in the same menu', async () => {
-    const wrapper = mountList()
-    await pick(wrapper, 0, '删除会话')
-    // The first click only enters the confirmation step and keeps the menu open.
-    expect(optionTexts()).toEqual(['修改名称', '确认删除'])
-
-    await clickOption('确认删除')
+    await closeButtons(wrapper)[0].trigger('click')
     expect(wrapper.emitted('delete')).toEqual([[1]])
-    expect(optionTexts()).toHaveLength(0)
-    expect(wrapper.emitted('menu-change').at(-1)).toEqual([false])
+    expect(wrapper.emitted('confirm-change').at(-1)).toEqual([false])
+    expect(wrapper.findAll('.session-tab')[0].classes()).not.toContain('confirming')
   })
 
-  it('resets the pending delete when the menu switches rows', async () => {
+  it('cancels the confirming step on mouseleave and on blur', async () => {
     const wrapper = mountList()
-    await pick(wrapper, 0, '删除会话')
-    expect(optionTexts()).toEqual(['修改名称', '确认删除'])
+    await closeButtons(wrapper)[0].trigger('click')
+    await wrapper.findAll('.session-tab')[0].trigger('mouseleave')
+    expect(wrapper.findAll('.session-tab')[0].classes()).not.toContain('confirming')
+    expect(wrapper.emitted('confirm-change').at(-1)).toEqual([false])
 
-    await openMenu(wrapper, 1)
-    expect(optionTexts()).toEqual(['修改名称', '删除会话'])
+    await closeButtons(wrapper)[0].trigger('click')
+    expect(wrapper.findAll('.session-tab')[0].classes()).toContain('confirming')
+    await closeButtons(wrapper)[0].trigger('blur')
+    expect(wrapper.findAll('.session-tab')[0].classes()).not.toContain('confirming')
     expect(wrapper.emitted('delete')).toBeUndefined()
+  })
+
+  it('reorders by dragging a tab onto another', async () => {
+    const wrapper = mountList()
+    const tabs = wrapper.findAll('.session-tab')
+    const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' }
+    await tabs[0].trigger('dragstart', { dataTransfer })
+    expect(wrapper.emitted('drag-change').at(-1)).toEqual([true])
+    await tabs[1].trigger('dragover', { dataTransfer })
+    await tabs[1].trigger('drop', { dataTransfer })
+    expect(wrapper.emitted('reorder')[0]).toEqual([[2, 1]])
+    expect(wrapper.emitted('drag-change').at(-1)).toEqual([false])
+  })
+
+  it('moves focus with arrows and reorders with Alt+arrows', async () => {
+    const wrapper = mountList()
+    const first = mainButtons(wrapper)[0]
+    first.element.focus()
+    expect(document.activeElement).toBe(first.element)
+
+    await first.trigger('keydown', { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(mainButtons(wrapper)[1].element)
+
+    await mainButtons(wrapper)[1].trigger('keydown', { key: 'ArrowUp', altKey: true })
+    expect(wrapper.emitted('reorder')[0]).toEqual([[2, 1]])
+  })
+
+  it('uses a horizontal tablist in the top position', async () => {
+    const wrapper = mountList({ position: 'top' })
+    const list = wrapper.find('[role="tablist"]')
+    expect(list.classes()).toContain('position-top')
+    expect(list.attributes('aria-orientation')).toBe('horizontal')
+    expect(mainButtons(wrapper)[0].attributes('tabindex')).toBe('0')
+    expect(mainButtons(wrapper)[1].attributes('tabindex')).toBe('-1')
+
+    mainButtons(wrapper)[0].element.focus()
+    await mainButtons(wrapper)[0].trigger('keydown', { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(mainButtons(wrapper)[1].element)
+  })
+
+  it('keeps an activated tab keyboard reachable when nothing is open', () => {
+    const wrapper = mountList({ activeSessionId: null })
+    expect(mainButtons(wrapper)[0].attributes('tabindex')).toBe('0')
+    expect(mainButtons(wrapper)[1].attributes('tabindex')).toBe('-1')
   })
 })
 
@@ -365,20 +455,26 @@ describe('MainPage shell', () => {
     })
   }
 
-  it('reserves 64px collapsed and 240px pinned for the sidebar slot', async () => {
+  it('gives the sidebar no slot until pinned and follows the position setting', async () => {
     const wrapper = mountMain()
     await flushPromises()
-    const slot = wrapper.find('[data-testid="sidebar-slot"]')
-    expect(slot.attributes('style')).toContain('width: 64px')
+    const sidebar = () => wrapper.findComponent(SideBar)
+    expect(sidebar().props('pinned')).toBe(false)
+    expect(sidebar().props('position')).toBe('left')
+    expect(wrapper.find('[data-testid="sidebar-slot"]').attributes('style')).toContain('width: 0px')
 
     coordinatorState.setSnapshot({ sidebarPinned: true })
     await nextTick()
+    expect(sidebar().props('pinned')).toBe(true)
     expect(wrapper.find('[data-testid="sidebar-slot"]').attributes('style')).toContain('width: 240px')
 
-    await wrapper.find('.logo-btn').trigger('click')
-    expect(coordinator.setPinned).toHaveBeenCalledWith(true)
-    await wrapper.find('.collapse-btn').trigger('click')
+    await wrapper.find('[data-testid="sidebar-autohide"]').trigger('click')
     expect(coordinator.setPinned).toHaveBeenCalledWith(false)
+
+    coordinatorState.setSnapshot({ sidebarPosition: 'top' })
+    await nextTick()
+    expect(sidebar().props('position')).toBe('top')
+    expect(wrapper.find('[data-testid="sidebar-slot"]').attributes('style')).toContain('52px')
     wrapper.unmount()
   })
 
@@ -394,7 +490,7 @@ describe('MainPage shell', () => {
     expect(coordinator.close).toHaveBeenCalledTimes(1)
   })
 
-  it('returns to the default page when the routed session cannot be opened', async () => {
+  it('opens the active session when the routed one cannot be opened', async () => {
     coordinator.open.mockResolvedValue(false)
     routeState.route.name = 'read'
     routeState.route.params = { sessionId: '404' }
@@ -402,62 +498,50 @@ describe('MainPage shell', () => {
     await flushPromises()
     expect(coordinator.open).toHaveBeenCalledWith('404')
     expect(mocks.message.error).toHaveBeenCalled()
-    expect(mocks.router.replace).toHaveBeenCalledWith('/')
+    expect(mocks.router.replace).toHaveBeenCalledWith('/read/1')
     wrapper.unmount()
   })
 
-  it('routes new-session back to / and a session row to /read/<id>', async () => {
+  it('routes new-session back to / and a courseware tab to /read/<id>', async () => {
     routeState.route.name = 'read'
     routeState.route.params = { sessionId: '1' }
     const wrapper = mountMain()
     await flushPromises()
 
-    await wrapper.findAll('.action-row')[0].trigger('click')
+    await wrapper.find('[data-testid="sidebar-new-chat"]').trigger('click')
     expect(mocks.router.push).toHaveBeenCalledWith('/')
 
     mocks.router.push.mockClear()
-    await wrapper.findAll('[data-testid="session-row"]')[1].trigger('click')
+    await wrapper.findAll('.session-tab-main')[1].trigger('click')
     await flushPromises()
     expect(mocks.router.push).toHaveBeenCalledWith('/read/2')
     wrapper.unmount()
   })
 
-  it('renames and deletes sessions through the sidebar menus', async () => {
+  it('closes a session through the tabs after the confirming click and opens the neighbour', async () => {
     const wrapper = mountMain()
     await flushPromises()
 
-    const more = () => document.querySelectorAll('.more-btn')
-    const optionByText = (text) => [...document.querySelectorAll('.n-dropdown-option-body__label')]
-      .find((label) => label.textContent.trim() === text)
-    const clickOption = async (text) => {
-      const label = optionByText(text)
-      expect(label, `menu option ${text}`).toBeTruthy()
-      label.closest('.n-dropdown-option-body').click()
-      await flushPromises()
-    }
-
-    await more()[0].click()
-    await flushPromises()
-    await clickOption('修改名称')
-    const input = document.querySelector('input[aria-label="会话名称"]')
-    expect(input).not.toBeNull()
-    input.value = '改名'
-    input.dispatchEvent(new Event('input'))
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    await flushPromises()
-    expect(coordinator.rename).toHaveBeenCalledWith(1, '改名')
-
     coordinator.remove.mockResolvedValue(true)
-    await more()[0].click()
+    await wrapper.findAll('[data-testid="session-close"]')[0].trigger('click')
+    expect(coordinator.remove).not.toHaveBeenCalled()
+    await wrapper.findAll('[data-testid="session-close"]')[0].trigger('click')
     await flushPromises()
-    await clickOption('删除会话')
-    await clickOption('确认删除')
     expect(coordinator.remove).toHaveBeenCalledWith(1)
-    expect(mocks.router.replace).toHaveBeenCalledWith('/')
+    expect(mocks.router.replace).toHaveBeenCalledWith('/read/2')
     wrapper.unmount()
   })
 
-  it('opens the settings modal from the sidebar footer entry', async () => {
+  it('persists a tab reorder through the coordinator', async () => {
+    const wrapper = mountMain()
+    await flushPromises()
+    wrapper.findComponent(SessionList).vm.$emit('reorder', [2, 1])
+    await flushPromises()
+    expect(coordinator.reorder).toHaveBeenCalledWith([2, 1])
+    wrapper.unmount()
+  })
+
+  it('opens the settings modal from the sidebar entry', async () => {
     const wrapper = mountMain()
     await flushPromises()
     expect(wrapper.findComponent(UserSettingsModal).props('show')).toBe(false)

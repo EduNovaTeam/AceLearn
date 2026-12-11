@@ -289,11 +289,11 @@ describe('UserSettingsModal', () => {
     await flushPromises()
     expect(mocks.save).toHaveBeenLastCalledWith({ reading: { showChat: false } })
 
-    // 「翻译时过滤公式」默认关闭，开启后保存（BETA）。
-    expect(switches['settings-reading-filterFormula'].props('value')).toBe(false)
-    switches['settings-reading-filterFormula'].vm.$emit('update:value', true)
+    expect(wrapper.find('[data-testid="settings-beta-formula"]').exists()).toBe(false)
+    expect(switches['settings-reading-filterFormula'].props('value')).toBe(true)
+    switches['settings-reading-filterFormula'].vm.$emit('update:value', false)
     await flushPromises()
-    expect(mocks.save).toHaveBeenLastCalledWith({ reading: { filterFormula: true } })
+    expect(mocks.save).toHaveBeenLastCalledWith({ reading: { filterFormula: false } })
 
     const depth = wrapper.findAllComponents(NSelect).find(item => item.attributes('data-testid') === 'settings-reading-markdownHeadingDepth')
     expect(depth.props('value')).toBe(3)

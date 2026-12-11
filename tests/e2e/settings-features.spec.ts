@@ -22,7 +22,7 @@ test('formula filter persists and turning it on restores a previously translated
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByTestId('settings-tab-reading').click();
   await expect(page.locator('.setting-title').filter({ hasText: '翻译过滤公式' })).toBeVisible();
-  await expect(page.getByTestId('settings-beta-formula')).toHaveText('BETA');
+  await expect(page.getByTestId('settings-beta-formula')).toHaveCount(0);
   await page.getByTestId('settings-reading-filterFormula').click();
   await expect.poll(async () => (await (await page.request.get('/api/settings')).json()).settings.reading.filterFormula).toBe(true);
   await page.keyboard.press('Escape');
@@ -34,6 +34,7 @@ test('formula filter persists and turning it on restores a previously translated
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByTestId('settings-tab-reading').click();
   await expect(page.getByTestId('settings-reading-filterFormula')).toHaveAttribute('aria-checked', 'true');
+  await page.screenshot({ path: 'test-results/formula-filter-enabled.png', fullPage: true });
 });
 
 test('profile and memory chunks fold independently without affecting memory switches', async ({ page }) => {

@@ -1,64 +1,85 @@
 <!--
   SessionList.vue
   ---------------
-  Renders the learning sessions from the
-  SessionCoordinator snapshot. Click emits `select(session)` (the page routes to
-  /read/<id>). Each row shows a three-dot "more" button on hover; the dropdown
-  holds 「修改名称」 (inline rename: Enter / blur saves, Esc cancels) and the
-  two-step delete (「删除会话」 turns into 「确认删除」 in the danger colour,
-  a second click deletes).
+  The courseware tabs (one tab per learning session) owned by the sidebar.
+  Each tab shows the courseware format icon, its title, the active state and a
+  close button; the list scrolls when it overflows (down in `left`, sideways in
+  `top`). Clicking a tab emits `select(session)` and the page routes to
+  /read/<id>.
+
+  Closing never touches the original file on disk — it deletes the session
+  (its explanations and chat). A session without any message closes in one
+  click; once it has messages (server `used`), the × turns into a trash can on
+  the first click and only the second click deletes it, as in the chat tabs.
+  Moving the pointer off the tab or moving focus away cancels that second step.
+
+  Tabs can be reordered by dragging, or with Alt+←/→ (top) / Alt+↑/↓ (left);
+  arrows alone move focus. The list's close-confirm and drag states are
+  reported to SideBar through `confirm-change` / `drag-change` so it does not
+  collapse while one is in progress.
 -->
 <template>
-  <div class="session-list">
+  <div
+    ref="scroller"
+    class="session-list"
+    :class="`position-${position}`"
+    role="tablist"
+    :aria-orientation="position === 'top' ? 'horizontal' : 'vertical'"
+    :aria-label="t('nav.tabsLabel')"
+    :aria-description="t('nav.reorderHint')"
+    data-testid="session-tabs"
+    @wheel="onWheel"
+  >
     <div
-      v-for="s in sessions"
-      :key="s.id"
-      class="row"
-      :class="{ active: activeSessionId === s.id, disabled }"
+      v-for="(session, index) in sessions"
+      :key="session.id"
+      class="session-tab"
+      :class="{
+        active: session.id === activeSessionId,
+        confirming: confirmId === session.id,
+        dragging: dragId === session.id,
+        'drag-over': dragOverId === session.id,
+        disabled,
+      }"
       data-testid="session-row"
-      @click="onClick(s)"
+      :data-session-id="session.id"
+      :draggable="!disabled && sessions.length > 1 ? 'true' : 'false'"
+      @dragstart="onDragStart($event, session)"
+      @dragover="onDragOver($event, session)"
+      @drop="onDrop($event, session)"
+      @dragend="onDragEnd"
+      @mouseleave="cancelConfirm(session.id)"
+      @focusout="onFocusOut($event, session)"
     >
-      <!-- Title or inline rename input -->
-      <template v-if="editingId === s.id">
-        <n-input
-          ref="renameInput"
-          v-model:value="editingTitle"
-          size="tiny"
-          class="rename-input"
-          :maxlength="TITLE_MAX"
-          :input-props="{ 'aria-label': t('session.titleAria') }"
-          @keydown.enter.prevent="commitRename(s.id)"
-          @keydown.escape.prevent="cancelRename"
-          @blur="commitRename(s.id)"
-          @click.stop
-        />
-      </template>
-      <template v-else>
-        <span class="title">{{ displayTitle(s) || t('nav.sessionNumber', { id: s.id }) }}</span>
-      </template>
-
-      <!-- Three-dot more button (visible on row hover) -->
-      <n-dropdown
-        trigger="manual"
-        :show="openMenuId === s.id"
-        :options="menuOptions"
-        placement="bottom-start"
-        :show-arrow="false"
-        @select="(key) => onMenuSelect(key, s)"
-        @clickoutside="onMenuClickOutside"
+      <button
+        type="button"
+        role="tab"
+        class="session-tab-main"
+        :aria-selected="session.id === activeSessionId"
+        :tabindex="tabIndexFor(session, index)"
+        :title="titleOf(session)"
+        :disabled="disabled"
+        @click="emit('select', session)"
+        @keydown="onKeyDown($event, index)"
       >
-        <n-button
-          quaternary
-          size="tiny"
-          class="more-btn"
-          :aria-label="t('nav.sessionActions')"
-          :class="{ 'always-show': openMenuId === s.id }"
-          :disabled="disabled"
-          @click.stop="toggleMenu(s.id)"
-        >
-          <template #icon><n-icon :size="16" :component="EllipsisHorizontalOutline" /></template>
-        </n-button>
-      </n-dropdown>
+        <span class="session-kind" aria-hidden="true">
+          <n-icon :size="15" :component="kindIcon(session.fileType)" />
+        </span>
+        <span class="session-title">{{ titleOf(session) }}</span>
+      </button>
+      <button
+        type="button"
+        class="session-close"
+        data-testid="session-close"
+        :disabled="disabled"
+        :aria-label="confirmId === session.id ? t('nav.confirmCloseSession') : t('nav.closeSession')"
+        :title="confirmId === session.id ? t('nav.confirmCloseSession') : t('nav.closeSession')"
+        @click.stop="onClose(session)"
+        @blur="cancelConfirm(session.id)"
+        @keydown.escape="cancelConfirm(session.id)"
+      >
+        <n-icon :size="14" :component="confirmId === session.id ? TrashOutline : CloseOutline" />
+      </button>
     </div>
 
     <div v-if="!sessions.length" class="empty-hint">{{ emptyHint || t('nav.noSessions') }}</div>
@@ -67,172 +88,346 @@
 
 <script setup>
 import { t } from '@/i18n/Index.js'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { NButton, NDropdown, NIcon, NInput } from 'naive-ui'
-import { EllipsisHorizontalOutline } from '@vicons/ionicons5'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NIcon } from 'naive-ui'
+import {
+  CloseOutline,
+  DocumentOutline,
+  DocumentTextOutline,
+  EaselOutline,
+  LogoMarkdown,
+  TrashOutline,
+} from '@vicons/ionicons5'
+
+/** A little room around the revealed tab, like the chat tabs keep at an edge. */
+const FADE = 24
+const KIND_ICONS = {
+  pdf: DocumentTextOutline,
+  pptx: EaselOutline,
+  docx: DocumentOutline,
+  md: LogoMarkdown,
+}
 
 const props = defineProps({
+  /** [{ id, title, fileType, used }] — `used` = the session has messages (closing it deletes them). */
   sessions: { type: Array, default: () => [] },
   activeSessionId: { type: [Number, String, null], default: null },
   disabled: { type: Boolean, default: false },
   emptyHint: { type: String, default: '' },
+  /** `left` = vertical list; `top` = horizontal tab strip. */
+  position: { type: String, default: 'left', validator: (value) => ['left', 'top'].includes(value) },
 })
-const emit = defineEmits(['select', 'delete', 'rename', 'menu-change'])
+const emit = defineEmits(['select', 'delete', 'reorder', 'confirm-change', 'drag-change'])
 
-const TITLE_MAX = 80
-const openMenuId = ref(null)
-const editingId = ref(null)
-const editingTitle = ref('')
-const renameInput = ref(null)
-// 删除需二次确认：首次点「删除会话」变为「确认删除」（警示色），
-// 再点一次才真的删。菜单关闭或切到别的行时重置。
-const pendingDeleteId = ref(null)
+const scroller = ref(null)
+/** Tab whose close is waiting for the confirming second click. */
+const confirmId = ref(null)
+const dragId = ref(null)
+const dragOverId = ref(null)
+const horizontal = computed(() => props.position === 'top')
+const hasActive = computed(() => props.sessions.some(session => session.id === props.activeSessionId))
 
-// 三点菜单由 n-dropdown 挂到 body 上：指针移进菜单就离开了侧边栏，SideBar 的
-// mouseleave 会把 hover 展开态收回去（菜单还开着，侧边栏却塌回 64px）。
-// 把开合状态报给 SideBar，由它在菜单存续期间忽略 mouseleave；行内重命名同样要保持
-// 展开，否则输入框随侧栏收起而不可见。
-const holdsSidebar = computed(() => openMenuId.value !== null || editingId.value !== null)
-watch(holdsSidebar, (held) => emit('menu-change', held))
-
-const menuOptions = computed(() => [
-  { label: t('nav.renameSession'), key: 'rename' },
-  pendingDeleteId.value !== null
-    ? {
-        label: t('nav.confirmDelete'),
-        // 与首次点击用不同 key：同一 key 连续两次 select 未必都触发
-        key: 'delete-confirm',
-        // 警示色走主题 token，不硬编码
-        props: { style: 'color: var(--nw-danger);' },
-      }
-    : { label: t('nav.deleteSession'), key: 'delete' },
-])
-
-function displayTitle(session) {
-  return String(session?.title || '')
+function kindIcon(kind) {
+  return KIND_ICONS[kind] ?? DocumentOutline
+}
+function titleOf(session) {
+  return String(session?.title || '') || t('nav.untitledSession')
+}
+/** Roving tabindex: the open tab, or the first one when nothing is open. */
+function tabIndexFor(session, index) {
+  return session.id === props.activeSessionId || (!hasActive.value && index === 0) ? 0 : -1
 }
 
-function onClick(session) {
-  if (props.disabled || editingId.value !== null) return
-  emit('select', session)
+// ── close (two steps once the session has messages) ──────────────────────
+function setConfirm(id) {
+  if (confirmId.value === id) return
+  confirmId.value = id
+  emit('confirm-change', id !== null)
 }
-
-function onMenuClickOutside() {
-  openMenuId.value = null
-  pendingDeleteId.value = null
+function cancelConfirm(id) {
+  if (confirmId.value === id) setConfirm(null)
 }
-
-function toggleMenu(id) {
+function onFocusOut(event, session) {
+  const next = event.relatedTarget
+  if (next && event.currentTarget.contains(next)) return
+  cancelConfirm(session.id)
+}
+function onClose(session) {
   if (props.disabled) return
-  openMenuId.value = openMenuId.value === id ? null : id
-  // 换行或关闭菜单都撤销待确认状态，避免「在 A 行点了删除、到 B 行直接生效」
-  pendingDeleteId.value = null
+  if (session.used && confirmId.value !== session.id) {
+    setConfirm(session.id)
+    return
+  }
+  setConfirm(null)
+  emit('delete', session.id)
 }
 
-async function onMenuSelect(key, session) {
-  // 'delete' 只是进入待确认，不关菜单；其余（含 delete-confirm）自行处理
-  if (key !== 'delete') openMenuId.value = null
-  if (key === 'rename') {
-    pendingDeleteId.value = null
-    editingId.value = session.id
-    editingTitle.value = displayTitle(session) || t('nav.sessionNumber', { id: session.id })
-    await nextTick()
-    // renameInput is an array when inside v-for
-    const input = Array.isArray(renameInput.value) ? renameInput.value[0] : renameInput.value
-    input?.focus()
-    input?.select()
-  } else if (key === 'delete') {
-    // 第一次：进入待确认，菜单保持打开
-    pendingDeleteId.value = session.id
-    openMenuId.value = session.id
-  } else if (key === 'delete-confirm') {
-    pendingDeleteId.value = null
-    emit('delete', session.id)
+// ── drag reorder ─────────────────────────────────────────────────────────
+function onDragStart(event, session) {
+  if (props.disabled || props.sessions.length < 2) {
+    event.preventDefault()
+    return
+  }
+  dragId.value = session.id
+  emit('drag-change', true)
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', String(session.id))
   }
 }
-
-function commitRename(id) {
-  if (editingId.value !== id) return
-  const title = editingTitle.value.trim()
-  editingId.value = null
-  if (!title) return
-  const session = props.sessions.find((s) => s.id === id)
-  if (session && session.title !== title) emit('rename', id, title.slice(0, TITLE_MAX))
+function onDragOver(event, session) {
+  if (!dragId.value || dragId.value === session.id) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dragOverId.value = session.id
+}
+function onDrop(event, session) {
+  event.preventDefault()
+  const from = props.sessions.findIndex(item => item.id === dragId.value)
+  const to = props.sessions.findIndex(item => item.id === session.id)
+  finishDrag()
+  if (from < 0 || to < 0 || from === to) return
+  const ids = props.sessions.map(item => item.id)
+  const [moved] = ids.splice(from, 1)
+  ids.splice(to, 0, moved)
+  emit('reorder', ids)
+  focusSession(moved)
+}
+function onDragEnd() {
+  finishDrag()
+}
+function finishDrag() {
+  if (dragId.value === null && dragOverId.value === null) return
+  dragId.value = null
+  dragOverId.value = null
+  emit('drag-change', false)
 }
 
-function cancelRename() {
-  editingId.value = null
+// ── keyboard (arrows move focus, Alt+arrows move the tab) ────────────────
+function onKeyDown(event, index) {
+  const session = props.sessions[index]
+  if (!session || props.disabled) return
+  if (event.key === 'Escape') {
+    cancelConfirm(session.id)
+    return
+  }
+  const forward = horizontal.value ? 'ArrowRight' : 'ArrowDown'
+  const backward = horizontal.value ? 'ArrowLeft' : 'ArrowUp'
+  if (event.key !== forward && event.key !== backward) return
+  event.preventDefault()
+  const delta = event.key === forward ? 1 : -1
+  const target = index + delta
+  if (target < 0 || target >= props.sessions.length) return
+  if (!event.altKey) {
+    focusSession(props.sessions[target].id)
+    return
+  }
+  const ids = props.sessions.map(item => item.id)
+  const [moved] = ids.splice(index, 1)
+  ids.splice(target, 0, moved)
+  emit('reorder', ids)
+  void nextTick(() => focusSession(session.id))
 }
 
-defineExpose({ menuOptions, onMenuSelect, commitRename, cancelRename })
+// ── overflow scrolling ───────────────────────────────────────────────────
+/** A vertical wheel scrolls the top bar's tabs sideways while they overflow. */
+function onWheel(event) {
+  const element = scroller.value
+  if (!element || !horizontal.value) return
+  if (element.scrollWidth <= element.clientWidth || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return
+  event.preventDefault()
+  element.scrollLeft += event.deltaY
+}
+function focusSession(id) {
+  const element = scroller.value
+  const tab = element?.querySelector(`[data-session-id="${id}"] .session-tab-main`)
+  tab?.focus({ preventScroll: true })
+  if (tab) reveal(tab.closest('.session-tab'))
+}
+/** Scrolls a tab into view inside the list only (scrollIntoView would also move the page). */
+function reveal(tab) {
+  const element = scroller.value
+  if (!element || !tab) return
+  const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+  if (horizontal.value) {
+    if (element.scrollWidth <= element.clientWidth) return
+    const left = Math.max(0, tab.offsetLeft - FADE)
+    const right = tab.offsetLeft + tab.offsetWidth + FADE
+    if (left < element.scrollLeft) element.scrollTo({ left, behavior })
+    else if (right > element.scrollLeft + element.clientWidth) element.scrollTo({ left: right - element.clientWidth, behavior })
+    return
+  }
+  if (element.scrollHeight <= element.clientHeight) return
+  const top = Math.max(0, tab.offsetTop - FADE)
+  const bottom = tab.offsetTop + tab.offsetHeight + FADE
+  if (top < element.scrollTop) element.scrollTo({ top, behavior })
+  else if (bottom > element.scrollTop + element.clientHeight) element.scrollTo({ top: bottom - element.clientHeight, behavior })
+}
+function revealActive() {
+  void nextTick(() => {
+    const element = scroller.value
+    const tab = element?.querySelector('.session-tab.active')
+    if (tab) reveal(tab)
+  })
+}
 
-onBeforeUnmount(() => {
-  // 卸载时菜单随组件一起销毁，别让 SideBar 一直以为菜单还开着。
-  if (holdsSidebar.value) emit('menu-change', false)
+// Drop a pending close for a tab that is gone, and keep the active tab visible.
+watch(() => props.sessions.map(session => session.id).join('|'), () => {
+  if (confirmId.value !== null && !props.sessions.some(session => session.id === confirmId.value)) setConfirm(null)
+  revealActive()
 })
+watch(() => props.activeSessionId, revealActive)
+watch(() => props.disabled, (disabled) => {
+  if (disabled) {
+    setConfirm(null)
+    finishDrag()
+  }
+})
+
+onMounted(revealActive)
+onBeforeUnmount(() => {
+  if (confirmId.value !== null) emit('confirm-change', false)
+  if (dragId.value !== null || dragOverId.value !== null) emit('drag-change', false)
+})
+
+defineExpose({ reveal })
 </script>
 
 <style scoped>
-.session-list { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; }
-
-.row {
+.session-list {
   position: relative;
   display: flex;
-  align-items: center;
-  gap: 4px;
-  text-align: left;
-  background: transparent;
-  border: none;
-  padding: 6px 8px 6px 12px;
-  border-radius: 6px;
-  font-size: 13px;
-  color: var(--nw-text-primary, #1f2329);
-  cursor: pointer;
-  min-height: 34px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
 }
-.row:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); }
-.row.active {
+.session-list.position-left {
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.session-list.position-top {
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.session-list.position-top::-webkit-scrollbar { display: none; }
+
+.session-tab {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-width: 0;
+  border-radius: 6px;
+  color: var(--nw-text-primary, #1F2329);
+}
+.position-top .session-tab {
+  height: 34px;
+  max-width: 200px;
+  border-radius: 8px;
+}
+.session-tab:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); }
+.session-tab.active {
   background: var(--nw-glass-active-bg, rgba(47, 107, 255, 0.12));
   color: var(--nw-primary, #2F6BFF);
 }
-.row.active:hover {
+.session-tab.active:hover {
   background: var(--nw-glass-active-bg-hover, rgba(47, 107, 255, 0.18));
 }
-.row.disabled { cursor: not-allowed; opacity: 0.6; }
-.row.disabled:hover { background: transparent; }
+.session-tab.disabled { opacity: 0.6; }
+.session-tab.disabled:hover { background: transparent; }
+.session-tab.dragging { opacity: 0.45; }
+.session-tab.confirming { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); }
 
-.title {
-  flex: 1 1 0;
+/* Drop indicator: a line above the target in the vertical list, at its left in the top bar. */
+.position-left .session-tab.drag-over::before,
+.position-top .session-tab.drag-over::before {
+  content: '';
+  position: absolute;
+  background: var(--nw-primary, #2F6BFF);
+  border-radius: 1px;
+}
+.session-tab { position: relative; }
+.position-left .session-tab.drag-over::before { top: -1px; right: 4px; left: 4px; height: 2px; }
+.position-top .session-tab.drag-over::before { top: 4px; bottom: 4px; left: -1px; width: 2px; }
+
+.session-tab-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
-  white-space: nowrap;
+  height: 34px;
+  padding: 0 4px 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.session-tab.active .session-tab-main { font-weight: 600; }
+.session-tab-main:focus-visible,
+.session-close:focus-visible {
+  outline: 2px solid var(--nw-primary, #2F6BFF);
+  outline-offset: -2px;
+}
+.session-kind {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--nw-text-tertiary, #8a94a6);
+}
+.session-tab.active .session-kind { color: var(--nw-primary, #2F6BFF); }
+.session-title {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.rename-input {
-  flex: 1 1 0;
-  min-width: 0;
-  --n-border: 1px solid var(--nw-primary, #2F6BFF) !important;
-  --n-border-radius: 4px !important;
-  font-size: 13px;
-}
-
-.more-btn {
-  flex: 0 0 22px;
+/* The close button keeps its room (hovering never shifts the tabs) and shows
+   on the hovered, open, focused or confirming tab. */
+.session-close {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
   width: 22px;
   height: 22px;
+  margin: 0 6px 0 0;
   padding: 0;
-  color: var(--nw-text-secondary, #5A6470);
-  border-radius: 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nw-text-tertiary, #8a94a6);
+  cursor: pointer;
   opacity: 0;
-  pointer-events: none;
-  transition: opacity 100ms ease;
 }
-.row:hover .more-btn,
-.more-btn.always-show {
-  opacity: 1;
-  pointer-events: auto;
-}
+.session-tab:hover .session-close,
+.session-tab.active .session-close,
+.session-tab:focus-within .session-close,
+.session-tab.confirming .session-close { opacity: 1; }
+.session-close:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.08)); color: var(--nw-text-primary, #1F2329); }
+.session-tab.confirming .session-close { color: var(--nw-danger, #D03050); }
 
-.empty-hint { padding: 6px 12px; font-size: 12px; color: var(--nw-text-tertiary, #8a94a6); }
+.empty-hint {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--nw-text-tertiary, #8a94a6);
+}
+@media (prefers-reduced-motion: reduce) {
+  .session-tab { transition: none; }
+}
 </style>

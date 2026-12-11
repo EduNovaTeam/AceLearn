@@ -1,160 +1,249 @@
+<!--
+  SideBar.vue
+  -----------
+  Courseware tabs and the session chrome, in two layouts:
+
+    left — a 240px column: brand, new session, search, the vertical
+           courseware tabs, then the auto-hide switch and settings at the bottom.
+    top  — a 52px bar: logo, new session and search at the left, horizontal
+           courseware tabs, then settings at the far right. Auto-hide is configured in Settings.
+
+  `pinned` is the auto-hide switch: `false` moves the whole sidebar out of the
+  layout (the page slot is then 0 wide/0 high and the parent owns the edge
+  hotzone and the keyboard shortcut). Hovering, focusing, dragging a tab or
+  confirming a close keeps it open; hover expansion is an overlay
+  (`floating`) so it never squeezes the content. When closed the sidebar is
+  `inert`, so nothing inside it can be reached with Tab.
+
+  The parent owns `pinned` and `hovered`; this component reports what it wants
+  through `update:pinned` (the auto-hide button) and `update:hovered` (pointer
+  enter/leave with a short delay, focus entering/leaving, drag and confirm).
+-->
 <template>
   <aside
+    ref="root"
     class="sidebar glass-surface"
-    :class="[expanded ? 'expanded' : 'collapsed', { pinned, floating: expanded && !pinned }]"
+    data-testid="app-sidebar"
+    :data-position="position"
+    :class="[position, { pinned, floating: !pinned, expanded, hidden: !expanded }]"
     :aria-label="t('nav.sidebarAria')"
+    :aria-hidden="expanded ? undefined : 'true'"
+    :inert="expanded ? undefined : true"
     @mouseenter="onEnter"
     @mouseleave="onLeave"
+    @focusin="onFocusIn"
+    @focusout="onFocusOut"
   >
-    <!-- Top: Logo row (always rendered with same skeleton) -->
-    <div class="row logo-row">
+    <!-- The compact top bar keeps the logo, without the brand name. -->
+    <div class="brand-row">
+      <span class="brand">
+        <img class="brand-logo" src="/logo.svg" :alt="t('common.appName')" />
+        <span v-if="position === 'left'" class="brand-name">{{ t('common.appName') }}</span>
+      </span>
+    </div>
+
+    <div class="primary-actions">
       <button
-        class="icon-slot logo-btn"
+        class="action"
         type="button"
-        :aria-label="t('nav.pinSidebar')"
-        @click="onLogoClick"
+        data-testid="sidebar-new-chat"
+        :aria-label="t('nav.newSession')"
+        :title="t('nav.newSession')"
+        :aria-disabled="disabled ? 'true' : undefined"
+        @click="onNewChat"
       >
-        <img src="/logo.svg" :alt="t('common.appName')" />
+        <span class="icon-slot"><n-icon :size="20" :component="AddOutline" /></span>
+        <span class="action-label">{{ t('nav.newSession') }}</span>
       </button>
-      <span class="label brand-label">{{ t('common.appName') }}</span>
       <button
-        class="trailing-btn collapse-btn"
-        :aria-label="t('nav.collapseSidebar')"
-        :class="{ visible: pinned }"
-        @click="onCollapseClick"
-        tabindex="-1"
+        class="action"
+        type="button"
+        data-testid="sidebar-search"
+        :aria-label="t('nav.search')"
+        :title="t('nav.search')"
+        @click="emit('search-chat')"
       >
-        <n-icon :size="18" :component="ChevronBackOutline" />
+        <span class="icon-slot"><n-icon :size="20" :component="SearchOutline" /></span>
+        <span class="action-label">{{ t('nav.search') }}</span>
       </button>
     </div>
 
-    <!-- New session -->
-    <button
-      class="row action-row"
-      type="button"
-      :aria-label="t('nav.newSession')"
-      :aria-disabled="disabled ? 'true' : undefined"
-      @click="onNewChat"
-    >
-      <span class="icon-slot">
-        <n-icon :size="20" :component="AddOutline" />
-      </span>
-      <span class="label">{{ t('nav.newSession') }}</span>
-    </button>
+    <div class="divider" role="separator" />
 
-    <!-- Search sessions -->
-    <button
-      class="row action-row"
-      type="button"
-      :aria-label="t('nav.search')"
-      data-testid="sidebar-search"
-      @click="emit('search-chat')"
-    >
-      <span class="icon-slot">
-        <n-icon :size="20" :component="SearchOutline" />
-      </span>
-      <span class="label">{{ t('nav.search') }}</span>
-    </button>
-
-    <div class="nav-divider" role="separator" />
-
-    <!-- Recent sessions: visible only in collapsed state; pins the sidebar -->
-    <button class="row action-row recent-only" type="button" @click="onLogoClick">
-      <span class="icon-slot">
-        <n-icon :size="20" :component="TimeOutline" />
-      </span>
-      <span class="label">{{ t('nav.recentSessions') }}</span>
-    </button>
-
-    <!-- History collapsible: visible only in expanded state -->
-    <div class="groups groups-only">
-      <n-collapse
-        :default-expanded-names="['history']"
-        arrow-placement="right"
-      >
-        <n-collapse-item :title="t('nav.history')" name="history">
-          <SessionList
-            :sessions="sessions"
-            :active-session-id="activeSessionId"
-            :disabled="disabled"
-            :empty-hint="t('nav.noSessions')"
-            @select="(session) => emit('select-session', session)"
-            @rename="(id, title) => emit('rename-session', id, title)"
-            @delete="(id) => emit('delete-session', id)"
-            @menu-change="onSessionMenuChange"
-          />
-        </n-collapse-item>
-      </n-collapse>
+    <div class="sessions">
+      <SessionList
+        :sessions="sessions"
+        :active-session-id="activeSessionId"
+        :disabled="disabled"
+        :position="position"
+        :empty-hint="t('nav.noSessions')"
+        @select="(session) => emit('select-session', session)"
+        @delete="(id) => emit('delete-session', id)"
+        @reorder="(ids) => emit('reorder', ids)"
+        @confirm-change="onConfirmChange"
+        @drag-change="onDragChange"
+      />
     </div>
 
-    <div class="spacer" />
-
-    <!-- Bottom: settings entry (single-user app; no account menu) -->
-    <button
-      class="row action-row settings-row"
-      type="button"
-      :aria-label="t('nav.settings')"
-      data-testid="sidebar-settings"
-      @click="emit('open-settings')"
-    >
-      <span class="icon-slot">
-        <n-icon :size="20" :component="SettingsOutline" />
-      </span>
-      <span class="label">{{ t('nav.settings') }}</span>
-    </button>
+    <div class="trailing">
+      <button
+        v-if="position === 'left'"
+        class="icon-btn auto-hide-btn"
+        type="button"
+        data-testid="sidebar-autohide"
+        :aria-label="pinActionLabel"
+        :title="pinActionLabel"
+        @click="onTogglePinned"
+      >
+        <n-icon :size="18" :component="pinned ? EyeOffOutline : PinOutline" />
+      </button>
+      <button
+        class="action settings-action"
+        type="button"
+        data-testid="sidebar-settings"
+        :aria-label="t('nav.settings')"
+        :title="t('nav.settings')"
+        @click="emit('open-settings')"
+      >
+        <span class="icon-slot"><n-icon :size="20" :component="SettingsOutline" /></span>
+        <span class="action-label">{{ t('nav.settings') }}</span>
+      </button>
+    </div>
   </aside>
 </template>
 
 <script setup>
 import { t } from '@/i18n/Index.js'
-import { computed, ref } from 'vue'
-import { NCollapse, NCollapseItem, NIcon } from 'naive-ui'
+import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
+import { NIcon } from 'naive-ui'
 import {
   AddOutline,
   SearchOutline,
   SettingsOutline,
-  TimeOutline,
-  ChevronBackOutline,
+  EyeOffOutline,
+  PinOutline,
 } from '@vicons/ionicons5'
 import SessionList from './SessionList.vue'
 
+/** Delay before a pointer/focus that left the sidebar actually closes it. */
+const HIDE_DELAY = 180
+
 const props = defineProps({
+  /** Auto-hide switch: `false` = the sidebar is out of the layout. */
   pinned: { type: Boolean, default: false },
+  /** Pointer is on the edge hotzone or the sidebar (the parent owns the hotzone). */
   hovered: { type: Boolean, default: false },
   sessions: { type: Array, default: () => [] },
   activeSessionId: { type: [Number, String, null], default: null },
   disabled: { type: Boolean, default: false },
+  /** `left` = 240px column; `top` = one 52px bar. */
+  position: { type: String, default: 'left', validator: (value) => ['left', 'top'].includes(value) },
 })
 const emit = defineEmits([
-  'update:pinned', 'update:hovered', 'new-chat', 'search-chat', 'open-settings', 'select-session', 'rename-session', 'delete-session',
+  'update:pinned', 'update:hovered', 'new-chat', 'search-chat', 'open-settings', 'select-session', 'delete-session', 'reorder',
 ])
 
-const expanded = computed(() => props.pinned || props.hovered)
-// The row dropdown teleports to <body>: moving the pointer into the menu
-// leaves the sidebar, so `mouseleave` would collapse it while the menu is
-// still open. Ignore `mouseleave` until the menu closes, then decide by the
-// pointer's real position.
-const menuOpen = ref(false)
 const pointerInside = ref(false)
+const focusInside = ref(false)
+const dragging = ref(false)
+const confirming = ref(false)
+const root = ref(null)
+let hideTimer = null
+
+/** Focus, a drag in progress or a pending close keep the sidebar open even when the pointer leaves. */
+const held = computed(() => focusInside.value || dragging.value || confirming.value)
+const expanded = computed(() => props.pinned || props.hovered || held.value)
+const pinActionLabel = computed(() => (props.pinned ? t('nav.autoHideSidebar') : t('nav.pinSidebar')))
+
+function clearHide() {
+  if (hideTimer) {
+    clearTimeout(hideTimer)
+    hideTimer = null
+  }
+}
+
+/** Ask the parent to close the sidebar, but only once nothing holds it open. */
+function requestHide() {
+  if (props.pinned) return
+  clearHide()
+  if (pointerInside.value || held.value) return
+  hideTimer = setTimeout(() => {
+    hideTimer = null
+    if (props.pinned || pointerInside.value || held.value) return
+    emit('update:hovered', false)
+  }, HIDE_DELAY)
+}
+
+function reveal() {
+  clearHide()
+  if (!props.pinned && !props.hovered) emit('update:hovered', true)
+}
+
+/**
+ * The edge hotzone that opens the overlay belongs to the parent. When the
+ * overlay appears under a pointer that is still on that hotzone, leaving for
+ * the content may not produce a mouseleave on the sidebar at all, so track the
+ * pointer against the overlay's own box instead (the hotzone lies inside it).
+ */
+function onWindowPointerMove(event) {
+  const element = root.value
+  if (!element) return
+  // The pointer is still in the stationary hotzone while the panel is sliding into place.
+  if (event.target instanceof Element && event.target.closest('.navigation-edge')) {
+    pointerInside.value = true
+    clearHide()
+    return
+  }
+  const rect = element.getBoundingClientRect()
+  const inside = event.clientX >= rect.left && event.clientX <= rect.right
+    && event.clientY >= rect.top && event.clientY <= rect.bottom
+  if (inside) {
+    pointerInside.value = true
+    clearHide()
+  } else {
+    pointerInside.value = false
+    const focused = document.activeElement
+    if (focusInside.value && element.contains(focused) && !focused.matches(':focus-visible')) focused.blur()
+    requestHide()
+  }
+}
+watchEffect((onCleanup) => {
+  if (typeof window === 'undefined' || props.pinned || !expanded.value) return
+  window.addEventListener('pointermove', onWindowPointerMove, { passive: true })
+  onCleanup(() => window.removeEventListener('pointermove', onWindowPointerMove))
+})
 
 function onEnter() {
   pointerInside.value = true
-  if (!props.pinned) emit('update:hovered', true)
+  reveal()
 }
 function onLeave() {
   pointerInside.value = false
-  if (!props.pinned && !menuOpen.value) emit('update:hovered', false)
+  requestHide()
 }
-function onSessionMenuChange(open) {
-  menuOpen.value = open
-  if (!open && !pointerInside.value && !props.pinned) emit('update:hovered', false)
+function onFocusIn() {
+  focusInside.value = true
+  reveal()
 }
-function onLogoClick() {
-  emit('update:pinned', true)
-  emit('update:hovered', false)
+function onFocusOut(event) {
+  const next = event.relatedTarget
+  if (next && event.currentTarget.contains(next)) return
+  focusInside.value = false
+  requestHide()
 }
-function onCollapseClick() {
-  emit('update:pinned', false)
+function onConfirmChange(open) {
+  confirming.value = open
+  if (open) reveal()
+  else requestHide()
+}
+function onDragChange(draggingNow) {
+  dragging.value = draggingNow
+  if (draggingNow) reveal()
+  else requestHide()
+}
+function onTogglePinned() {
+  clearHide()
+  emit('update:pinned', !props.pinned)
   emit('update:hovered', false)
 }
 function onNewChat() {
@@ -162,179 +251,213 @@ function onNewChat() {
   emit('new-chat')
 }
 
-defineExpose({ onSessionMenuChange })
+// Pinning keeps it open; unpinning (or a hover set elsewhere) re-evaluates the delay.
+watch(() => props.pinned, (pinned) => {
+  if (pinned) clearHide()
+  else requestHide()
+})
+watch(() => props.hovered, (hovered) => {
+  if (hovered) clearHide()
+  else requestHide()
+})
+
+onBeforeUnmount(() => {
+  clearHide()
+})
 </script>
 
 <style scoped>
 .sidebar {
-  height: 100%;
-  min-height: 0;
-  background: var(--nw-bg-base, #FFFFFF);
-  border-right: 1px solid var(--nw-border, #E5E7EB);
   display: flex;
-  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
-  transition: width 200ms ease;
+  background: var(--nw-bg-base, #FFFFFF);
+  color: var(--nw-text-primary, #1F2329);
+  transition: transform 200ms ease, opacity 160ms ease;
 }
-.sidebar.collapsed { width: 64px; }
-.sidebar.expanded { width: 240px; }
+.sidebar.left {
+  flex-direction: column;
+  width: 240px;
+  flex: 0 0 240px;
+  height: 100%;
+  border-right: 1px solid var(--nw-border, #E5E7EB);
+}
+.sidebar.top {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 52px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--nw-border, #E5E7EB);
+}
+
+/* Out of the layout (the slot is 0 wide/0 high): the sidebar only ever shows
+   as an overlay, so it must not keep a rail of its own. */
 .sidebar.floating {
   position: absolute;
   top: 0;
   left: 0;
   z-index: 50;
-  box-shadow: 4px 0 16px rgba(0, 0, 0, 0.08);
-  /* Floating (hover-expanded, not pinned) overlays chat content → use the
-     shared glass tokens so text behind the sidebar refracts softly. The
-     pinned / collapsed states keep their solid white above to avoid making
-     the layout-anchored sidebar feel "see-through". */
   background: var(--nw-glass-bg, rgba(255, 255, 255, 0.62));
   -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
   backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+}
+.sidebar.left.floating {
+  width: 240px;
+  height: 100%;
+  box-shadow: 4px 0 16px rgba(0, 0, 0, 0.08);
   border-right-color: var(--nw-glass-border, rgba(255, 255, 255, 0.72));
 }
+.sidebar.top.floating {
+  width: 100vw;
+  height: 52px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  border-bottom-color: var(--nw-glass-border, rgba(255, 255, 255, 0.72));
+}
+.sidebar.left.hidden { transform: translateX(-100%); opacity: 0; pointer-events: none; }
+.sidebar.top.hidden { transform: translateY(-100%); opacity: 0; pointer-events: none; }
 
-/* Unified row skeleton: identical padding/gap in both states. */
-.row {
+@media (prefers-reduced-motion: reduce) {
+  .sidebar { transition: none; }
+}
+
+/* ── brand (left layout) ──────────────────────────────────────────────── */
+.brand-row {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  height: 56px;
+  padding: 0 12px;
+}
+.brand {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.brand-logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  object-fit: contain;
+  display: block;
+}
+.brand-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 15px;
+  font-weight: 600;
+}
+.icon-btn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--nw-text-secondary, #5A6470);
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); color: var(--nw-text-primary, #1F2329); }
+.icon-btn:focus-visible,
+.action:focus-visible,
+.sidebar :deep(.session-tab-main:focus-visible),
+.sidebar :deep(.session-close:focus-visible) {
+  outline: 2px solid var(--nw-primary, #2F6BFF);
+  outline-offset: -2px;
+}
+
+/* ── new session + search ─────────────────────────────────────────────── */
+.primary-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 8px;
+}
+.action {
   display: flex;
   align-items: center;
-  height: 48px;
-  padding: 0 12px;
-  gap: 12px;
-  width: 100%;
-  flex: 0 0 auto;
-}
-
-.logo-row {
-  height: 56px;
-}
-
-/* Action rows are <button>; reset native styles. */
-button.row {
-  background: transparent;
+  gap: 10px;
+  height: 40px;
+  padding: 0 10px;
   border: none;
-  cursor: pointer;
-  color: var(--nw-text-primary, #1F2329);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   font-size: 14px;
   text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
 }
-button.row:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); }
-button.row[aria-disabled='true'] { cursor: not-allowed; opacity: 0.6; }
-button.row[aria-disabled='true']:hover { background: transparent; }
-.nav-divider {
+.action:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); }
+.action[aria-disabled='true'] { cursor: not-allowed; opacity: 0.6; }
+.action[aria-disabled='true']:hover { background: transparent; }
+.icon-slot {
+  display: inline-flex;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+}
+.action-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.divider {
   flex: 0 0 1px;
-  height: 1px;
   margin: 6px 12px;
   background: var(--nw-border, #E5E7EB);
 }
 
-/* Fixed 40x40 icon slot, identical position across states (x = 12px from sidebar edge,
-   icon center = 32px). */
-.icon-slot {
-  flex: 0 0 40px;
-  width: 40px;
-  height: 40px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--nw-text-primary, #1F2329);
-  border-radius: 8px;
-  padding: 0;
-  border: none;
-  background: transparent;
-}
-.logo-btn { cursor: pointer; }
-.logo-btn:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); }
-.logo-btn img {
-  width: 40px;
-  height: 40px;
-  object-fit: contain;
-  border-radius: 8px;
-  display: block;
-}
-
-/* The sidebar root has class="sidebar glass-surface", which makes the
-   global rule in App.vue
-     `.glass-surface :is(button, a, [role="button"], .row, .tab, .step-chip):hover
-        { background-color: var(--nw-glass-hover-bg) }`
-   fire on the logo row (it has class="row"). The logo row should NOT
-   highlight as a whole on hover — only the inner `.logo-btn` (icon)
-   and `.trailing-btn` (collapse button) own their hover surfaces. */
-.sidebar .logo-row:hover {
-  background-color: transparent;
-}
-
-/* Label fades in when expanded; never toggled via v-if to keep layout stable. */
-.label {
-  flex: 1 1 0;
+/* ── courseware tabs ──────────────────────────────────────────────────── */
+.sessions {
+  display: flex;
+  flex: 1 1 auto;
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 150ms ease 80ms;
-  font-size: 14px;
-  color: var(--nw-text-primary, #1F2329);
-}
-.brand-label {
-  font-size: 16px;
-  font-weight: 600;
-}
-.sidebar.expanded .label {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* Trailing collapse button always rendered, only visible when pinned. */
-.trailing-btn {
-  flex: 0 0 28px;
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  border: none;
-  background: transparent;
-  color: var(--nw-text-secondary, #5A6470);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 150ms ease;
-}
-.trailing-btn.visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-.trailing-btn:hover { background: var(--nw-glass-hover-bg-strong, rgba(15, 23, 42, 0.10)); }
-
-/* Recent vs collapsibles: swap via CSS display, not v-if, to avoid affecting
-   stable rows above. */
-.sidebar.expanded .recent-only { display: none; }
-.sidebar.collapsed .groups-only { display: none; }
-
-.groups {
-  flex: 1 1 0;
-  overflow-y: auto;
-  padding: 4px 8px 0 8px;
   min-height: 0;
 }
+.sidebar.top .sessions { overflow: hidden; }
 
-/* 「历史会话」表头文字也整体右移一点点；只调整标题文字区域，
-   不改变折叠项的点击区域、分隔线或内容区几何。 */
-.groups :deep(.n-collapse-item__header-main) {
-  padding-left: 4px;
-}
-
-/* 折叠时 groups 隐藏、无元素撑满剩余空间，spacer 撑开把设置入口推到侧边栏底部；
-   展开时 groups 已 flex:1 占满，spacer 归零。 */
-.spacer { flex: 1 1 0; }
-.sidebar.expanded .spacer { flex: 0 0 auto; }
-
-/* Bottom settings entry keeps the row skeleton but owns the top border. */
-.settings-row {
-  height: 64px;
+/* ── switch + settings (the end of the sidebar) ───────────────────────── */
+.trailing {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
   border-top: 1px solid var(--nw-border, #E5E7EB);
 }
+.settings-action { flex: 1 1 auto; }
+
+/* ── top layout: one compact bar ──────────────────────────────────────── */
+.sidebar.top .brand-row { height: 52px; padding: 0 4px; }
+.sidebar.top .primary-actions { flex-direction: row; gap: 0; padding: 0; }
+.sidebar.top .divider { width: 1px; height: 20px; margin: 0 6px; }
+.sidebar.top .trailing { flex-direction: row; padding: 0; border-top: none; }
+.sidebar.top .action {
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 8px;
+}
+.sidebar.top .action-label { display: none; }
+.sidebar.top .icon-slot { flex: 0 0 auto; }
 </style>

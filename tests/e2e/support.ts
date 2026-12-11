@@ -18,7 +18,7 @@ export async function resetLearningData(page: Page): Promise<void> {
     expect((await page.request.delete(`/api/learning/sessions/${id}`, { headers: SAME_ORIGIN })).ok()).toBe(true);
   }
   const reset = await page.request.put('/api/learning/settings', { headers: SAME_ORIGIN, data: {
-    sidebarPinned: true, explanationPanel: { collapsed: false, width: 380 }, chatPanel: { collapsed: false, width: 400 },
+    sidebarPinned: true, sidebarPosition: 'left', explanationPanel: { collapsed: false, width: 380 }, chatPanel: { collapsed: false, width: 400 },
   } });
   expect(reset.ok()).toBe(true);
 }
@@ -28,26 +28,12 @@ export async function savedLearningSettings(page: Page): Promise<{ chatPanel: { 
   return (await (await page.request.get('/api/learning/state')).json()).settings;
 }
 
-/** Naive UI 下拉菜单（NDropdown 挂到 body）中的一项。 */
-export function menuItem(page: Page, label: string) {
-  return page.locator('.n-dropdown-option-body', { hasText: label }).first();
-}
 
-/** 侧边栏中的一条会话行（标题是上传的课件文件名，或重命名后的名称）。 */
+/** 课件标签；标题来自课件文件名或已有的会话名称。 */
 export function sessionRow(page: Page, title: string) {
   return page.getByTestId('session-row').filter({ hasText: title }).first();
 }
 
-/**
- * The three-dot button only appears while hovering a session row; it opens the menu with
- * 「修改名称」 and the two-step delete (「删除会话」→「确认删除」).
- */
-export async function openSessionMenu(page: Page, title: string): Promise<void> {
-  const row = sessionRow(page, title);
-  await expect(row).toBeVisible();
-  await row.hover();
-  await row.getByRole('button', { name: '会话操作', exact: true }).click();
-}
 
 /** 默认页 NUpload 内部的 file input；accept 只在用户选择文件时生效，这里直接给它文件。 */
 export function uploadInput(page: Page) {
