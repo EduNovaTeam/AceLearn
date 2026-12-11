@@ -290,6 +290,16 @@ test('[[p:n]] in an answer is a page link that jumps the preview; a finished ans
   const links = answer.locator('a.page-link');
   await expect(links).toHaveCount(1);
   await expect(links).toHaveText('第 2 页');
+  await page.mouse.move(0, 0);
+  await expect(links).toHaveCSS('text-decoration-line', 'underline');
+  await expect(links).toHaveCSS('text-decoration-style', 'dashed');
+  await answer.getByTestId('message-content').screenshot({ path: 'test-results/page-link-idle.png' });
+  await links.hover();
+  await expect(links).toHaveCSS('text-decoration-line', 'underline');
+  await expect(links).toHaveCSS('text-decoration-style', 'solid');
+  await answer.getByTestId('message-content').screenshot({ path: 'test-results/page-link-hover.png' });
+  await page.mouse.move(0, 0);
+  await expect(links).toHaveCSS('text-decoration-style', 'dashed');
   // A page the courseware does not have stays literal text.
   await expect(answer.getByTestId('message-content')).toContainText('[[p:9]]');
   await expect(page.getByTestId('document-preview')).toHaveAttribute('data-focused-page', '1');
