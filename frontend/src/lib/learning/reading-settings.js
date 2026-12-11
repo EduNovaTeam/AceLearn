@@ -7,7 +7,7 @@ export const MARKDOWN_HEADING_DEPTH = { min: 1, max: 6 }
 
 export const DEFAULT_READING_SETTINGS = {
   showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false,
-  filterFormula: false,
+  filterFormula: true,
 }
 
 /** 当前的阅读设置（服务端已校验并补齐；设置还没载入时用默认值）。 */

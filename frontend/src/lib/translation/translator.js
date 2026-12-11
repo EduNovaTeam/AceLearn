@@ -42,6 +42,9 @@ export class PreviewTranslator {
     this.queue = []
     this.running = 0
     this.controllers = new Set()
+    this.operations = new Set()
+    this.paused = false
+    this.wanted = []
     this.listeners = new Set()
     this.closed = false
     this.getSnapshot = () => this.snapshot
@@ -103,7 +106,7 @@ export class PreviewTranslator {
     this.publish({ pages: new Map(), view: this.snapshot.enabled ? this.officeView() : null, busy: false })
   }
 
-  /** 「翻译时过滤公式」开关（设置里的 BETA 项）；切换走 configure，取消旧请求并清空已译页。 */
+  /** 「翻译时过滤公式」开关；切换走 configure，取消旧请求并清空已译页。 */
   setFormulaFilter(enabled) {
     if (!this.config) {
       this.filterFormula = enabled === true
@@ -132,6 +135,8 @@ export class PreviewTranslator {
    * 已译、进行中或失败的页不重复请求（失败的页由 retry 重试）。
    */
   request(pageNumbers) {
+    this.wanted = pageNumbers
+    if (this.paused || this.closed) return
     if (!this.snapshot.enabled || !this.config) return
     const wanted = new Set(pageNumbers)
     const pages = new Map(this.snapshot.pages)
@@ -144,7 +149,7 @@ export class PreviewTranslator {
   }
 
   retry(pageNumber) {
-    if (!this.snapshot.enabled || this.snapshot.pages.get(pageNumber)?.status !== 'error') return
+    if (this.paused || !this.snapshot.enabled || this.snapshot.pages.get(pageNumber)?.status !== 'error') return
     const pages = new Map(this.snapshot.pages)
     pages.set(pageNumber, { ...pages.get(pageNumber), status: 'loading' })
     this.queue.unshift(pageNumber)
@@ -153,15 +158,34 @@ export class PreviewTranslator {
   }
 
   pump() {
-    while (this.running < CONCURRENCY && this.queue.length) {
+    while (!this.paused && !this.closed && this.running < CONCURRENCY && this.queue.length) {
       const pageNumber = this.queue.shift()
       const version = this.version
       this.running++
-      void this.run(pageNumber, version).finally(() => {
+      const work = this.run(pageNumber, version).finally(() => {
+        this.operations.delete(work)
         this.running--
         this.pump()
       })
+      this.operations.add(work)
     }
+  }
+
+  /** Leaving a courseware stops queued pages, but lets the already running translations finish and save. */
+  async settle() {
+    this.paused = true
+    const pages = new Map(this.snapshot.pages)
+    for (const page of this.queue) pages.delete(page)
+    this.queue = []
+    this.publishPages(pages)
+    await Promise.allSettled([...this.operations])
+  }
+
+  /** A failed session checkpoint keeps the old document open and restores its visible translation queue. */
+  resume() {
+    if (!this.paused || this.closed) return
+    this.paused = false
+    this.request(this.wanted)
   }
 
   setPage(pageNumber, state) {

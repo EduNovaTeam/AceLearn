@@ -21,6 +21,11 @@ const messages = {
     'settings.language.english': 'English',
 
     'settings.theme.title': '主题外观',
+    'settings.navigation.position': '课件标签位置',
+    'settings.navigation.left': '左侧栏',
+    'settings.navigation.top': '顶部栏',
+    'settings.navigation.autoHide': '隐藏工具栏',
+    'settings.navigation.autoHideHelp': '移到左侧或顶部边缘时浮出；Ctrl/⌘ + B 可显示或收起',
     'settings.theme.help': '切换整个应用的配色',
     'settings.theme.current': '当前：',
     'settings.theme.saveFailed': '主题保存失败',
@@ -112,7 +117,7 @@ const messages = {
     'settings.reading.themedDocuments': '课件使用主题配色',
     'settings.reading.themedDocumentsHelp': 'PDF、PPT、Word 课件按当前主题的底色和文字色显示：深色主题下明暗反转、色相保留；图片保持原样（占半页以上的图片与背景跟着变），深色主题下本来就是深色的页不变。发给模型的页面图片仍是原样',
     'settings.reading.filterFormula': '翻译过滤公式',
-    'settings.reading.filterFormulaHelp': '开启后，整段只有公式（如 x^2+y^2=1）的文本保持原文，不送去翻译；带说明文字的段落照常翻译。KaTeX、MathML 与 $...$、$$...$$、\\(...\\)、\\[...\\] 等明确的 LaTeX 公式始终原样保留，其中只翻译说明文字；默认关闭',
+    'settings.reading.filterFormulaHelp': '开启后，整段只有公式（如 x^2+y^2=1）的文本保持原文，不送去翻译；带说明文字的段落照常翻译。KaTeX、MathML 与 $...$、$$...$$、\\(...\\)、\\[...\\] 等明确的 LaTeX 公式始终原样保留，其中只翻译说明文字；默认开启',
     'settings.beta': 'BETA',
 
     'settings.tabs.search': '搜索',
@@ -211,6 +216,11 @@ const messages = {
     'settings.model.saveFailed': '设置保存失败',
   },
   en: {
+    'settings.navigation.position': 'Courseware tab position',
+    'settings.navigation.left': 'Left sidebar',
+    'settings.navigation.top': 'Top bar',
+    'settings.navigation.autoHide': 'Hide toolbar',
+    'settings.navigation.autoHideHelp': 'Hover the left or top edge to reveal it; Ctrl/⌘ + B shows or hides it',
     'account.serviceUnavailableAlert': 'The service is temporarily unavailable. Refresh the page and try again later.',
     'account.unavailableTitle': 'Can’t open {appName} right now',
     'account.unavailableBody': 'Could not reach the local service. Refresh the page and try again later.',
@@ -321,7 +331,7 @@ const messages = {
     'settings.reading.themedDocuments': 'Theme-coloured courseware',
     'settings.reading.themedDocumentsHelp': 'PDF, PowerPoint and Word courseware use the background and text colours of the current theme: dark themes flip lightness and keep hues. Pictures keep their colours (pictures and backgrounds covering half a page or more follow the theme), and in dark themes pages that are already dark stay as they are. Page images sent to the model keep the original colours',
     'settings.reading.filterFormula': 'Skip formulas when translating',
-    'settings.reading.filterFormulaHelp': 'When on, text that is nothing but a formula (such as x^2+y^2=1) stays as it is and is not sent for translation; paragraphs with explanatory text are still translated. KaTeX, MathML and explicit LaTeX such as $...$, $$...$$, \\(...\\) and \\[...\\] always stay as they are, and only their surrounding text is translated. Off by default',
+    'settings.reading.filterFormulaHelp': 'When on, text that is nothing but a formula (such as x^2+y^2=1) stays as it is and is not sent for translation; paragraphs with explanatory text are still translated. KaTeX, MathML and explicit LaTeX such as $...$, $$...$$, \\(...\\) and \\[...\\] always stay as they are, and only their surrounding text is translated. On by default',
     'settings.beta': 'BETA',
 
     'settings.tabs.search': 'Search',

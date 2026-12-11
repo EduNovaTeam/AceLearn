@@ -81,12 +81,16 @@ export class LearningStore {
     await call('put', `${sessionPath(sessionId)}/pages`, { data: { totalPages } })
   }
 
-  async rename(sessionId, title) {
-    await call('patch', sessionPath(sessionId), { data: { title } })
+  async reorder(ids) {
+    return (await call('put', '/api/learning/sessions/order', { data: { ids } })).sessions
   }
 
   async pin(sidebarPinned) {
     await call('put', '/api/learning/settings', { data: { sidebarPinned } })
+  }
+
+  async sidebarPosition(sidebarPosition) {
+    await call('put', '/api/learning/settings', { data: { sidebarPosition } })
   }
 
   /** Saves one side panel's preferences (`chatPanel` / `explanationPanel`). */

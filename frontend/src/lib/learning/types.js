@@ -2,11 +2,14 @@
 //
 // @typedef {'pending'|'streaming'|'completed'|'stopped'|'error'} MessageStatus
 // @typedef {'explain'|'question'} RequestKind
-// @typedef {{ sessionId?: string, documentId: string, fileName: string, fileType: 'pdf'|'pptx'|'docx',
+// @typedef {{ sessionId?: string, documentId: string, fileName: string, fileType: 'pdf'|'pptx'|'docx'|'md',
 //   fileSize: number, totalPages: number, currentPage: number }} Workspace
-// @typedef {{ id: string, title: string, customTitle: boolean, createdAt: number, updatedAt: number }} LearningSession
-// @typedef {{ sidebarPinned: boolean, explanationPanel: import('../layout/panels.js').PanelPreferences|null,
+// @typedef {{ id: string, title: string, customTitle: boolean, createdAt: number, updatedAt: number,
+//   fileType: 'pdf'|'pptx'|'docx'|'md', used: boolean }} LearningSession
+//   `used`：会话里已有任意消息（课件标签关闭前据此二次确认）；`fileType`：标签上按课件类型显示图标。
+// @typedef {{ sidebarPinned: boolean, sidebarPosition: 'left'|'top', explanationPanel: import('../layout/panels.js').PanelPreferences|null,
 //   chatPanel: import('../layout/panels.js').PanelPreferences|null }} AppSettings
+//   `sidebarPosition`：'left' 为侧栏，'top' 为顶栏标签；`sidebarPinned` 为 false 时侧栏完全隐藏。
 // @typedef {{ usedTokens: number, contextWindow: number, estimated: boolean }} ContextBudget
 //   `usedTokens`：最后一次模型请求的输入+输出 token；`contextWindow`：该模型的上下文窗口；`estimated`：是否为估算值。
 // @typedef {{ id: string, documentId: string, sequence: number, role: 'user'|'assistant', pageNumber: number,

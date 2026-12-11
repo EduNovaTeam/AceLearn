@@ -11,6 +11,7 @@ import type { MemoryWorker } from './memory/worker';
 import { localOnlySecurity } from './security';
 import { createSettingsStore, type SettingsStore } from './settings';
 import { serveStatic } from './static';
+import { NativeOpenRegistry, registerNativeOpenRoutes } from './native-open';
 
 export type AppBindings = { Bindings: Partial<HttpBindings> };
 
@@ -24,6 +25,8 @@ export interface AppContext {
   port: number;
   /** 记忆流水线调度器（测试可不启动）。 */
   memoryWorker?: MemoryWorker;
+  /** 主进程登记的系统打开文档（随机 id → 授权文件）；路由只按 id 读取。 */
+  nativeOpen: NativeOpenRegistry;
 }
 
 export interface AppContextOptions {
@@ -34,6 +37,7 @@ export interface AppContextOptions {
   allowedOrigins?: string[];
   port?: number;
   memoryWorker?: MemoryWorker;
+  nativeOpen?: NativeOpenRegistry;
 }
 
 export function createContext(options: AppContextOptions): AppContext {
@@ -45,6 +49,7 @@ export function createContext(options: AppContextOptions): AppContext {
     allowedOrigins: options.allowedOrigins ?? [],
     port: options.port ?? 0,
     memoryWorker: options.memoryWorker,
+    nativeOpen: options.nativeOpen ?? new NativeOpenRegistry(),
   };
 }
 
@@ -52,6 +57,8 @@ export function createApp(context: AppContext): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
 
   app.use('*', localOnlySecurity(context));
+
+  registerNativeOpenRoutes(app, context.nativeOpen);
 
   app.get('/api/settings', (c) => c.json({ ok: true, settings: context.settings.get() }));
   app.put('/api/settings', async (c) => {

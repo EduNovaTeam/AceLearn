@@ -7,8 +7,11 @@
 <template>
   <div class="content-shell">
     <n-alert v-if="alert" type="warning" class="workspace-alert" :bordered="false">{{ alert }}</n-alert>
+    <div v-if="app.settling" class="session-settling" role="status" data-testid="session-settling">
+      {{ t('workbench.finishingGeneration') }}
+    </div>
     <LearningArea
-      v-if="routeSessionId && app.activeSessionId === routeSessionId && app.controller && app.document"
+      v-if="showingDocument && app.activeSessionId && app.controller && app.document"
       :key="`${app.activeSessionId}:${app.installs}`"
       :coordinator="coordinator"
       :app="app"
@@ -21,7 +24,8 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
+import { t } from '@/i18n/Index.js'
 import { useRoute } from 'vue-router'
 import { NAlert, NSpin } from 'naive-ui'
 import { useExternalStore } from '@/composables/useExternalStore.js'
@@ -37,6 +41,31 @@ const emit = defineEmits(['opened'])
 
 const route = useRoute()
 const routeSessionId = computed(() => (route.name === 'read' ? String(route.params.sessionId) : null))
+// Keep an already visible document until its graceful checkpoint releases it. A fresh upload must keep
+// UploadPanel mounted until it emits the route change; installing its document alone must not swallow that event.
+const showingDocument = ref(false)
+watchEffect(() => {
+  if (!props.app.activeSessionId) showingDocument.value = false
+  else if (routeSessionId.value) showingDocument.value = true
+}, { flush: 'sync' })
 const snapshot = useExternalStore(() => props.app.controller)
 const alert = computed(() => props.app.error || snapshot.value?.error || '')
 </script>
+
+<style scoped>
+.session-settling {
+  position: absolute;
+  z-index: 20;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border: 1px solid var(--nw-border);
+  border-radius: 8px;
+  background: var(--nw-bg-base);
+  color: var(--nw-text-secondary);
+  font-size: 12px;
+  pointer-events: none;
+}
+</style>

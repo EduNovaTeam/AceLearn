@@ -57,13 +57,13 @@ export interface ReadingSettings {
   restoreLastSession: boolean;
   /** PDF / PPT / Word 课件按当前主题的底色与文字色显示（BETA）。 */
   themedDocuments: boolean;
-  /** 翻译时跳过整段纯公式（BETA）：KaTeX / MathML 与明确的 LaTeX 片段始终受保护，这个开关只额外跳过没有说明文字的纯公式。 */
+  /** 翻译时跳过整段纯公式：KaTeX / MathML 与明确的 LaTeX 片段始终受保护，这个开关只额外跳过没有说明文字的纯公式。 */
   filterFormula: boolean;
 }
 
 export const DEFAULT_READING_SETTINGS: ReadingSettings = {
   showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false,
-  filterFormula: false,
+  filterFormula: true,
 };
 
 /**
@@ -370,7 +370,7 @@ export function normalizeSettings(value: unknown): AppSettings {
         && depth <= MARKDOWN_HEADING_DEPTH.max ? depth : DEFAULT_READING_SETTINGS.markdownHeadingDepth,
       restoreLastSession: readingRaw['restoreLastSession'] === true,
       themedDocuments: readingRaw['themedDocuments'] === true,
-      filterFormula: readingRaw['filterFormula'] === true,
+      filterFormula: readingRaw['filterFormula'] !== false,
     },
     search: normalizeSearch(raw['search']),
   };

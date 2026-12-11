@@ -17,9 +17,10 @@ import { composeInput, storedQuotes } from './quotes.js'
  * @typedef {{ workspace: import('./types.js').Workspace|null, messages: import('./types.js').LearningMessage[],
  *   conversations: Conversation[], conversationId: string|null,
  *   phase: Phase, phases: { explain: Phase, question: Phase }, explainPhases: Record<number, Phase>,
- *   questionPhases: Record<string, Phase>, error: string, ready: boolean }} LearningSnapshot
+ *   questionPhases: Record<string, Phase>, error: string, ready: boolean, settling: boolean }} LearningSnapshot
  *   `phase` 是汇总（任一通道在忙即非 idle）；`phases.explain` 是任一页的讲解状态，`explainPhases` 列出正在讲解的页；
  *   `phases.question` 是打开的对话的提问状态，`questionPhases` 列出所有正在回答的对话。
+ *   `settling`：优雅检查点正在等待在途生成自然结束与落库；切换课件期间仍显示旧视图与「等待完成」提示。
  * @typedef {{ prepare(snapshot: Pick<import('./types.js').ChatRequest, 'documentId'|'pageNumber'|'totalPages'|'input'|'kind'>, signal: AbortSignal, range: { before: number, after: number }): Promise<Pick<import('./types.js').ChatRequest, 'currentPage'|'nearbyPages'>>,
  *   stream(request: import('./types.js').ChatRequest, signal: AbortSignal, text: (content: string) => void,
  *     reasoning?: (text: string) => void, tools?: (calls: import('./types.js').ToolCall[]) => void): Promise<void>,
@@ -111,12 +112,14 @@ export class LearningController {
     this.dependencies = dependencies
     this.session = initial?.session ?? null
     this.snapshot = {
-      workspace: null, messages: [], conversations: [], conversationId: null, error: '', ready: false,
+      workspace: null, messages: [], conversations: [], conversationId: null, error: '', ready: false, settling: false,
       ...phaseFields({}, {}, null),
     }
     this.records = []
     this.listeners = new Set()
     this.writes = Promise.resolve()
+    /** @type {Set<Promise<unknown>>} 在途的生成（提问、讲解、编辑提问）：优雅检查点等它们自然结束并落库。 */
+    this.operations = new Set()
     /** @type {Map<string, any>} 每条通道在途的请求：键为 'explain' 或对话 id。 */
     this.active = new Map()
     this.locked = false
@@ -134,6 +137,9 @@ export class LearningController {
       return () => { this.listeners.delete(callback) }
     }
     this.reportError = (error) => this.publish({ error })
+    // 每次生成都作为一个可等待的整体：优雅检查点等它们自然结束并落库，而不是中止它们。
+    this.send = (text, kind, options) => this.track(() => this.sendRequest(text, kind, options))
+    this.editQuestion = (messageId, text, options) => this.track(() => this.editQuestionRequest(messageId, text, options))
     this.explainPage = (page) => this.send('讲解本页', 'explain', { page })
     // The focused page is what questions are about; focusing never stops a running answer.
     this.focusPage = (page) => {
@@ -200,6 +206,27 @@ export class LearningController {
     return next
   }
 
+  /**
+   * 记录一次生成（send / editQuestion）：返回的 promise 与生成本身一致，生成自然结束（含最终落库）后 settle。
+   * 生成必须仍在调用线程里同步开始（界面在 send 返回后立刻读取阶段来消费引用与截图）。
+   */
+  track(work) {
+    let running
+    try {
+      running = Promise.resolve(work())
+    } catch (cause) {
+      running = Promise.reject(cause)
+    }
+    this.operations.add(running)
+    running.catch(() => {}).finally(() => { this.operations.delete(running) })
+    return running
+  }
+
+  /** 等在途生成自然结束；优雅检查点期间已上锁，不会有新的生成加入。 */
+  async settleGenerations() {
+    while (this.operations.size) await Promise.allSettled([...this.operations])
+  }
+
   /** Runs after the queued writes like enqueue, but a failure is the caller's to undo: it leaves nothing unsaved. */
   sequence(operation) {
     const next = this.writes.then(operation)
@@ -209,12 +236,34 @@ export class LearningController {
 
   setLocked(locked) { this.locked = locked }
 
-  async checkpoint() {
-    const saving = this.flushPosition()
-    await this.stopAll()
-    await saving
-    await this.writes
-    if (this.unsaved) throw new Error(t('workbench.saveFailedKeep'))
+  /**
+   * 检查点：切换课件前把阅读位置与在途写入落盘。
+   * 默认（普通检查点）立即停止正在生成的回答；`{ graceful: true }` 则锁住不再受理新生成，
+   * 让当前 prepare / 存储 / stream 全部自然结束、最终回答落库，再保存阅读位置与排队写入。
+   * 两种情况都不会丢弃最终写入；落盘失败会抛出，调用方据此保留当前会话、阻止切换。
+   * @param {{ graceful?: boolean }} [options]
+   */
+  async checkpoint(options = {}) {
+    if (!options.graceful) {
+      const saving = this.flushPosition()
+      await this.stopAll()
+      await saving
+      await this.writes
+      if (this.unsaved) throw new Error(t('workbench.saveFailedKeep'))
+      return
+    }
+    const wasLocked = this.locked
+    this.locked = true
+    this.publish({ settling: true })
+    try {
+      await this.settleGenerations()
+      await this.flushPosition()
+      await this.writes
+      if (this.unsaved) throw new Error(t('workbench.saveFailedKeep'))
+    } finally {
+      this.publish({ settling: false })
+      this.locked = wasLocked
+    }
   }
 
   async restore() {
@@ -416,7 +465,7 @@ export class LearningController {
    * @param {string} text 新文字
    * @param {{ range?: { before: number, after: number }, quotes?: object[], attachments?: string[], onAccepted?: () => void }} [options]
    */
-  async editQuestion(messageId, text, options = {}) {
+  async editQuestionRequest(messageId, text, options = {}) {
     const workspace = this.snapshot.workspace
     if (this.locked || !this.snapshot.ready || !workspace) return false
     const original = this.records.find(message => message.id === messageId
@@ -498,7 +547,7 @@ export class LearningController {
    *   range is how many pages before / after the page go along with a question (「设置 → 对话」; explanations use 5 / 5).
    *   A question goes to the open conversation; with a branch tree it is appended to the selected leaf.
    */
-  async send(text, kind = 'question', options = {}) {
+  async sendRequest(text, kind = 'question', options = {}) {
     const workspace = this.snapshot.workspace
     const conversationId = this.snapshot.conversationId
     const page = options.page ?? workspace?.currentPage

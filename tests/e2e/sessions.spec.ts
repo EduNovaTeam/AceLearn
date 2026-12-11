@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { E2E_BASE_URL, menuItem, openSessionMenu, resetLearningData, sessionRow, uploadDocument } from './support';
+import { E2E_BASE_URL, resetLearningData, sessionRow, uploadDocument } from './support';
 
 async function provider(page: Page): Promise<{ requests: unknown[]; aborted: number }> {
   const response = await page.request.get('http://127.0.0.1:4010/state');
@@ -27,42 +27,27 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/');
 });
 
-test('renames a session inline and deletes the open one only after confirmation, landing on the upload page', async ({ page }) => {
-  await uploadDocument(page, { name: 'Alpha.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Rename') });
+test('closes a used courseware tab only after a second click and never offers rename', async ({ page }) => {
+  await uploadDocument(page, { name: 'Alpha.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Close') });
   const url = page.url();
-  await expect(sessionRow(page, 'Alpha.pdf')).toHaveClass(/active/);
-
-  // 行内重命名：输入框直接出现在会话行里，Enter 保存。
-  await openSessionMenu(page, 'Alpha.pdf');
-  await menuItem(page, '修改名称').click();
-  const rename = page.getByRole('textbox', { name: '会话名称' });
-  await expect(rename).toBeVisible();
-  await rename.fill('信号学习');
-  await rename.press('Enter');
-  await expect(sessionRow(page, '信号学习')).toBeVisible();
-  await expect(sessionRow(page, 'Alpha.pdf')).toHaveCount(0);
-  // 当前会话在侧栏高亮并随重命名更新（预览上不再显示会话名）。
-  await expect(sessionRow(page, '信号学习')).toHaveClass(/active/);
-
-  await page.reload();
+  await ask(page, '这份课件的重点');
+  const row = sessionRow(page, 'Alpha.pdf');
+  await expect(page.getByRole('button', { name: '修改名称' })).toHaveCount(0);
+  const beforeClose = await row.boundingBox();
+  await row.hover();
+  await row.getByTestId('session-close').click();
+  await expect(row).toBeVisible();
+  expect(await row.boundingBox()).toEqual(beforeClose);
   await expect(page).toHaveURL(url);
-  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
-  await expect(sessionRow(page, '信号学习')).toHaveClass(/active/);
-
-  // 两步删除：第一次只把菜单项变成「确认删除」，会话和路由都不变。
-  await openSessionMenu(page, '信号学习');
-  await menuItem(page, '删除会话').click();
-  await expect(menuItem(page, '确认删除')).toBeVisible();
-  await expect(sessionRow(page, '信号学习')).toBeVisible();
-  await expect(page).toHaveURL(url);
-  await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
-
-  await menuItem(page, '确认删除').click();
+  await page.mouse.move(600, 200);
+  await row.hover();
+  await row.getByTestId('session-close').click();
+  await expect(row).toBeVisible();
+  await row.getByTestId('session-close').click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByTestId('upload-dragger')).toBeVisible();
   await expect(page.getByTestId('session-row')).toHaveCount(0);
-  await expect(page.getByText('暂无会话')).toBeVisible();
-  expect((await provider(page)).requests).toHaveLength(0);
+  expect((await (await page.request.get('/api/learning/sessions')).json()).sessions).toEqual([]);
 });
 
 test('sessions keep their own messages; deleting another session leaves the open one and the route alone', async ({ page }) => {
@@ -82,10 +67,9 @@ test('sessions keep their own messages; deleting another session leaves the open
   await expect(page.getByTestId('message')).toHaveCount(2);
   await expect(page.locator('[data-testid="message"].user').first()).toContainText('Alpha 的问题');
 
-  // 删除非当前会话：留在 Alpha 的 /read/<id>，只少掉 Beta 那一行。
-  await openSessionMenu(page, 'Beta.pdf');
-  await menuItem(page, '删除会话').click();
-  await menuItem(page, '确认删除').click();
+  // An unused background tab closes immediately without affecting the current document.
+  await sessionRow(page, 'Beta.pdf').hover();
+  await sessionRow(page, 'Beta.pdf').getByTestId('session-close').click();
   await expect(sessionRow(page, 'Beta.pdf')).toHaveCount(0);
   await expect(sessionRow(page, 'Alpha.pdf')).toBeVisible();
   await expect(page).toHaveURL(alphaUrl);
@@ -98,7 +82,7 @@ test('sessions keep their own messages; deleting another session leaves the open
   expect((await provider(page)).requests).toHaveLength(1);
 });
 
-test('switching sessions stops and saves the streaming answer of the old session', async ({ page }) => {
+test('switching sessions finishes and saves the current answer without aborting it', async ({ page }) => {
   await uploadDocument(page, { name: 'Alpha.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'AlphaOnly') });
   const alphaUrl = page.url();
   await newSession(page);
@@ -113,7 +97,9 @@ test('switching sessions stops and saves the streaming answer of the old session
 
   await sessionRow(page, 'Alpha.pdf').click();
   await expect(page).toHaveURL(alphaUrl);
-  await expect.poll(async () => (await provider(page)).aborted).toBeGreaterThan(0);
+  await expect(page.getByTestId('session-settling')).toBeVisible();
+  await expect(sessionRow(page, 'Alpha.pdf')).toHaveClass(/active/, { timeout: 20_000 });
+  expect((await provider(page)).aborted).toBe(0);
   await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
   await expect(sessionRow(page, 'Alpha.pdf')).toHaveClass(/active/);
   await expect(page.getByTestId('message')).toHaveCount(0);
@@ -123,14 +109,14 @@ test('switching sessions stops and saves the streaming answer of the old session
   await sessionRow(page, 'Beta.pdf').click();
   await expect(page).toHaveURL(betaUrl);
   const answer = page.locator('[data-testid="message"].assistant').first();
-  await expect(answer).toHaveAttribute('data-status', 'stopped');
-  await expect(answer).toContainText('部分回答');
-  await expect(page.getByText('已停止', { exact: true })).toBeVisible();
+  await expect(answer).toHaveAttribute('data-status', 'completed');
+  await expect(answer).toContainText('部分回答 30。');
+  await expect(page.getByText('已停止', { exact: true })).toHaveCount(0);
 
   await page.reload();
   await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
-  await expect(page.locator('[data-testid="message"].assistant').first()).toHaveAttribute('data-status', 'stopped');
-  await expect(page.locator('[data-testid="message"].assistant').first()).toContainText('部分回答');
+  await expect(page.locator('[data-testid="message"].assistant').first()).toHaveAttribute('data-status', 'completed');
+  await expect(page.locator('[data-testid="message"].assistant').first()).toContainText('部分回答 30。');
 });
 
 test('an unknown session id reports the missing session and returns to the upload page', async ({ page }) => {

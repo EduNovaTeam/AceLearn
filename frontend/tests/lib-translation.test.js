@@ -571,6 +571,33 @@ describe('PreviewTranslator', () => {
     expect(instance.getSnapshot().pages.get(1).status).toBe('done')
     expect(translate).toHaveBeenCalledTimes(1)
   })
+
+  it('finishes current translations without aborting or starting queued pages when leaving', async () => {
+    const gates = []
+    const signals = []
+    const { instance, translate } = translator({ translate: vi.fn((_session, body, signal) => {
+      signals.push(signal)
+      return new Promise(resolve => gates.push(() => resolve(translated(body))))
+    }) })
+    await instance.check()
+    instance.setEnabled(true)
+    instance.request([1, 2, 3])
+    await vi.waitFor(() => expect(translate).toHaveBeenCalledTimes(2))
+    const settling = instance.settle()
+    instance.request([1, 2, 3])
+    expect(signals.every(signal => !signal.aborted)).toBe(true)
+    gates.splice(0).forEach(resolve => resolve())
+    await settling
+    expect(translate).toHaveBeenCalledTimes(2)
+    expect(instance.getSnapshot().pages.get(1).status).toBe('done')
+    expect(instance.getSnapshot().pages.get(2).status).toBe('done')
+    expect(instance.getSnapshot().pages.has(3)).toBe(false)
+    instance.resume()
+    await vi.waitFor(() => expect(translate).toHaveBeenCalledTimes(3))
+    gates.splice(0).forEach(resolve => resolve())
+    await vi.waitFor(() => expect(instance.getSnapshot().pages.get(3).status).toBe('done'))
+    instance.destroy()
+  })
 })
 
 describe('formula protection', () => {

@@ -17,7 +17,9 @@ export class MemoryLearningStore {
     this.records = new Map()
     /** sessionId → [{ id, createdAt }] */
     this.conversations = new Map()
-    this.settings = { sidebarPinned: true, explanationPanel: null, chatPanel: null, translation: null, lastSessionId: null }
+    this.settings = {
+      sidebarPinned: true, sidebarPosition: 'left', explanationPanel: null, chatPanel: null, translation: null, lastSessionId: null,
+    }
   }
 
   async initialize() {
@@ -27,9 +29,27 @@ export class MemoryLearningStore {
     return { settings: clone(this.settings), sessions: await this.listSessions() }
   }
 
+  /** 课件标签保持 position 顺序（新建的在最后，拖动后由 reorder 写入），不随回答更新而跳动。 */
   async listSessions() {
-    return [...this.sessions.values()].map(clone)
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+    const used = new Set([...this.records.values()].map(message => message.documentId))
+    return [...this.sessions.values()]
+      .map(session => ({ ...clone(session), used: used.has(this.workspaces.get(session.id)?.documentId) }))
+      .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.id.localeCompare(b.id))
+  }
+
+  /** 排序写入：ids 必须恰好包含全部会话（同服务端），过期列表会被拒绝而不是覆盖。 */
+  async reorder(ids) {
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length) {
+      throw new Error('标签顺序无效。')
+    }
+    const current = [...this.sessions.keys()]
+    if (current.length !== ids.length || current.some(id => !ids.includes(id))) {
+      throw new Error('会话列表已变化，请重新排序。')
+    }
+    ids.forEach((id, position) => {
+      this.sessions.set(id, { ...this.sessions.get(id), position })
+    })
+    return this.listSessions()
   }
 
   async search(query) {
@@ -44,7 +64,8 @@ export class MemoryLearningStore {
     const messages = [...this.records.values()].filter(message => message.documentId === workspace.documentId)
       .sort((a, b) => a.sequence - b.sequence)
     return {
-      session: clone(session), workspace: { ...clone(workspace), fileMissing: this.missing.has(sessionId) },
+      session: { ...clone(session), used: messages.length > 0 },
+      workspace: { ...clone(workspace), fileMissing: this.missing.has(sessionId) },
       conversations: clone(this.conversations.get(sessionId)), messages: messages.map(clone),
     }
   }
@@ -56,7 +77,9 @@ export class MemoryLearningStore {
   }
 
   async create(session, workspace, source) {
-    this.sessions.set(session.id, clone(session))
+    const position = [...this.sessions.values()]
+      .reduce((max, item) => Math.max(max, item.position ?? -1), -1) + 1
+    this.sessions.set(session.id, { ...clone(session), fileType: workspace.fileType, used: false, position })
     this.workspaces.set(session.id, { ...clone(workspace), sessionId: session.id, filePath: source.path ?? null })
     this.files.set(session.id, source.blob ?? new Blob([`file at ${source.path}`]))
     this.conversations.set(session.id, [{ id: session.id, createdAt: session.createdAt }])
@@ -83,12 +106,8 @@ export class MemoryLearningStore {
     this.workspaces.set(sessionId, { ...workspace, totalPages, currentPage: Math.min(workspace.currentPage, totalPages) })
   }
 
-  async rename(sessionId, title) {
-    title = String(title ?? '').trim()
-    if (!title || title.length > 80) throw new Error('会话名称需为 1～80 个字符。')
-    const session = this.sessions.get(sessionId)
-    if (!session) throw new Error('会话不存在。')
-    this.sessions.set(sessionId, { ...session, title, customTitle: true, updatedAt: Date.now() })
+  async sidebarPosition(sidebarPosition) {
+    this.settings = { ...this.settings, sidebarPosition }
   }
 
   async pin(sidebarPinned) {

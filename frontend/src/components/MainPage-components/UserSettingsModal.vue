@@ -66,6 +66,35 @@
             </div>
             <ThemePicker compact />
           </div>
+          <template v-if="navigation?.ready">
+            <div class="setting-row">
+              <div class="setting-row-text">
+                <div class="setting-title">{{ t('settings.navigation.position') }}</div>
+              </div>
+              <NSelect
+                class="language-select"
+                :value="navigation.sidebarPosition || 'left'"
+                :options="navigationPositions"
+                :disabled="navigation.busy"
+                :aria-label="t('settings.navigation.position')"
+                data-testid="settings-navigation-position"
+                @update:value="(value) => emit('update:sidebar-position', value)"
+              />
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text">
+                <div class="setting-title">{{ t('settings.navigation.autoHide') }}</div>
+                <div class="setting-sub">{{ t('settings.navigation.autoHideHelp') }}</div>
+              </div>
+              <NSwitch
+                :value="!navigation.sidebarPinned"
+                :disabled="navigation.busy"
+                :aria-label="t('settings.navigation.autoHide')"
+                data-testid="settings-navigation-autoHide"
+                @update:value="(value) => emit('update:sidebar-pinned', !value)"
+              />
+            </div>
+          </template>
           <div class="setting-row">
             <div class="setting-row-text">
               <div class="setting-title">
@@ -436,7 +465,6 @@
             <div class="setting-row-text">
               <div class="setting-title">
                 {{ t('settings.reading.filterFormula') }}
-                <NTag size="small" round :bordered="false" type="warning" class="beta-tag" data-testid="settings-beta-formula">{{ t('settings.beta') }}</NTag>
               </div>
               <div class="setting-sub">{{ t('settings.reading.filterFormulaHelp') }}</div>
             </div>
@@ -719,13 +747,18 @@ import { moveProvider, SEARCH_MAX_RESULTS, SEARCH_PROVIDERS, searchSettings } fr
 
 const props = defineProps({
   show: { type: Boolean, default: false },
+  navigation: { type: Object, default: null },
 })
-const emit = defineEmits(['update:show', 'close'])
+const emit = defineEmits(['update:show', 'close', 'update:sidebar-position', 'update:sidebar-pinned'])
 const message = useMessage()
 
 const { settings, loadError } = useAppSettings()
 const activeTab = ref('general')
 const saving = ref(false)
+const navigationPositions = computed(() => [
+  { value: 'left', label: t('settings.navigation.left') },
+  { value: 'top', label: t('settings.navigation.top') },
+])
 
 // ── Learning memory (profile slots + memory chunks) ───────────────────────
 const openSlotFactId = ref(null)

@@ -12,8 +12,8 @@
  * - 删除会话同时删除数据目录里的课件副本、截图文件、对话、界面消息与模型上下文（外键级联）；用户磁盘上的课件不动。
  */
 import { randomUUID } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { closeSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, extname, isAbsolute, join, relative as relativePath, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import type { ImageMediaType } from '@/lib/images';
 import { CHAT_LIMITS, CONTEXT_WINDOW_MAX_TOKENS } from '@/lib/settings';
@@ -64,6 +64,7 @@ const Translation = z.object({
 /** `lastSessionId`：上次停留的会话（null = 新建会话页），「启动时恢复上次的会话」用它。 */
 const SettingsPatch = z.object({
   sidebarPinned: z.boolean().optional(), explanationPanel: Panel.optional(), chatPanel: Panel.optional(), translation: Translation.optional(),
+  sidebarPosition: z.enum(['left', 'top']).optional(),
   lastSessionId: Uuid.nullable().optional(),
 }).refine(patch => Object.values(patch).some(value => value !== undefined));
 /**
@@ -118,7 +119,9 @@ export type TranslationSettings = z.output<typeof Translation>;
 export type QuoteView = z.output<typeof Quote>;
 export type MessageView = z.output<typeof Message>;
 export type NewSessionInput = z.output<typeof NewSession>;
-export interface SessionView { id: string; title: string; customTitle: boolean; createdAt: number; updatedAt: number }
+export interface SessionView {
+  id: string; title: string; customTitle: boolean; createdAt: number; updatedAt: number; fileType: DocumentType; used: boolean;
+}
 /** `branchPath`：当前选中的分支（根到叶的 requestId）；没有分支树（旧库/旧客户端）时不带。 */
 export interface ConversationView { id: string; createdAt: number; branchPath?: string[] }
 /** `filePath`：课件在用户磁盘上的位置（null = 数据目录里的副本）；`fileMissing`：打开时找不到课件文件。 */
@@ -127,7 +130,7 @@ export interface WorkspaceView {
   totalPages: number; currentPage: number; filePath: string | null; fileMissing: boolean;
 }
 export interface LearningSettings {
-  sidebarPinned: boolean; explanationPanel: PanelPreferences | null; chatPanel: PanelPreferences | null;
+  sidebarPinned: boolean; sidebarPosition: 'left' | 'top'; explanationPanel: PanelPreferences | null; chatPanel: PanelPreferences | null;
   translation: TranslationSettings | null; lastSessionId: string | null;
 }
 export interface SessionSearchRow {
@@ -226,7 +229,7 @@ function storedJson<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> |
 }
 
 interface SessionRow {
-  id: string; title: string; custom_title: number; created_at: number; updated_at: number;
+  id: string; title: string; custom_title: number; created_at: number; updated_at: number; file_type: DocumentType; used?: number;
 }
 interface WorkspaceRow extends SessionRow {
   document_id: string; file_name: string; file_type: DocumentType; file_size: number; file_path: string | null;
@@ -237,6 +240,7 @@ function sessionView(row: SessionRow): SessionView {
   return {
     id: String(row.id), title: String(row.title), customTitle: Number(row.custom_title) === 1,
     createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
+    fileType: row.file_type, used: Boolean(row.used),
   };
 }
 
@@ -266,7 +270,7 @@ function messageView(row: Record<string, unknown>, documentId: string): MessageV
   };
 }
 
-const SESSION_COLUMNS = 'id, title, custom_title, created_at, updated_at';
+const SESSION_COLUMNS = 'id, title, custom_title, created_at, updated_at, file_type';
 const MESSAGE_COLUMNS = `id, conversation_id, sequence, role, page_number, kind, content, quotes_json, attachments_json, reasoning,
   tools_json, status, error, request_id, parent_request_id, budget_json`;
 
@@ -283,9 +287,26 @@ export function listConversations(db: Db, sessionId: string): ConversationView[]
   });
 }
 
-/** 侧栏会话列表：最近更新在前。 */
+/** 课件标签保持创建或手动排序的顺序，不随回答更新而跳动。 */
 export function listSessions(db: Db): SessionView[] {
-  return db.all<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY updated_at DESC, id ASC`).map(sessionView);
+  return db.all<SessionRow>(
+    `SELECT ${SESSION_COLUMNS}, EXISTS(SELECT 1 FROM messages WHERE session_id = sessions.id) AS used
+     FROM sessions ORDER BY position ASC, id ASC`,
+  ).map(sessionView);
+}
+
+/** 重排必须包含全部现存标签，过期列表不能覆盖后来打开的课件。 */
+export function reorderSessions(db: Db, input: unknown): SessionView[] {
+  const ids = parse(z.array(Uuid).refine(values => new Set(values).size === values.length), input, '标签顺序无效。');
+  return db.transaction(() => {
+    const current = db.all<{ id: string }>('SELECT id FROM sessions');
+    const selected = new Set(ids);
+    if (current.length !== ids.length || current.some(row => !selected.has(row.id))) {
+      throw new LearningConflictError('会话列表已变化，请重新排序。');
+    }
+    ids.forEach((id, position) => { db.run('UPDATE sessions SET position = ? WHERE id = ?', [position, id]); });
+    return listSessions(db);
+  });
 }
 
 /** 启动时：上次没走完的生成（页面关闭、断网）不会再有人写回，标成「已停止」。 */
@@ -297,14 +318,15 @@ export function stopUnfinishedMessages(db: Db, now = Date.now()): number {
 
 export function readSettings(db: Db): LearningSettings {
   const row = db.get<{
-    sidebar_pinned: number; explanation_panel_json: string | null; chat_panel_json: string | null; translation_json: string | null;
+    sidebar_pinned: number; sidebar_position: 'left' | 'top'; explanation_panel_json: string | null; chat_panel_json: string | null; translation_json: string | null;
     last_session_id: string | null;
   }>(
-    `SELECT sidebar_pinned, explanation_panel_json, chat_panel_json, translation_json, last_session_id
+    `SELECT sidebar_pinned, sidebar_position, explanation_panel_json, chat_panel_json, translation_json, last_session_id
      FROM learning_settings WHERE id = 1`,
   );
   return {
     sidebarPinned: row ? Number(row.sidebar_pinned) !== 0 : true,
+    sidebarPosition: row?.sidebar_position ?? 'left',
     explanationPanel: storedJson(Panel, row?.explanation_panel_json),
     chatPanel: storedJson(Panel, row?.chat_panel_json),
     translation: storedJson(Translation, row?.translation_json),
@@ -319,9 +341,9 @@ export function saveSettings(db: Db, patch: unknown, now = Date.now()): Learning
     db.run('INSERT INTO learning_settings (id, sidebar_pinned, updated_at) VALUES (1, 1, ?) ON CONFLICT (id) DO NOTHING', [now]);
     const next = { ...readSettings(db), ...updates };
     db.run(
-      `UPDATE learning_settings SET sidebar_pinned = ?, explanation_panel_json = ?, chat_panel_json = ?, translation_json = ?,
+      `UPDATE learning_settings SET sidebar_pinned = ?, sidebar_position = ?, explanation_panel_json = ?, chat_panel_json = ?, translation_json = ?,
          last_session_id = ?, updated_at = ? WHERE id = 1`,
-      [next.sidebarPinned, next.explanationPanel ? JSON.stringify(next.explanationPanel) : null,
+      [next.sidebarPinned, next.sidebarPosition, next.explanationPanel ? JSON.stringify(next.explanationPanel) : null,
         next.chatPanel ? JSON.stringify(next.chatPanel) : null, next.translation ? JSON.stringify(next.translation) : null,
         next.lastSessionId ?? null, now],
     );
@@ -344,8 +366,8 @@ export function createSession(db: Db, dataDir: string, input: NewSessionInput, s
     db.transaction(() => {
       db.run(
         `INSERT INTO sessions (id, title, custom_title, document_id, file_name, file_type, file_size, file_path, total_pages,
-           current_page, created_at, updated_at, last_used_at)
-         VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+           current_page, position, created_at, updated_at, last_used_at)
+         VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, 1, (SELECT COALESCE(MAX(position), -1) + 1 FROM sessions), ?, ?, ?)`,
         [input.id, input.title, input.documentId, input.fileName, input.fileType,
           linked ? linked.size : 'content' in source ? source.content.length : 0, linked?.path ?? null, input.totalPages, now, now, now],
       );
@@ -356,7 +378,7 @@ export function createSession(db: Db, dataDir: string, input: NewSessionInput, s
     if (cause instanceof Error && /UNIQUE|constraint/i.test(cause.message)) throw new LearningConflictError('会话已存在。');
     throw cause;
   }
-  return { id: input.id, title: input.title, customTitle: false, createdAt: now, updatedAt: now };
+  return { id: input.id, title: input.title, customTitle: false, createdAt: now, updatedAt: now, fileType: input.fileType, used: false };
 }
 
 /** 课件文件在哪：用户磁盘上的路径，或数据目录里的副本。 */
@@ -372,7 +394,7 @@ export function openSession(db: Db, dataDir: string, sessionId: string, now = Da
   return db.transaction(() => {
     const row = db.get<WorkspaceRow>(
       `UPDATE sessions SET last_used_at = ? WHERE id = ?
-       RETURNING ${SESSION_COLUMNS}, document_id, file_name, file_type, file_size, file_path, total_pages, current_page`,
+       RETURNING ${SESSION_COLUMNS}, document_id, file_name, file_size, file_path, total_pages, current_page`,
       [now, sessionId],
     );
     if (!row) return null;
@@ -382,7 +404,7 @@ export function openSession(db: Db, dataDir: string, sessionId: string, now = Da
       [sessionId],
     );
     return {
-      session: sessionView(row),
+      session: sessionView({ ...row, used: messages.length }),
       workspace: {
         sessionId: String(row.id), documentId, fileName: String(row.file_name), fileType: row.file_type,
         fileSize: Number(row.file_size), totalPages: Number(row.total_pages), currentPage: Number(row.current_page),
@@ -428,10 +450,13 @@ export function markdownAsset(db: Db, sessionId: string, src: unknown): { path: 
   let decoded = relative;
   try { decoded = decodeURIComponent(relative); } catch { decoded = relative; }
   for (const candidate of new Set([relative, decoded])) {
-    const path = resolve(dirname(row.file_path), candidate);
-    const mediaType = ASSET_TYPES[extname(path).toLowerCase()];
-    if (!mediaType) continue;
     try {
+      const root = realpathSync(dirname(row.file_path));
+      const path = realpathSync(resolve(root, candidate));
+      const within = relativePath(root, path);
+      if (within === '..' || within.startsWith(`..${sep}`) || isAbsolute(within)) continue;
+      const mediaType = ASSET_TYPES[extname(path).toLowerCase()];
+      if (!mediaType) continue;
       const stats = statSync(path);
       if (stats.isFile()) return { path, size: stats.size, mediaType };
     } catch { /* try the next spelling */ }

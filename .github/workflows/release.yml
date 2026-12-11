@@ -113,6 +113,13 @@ jobs:
           PLATFORM_FLAG: ${{ matrix.builder }}
         run: npx electron-builder "$PLATFORM_FLAG" --publish never
 
+      - name: Verify Windows packages
+        if: matrix.platform == 'windows'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test -f "release/AceLearn-$version-win-x64-portable.exe"
+          test -f "release/AceLearn-$version-win-x64-setup.exe"
+
       - name: List packages
         env:
           FILES: ${{ matrix.files }}

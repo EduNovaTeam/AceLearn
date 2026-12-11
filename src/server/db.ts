@@ -13,13 +13,14 @@ import type { ImageMediaType } from '@/lib/images';
 export type DbValue = string | number | bigint | null | Uint8Array;
 export type DbRow = Record<string, unknown>;
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   custom_title INTEGER NOT NULL DEFAULT 0,
+  position INTEGER NOT NULL DEFAULT 0,
   document_id TEXT NOT NULL UNIQUE,
   file_name TEXT NOT NULL,
   file_type TEXT NOT NULL,
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   updated_at INTEGER NOT NULL,
   last_used_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS sessions_position ON sessions (position, id);
 
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
@@ -60,6 +62,7 @@ CREATE INDEX IF NOT EXISTS messages_conversation_parent ON messages (conversatio
 CREATE TABLE IF NOT EXISTS learning_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   sidebar_pinned INTEGER NOT NULL DEFAULT 1,
+  sidebar_position TEXT NOT NULL DEFAULT 'left' CHECK (sidebar_position IN ('left', 'top')),
   explanation_panel_json TEXT,
   chat_panel_json TEXT,
   translation_json TEXT,
@@ -384,6 +387,14 @@ const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
     ) WHERE conversation_id IS NOT NULL AND kind = 'question'`,
     'CREATE INDEX messages_conversation_request ON messages (conversation_id, request_id)',
     'CREATE INDEX messages_conversation_parent ON messages (conversation_id, parent_request_id)',
+  ],
+  10: [
+    'ALTER TABLE sessions ADD COLUMN position INTEGER NOT NULL DEFAULT 0',
+    `WITH ranked AS (
+      SELECT id, ROW_NUMBER() OVER (ORDER BY updated_at DESC, id ASC) - 1 AS position FROM sessions
+    ) UPDATE sessions SET position = (SELECT position FROM ranked WHERE ranked.id = sessions.id)`,
+    'CREATE INDEX sessions_position ON sessions (position, id)',
+    "ALTER TABLE learning_settings ADD COLUMN sidebar_position TEXT NOT NULL DEFAULT 'left' CHECK (sidebar_position IN ('left', 'top'))",
   ],
 };
 

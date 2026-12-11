@@ -2,7 +2,7 @@ import { t } from '@/i18n/Index.js'
 import { LearningController } from './controller.js'
 import { newSession } from '../storage/learning-store.js'
 import { CHAT_PANEL, EXPLANATION_PANEL, panelPreferences } from '../layout/panels.js'
-import { documentKind, isLegacyOffice, DOCUMENT_MIME } from '../documents/kinds.js'
+import { documentKind, isLegacyOffice } from '../documents/kinds.js'
 import { documentSource } from '../documents/source.js'
 import { translationSettings } from '../translation/languages.js'
 
@@ -27,12 +27,16 @@ export class SessionCoordinator {
       sessions: [],
       activeSessionId: null,
       sidebarPinned: true,
+      /** 'left'：侧栏在左侧；'top'：会话以顶栏标签显示（完全隐藏由 sidebarPinned = false 表示）。 */
+      sidebarPosition: 'left',
       explanationPanel: panelPreferences(null, EXPLANATION_PANEL),
       chatPanel: panelPreferences(null, CHAT_PANEL),
       translation: translationSettings(null),
       /** Session open when the app was last left (null = the new-session page), read once at start-up. */
       lastSessionId: null,
       busy: false,
+      /** 切换课件前正在等旧课件的在途生成自然结束与落库（界面保留旧视图并显示「等待完成」）。 */
+      settling: false,
       ready: false,
       error: '',
       controller: null,
@@ -48,6 +52,7 @@ export class SessionCoordinator {
     this.layoutWrites = Promise.resolve()
     /** The route last stored for 「启动时恢复上次的会话」 (see rememberRoute). */
     this.remembered = null
+    this.documentTasks = new Map()
     this.queue = Promise.resolve()
     this.getSnapshot = () => this.snapshot
     this.subscribe = (listener) => {
@@ -57,6 +62,15 @@ export class SessionCoordinator {
     this.setExplanationPanel = (patch) => this.setPanel('explanationPanel', EXPLANATION_PANEL, patch)
     this.setChatPanel = (patch) => this.setPanel('chatPanel', CHAT_PANEL, patch)
     this.setTranslation = (patch) => this.saveLayout('translation', translationSettings({ ...this.snapshot.translation, ...patch }))
+    /** 'left' | 'top'；其它值按左侧处理。 */
+    this.setSidebarPosition = (sidebarPosition) => this.saveLayout('sidebarPosition', sidebarPosition === 'top' ? 'top' : 'left')
+    // Reordering shares the transition queue with opens and closes, so a failed reorder cannot revive a closed tab.
+    this.reorder = ids => this.transition(() => this.applyOrder(ids)).then(result => result === true)
+  }
+
+  registerDocumentTasks(sessionId, tasks) {
+    this.documentTasks.set(sessionId, tasks)
+    return () => { if (this.documentTasks.get(sessionId) === tasks) this.documentTasks.delete(sessionId) }
   }
 
   /** One side panel's preferences, clamped to its width range. */
@@ -64,11 +78,15 @@ export class SessionCoordinator {
     return this.saveLayout(key, panelPreferences({ ...this.snapshot[key], ...patch }, spec))
   }
 
-  /** Layout preferences (side panels, translation settings) share one write queue; a failed write keeps what is on screen. */
+  /** Layout preferences (side panels, translation settings, sidebar position) share one write queue; a failed write keeps what is on screen. */
   saveLayout(key, value) {
     if (this.closed || !this.snapshot.ready) return Promise.resolve()
     this.publish({ [key]: value })
-    return this.queueLayoutWrite(() => (key === 'translation' ? this.database.translation(value) : this.database.panel(key, value)))
+    return this.queueLayoutWrite(() => {
+      if (key === 'translation') return this.database.translation(value)
+      if (key === 'sidebarPosition') return this.database.sidebarPosition(value)
+      return this.database.panel(key, value)
+    })
   }
 
   queueLayoutWrite(write) {
@@ -160,6 +178,39 @@ export class SessionCoordinator {
     if (version === this.refreshVersion) this.publish({ sessions })
   }
 
+  /**
+   * 优雅检查点：锁住旧课件、等它的在途生成自然结束并落库。期间 snapshot.settling 为 true，界面保留旧视图；
+   * 保存失败会抛出，调用方据此不切换。
+   */
+  async settle(controller) {
+    if (!controller) return
+    this.publish({ settling: true })
+    try {
+      await Promise.all([
+        controller.checkpoint({ graceful: true }),
+        this.documentTasks.get(this.snapshot.activeSessionId)?.settle(),
+      ])
+    } finally {
+      this.publish({ settling: false })
+    }
+  }
+
+  /** Save the complete tab order; only publish the server result, never a stale rollback snapshot. */
+  async applyOrder(ids) {
+    if (this.closed || !this.snapshot.ready) return false
+    const current = this.snapshot.sessions.map(session => session.id)
+    const known = new Set(current)
+    const ordered = [...new Set(ids)].filter(id => known.has(id))
+    const selected = new Set(ordered)
+    for (const id of current) if (!selected.has(id)) ordered.push(id)
+    const version = ++this.refreshVersion
+    const sessions = await this.database.reorder(ordered)
+    if (this.closed) return false
+    if (version === this.refreshVersion) this.publish({ sessions })
+    else await this.refresh()
+    return true
+  }
+
   /** Sidebar search: recent sessions for an empty query, otherwise title / file / message matches (server-side). */
   async search(query) {
     return this.database.search(query)
@@ -179,6 +230,7 @@ export class SessionCoordinator {
     if (this.closed) return undefined
     const version = ++this.version
     const controller = this.snapshot.controller
+    const documentTasks = this.documentTasks.get(this.snapshot.activeSessionId)
     controller?.setLocked(true)
     this.publish({ busy: true, error: '' })
     try {
@@ -190,6 +242,7 @@ export class SessionCoordinator {
     } finally {
       controller?.setLocked(false)
       this.snapshot.controller?.setLocked(false)
+      if (this.snapshot.controller === controller) documentTasks?.resume()
       if (version === this.version) this.publish({ busy: false })
     }
   }
@@ -202,6 +255,7 @@ export class SessionCoordinator {
       this.publish({
         sessions,
         sidebarPinned: settings.sidebarPinned,
+        sidebarPosition: settings.sidebarPosition === 'top' ? 'top' : 'left',
         explanationPanel: panelPreferences(settings.explanationPanel, EXPLANATION_PANEL),
         chatPanel: panelPreferences(settings.chatPanel, CHAT_PANEL),
         translation: translationSettings(settings.translation),
@@ -220,7 +274,8 @@ export class SessionCoordinator {
     const target = sessionId ?? null
     const opened = !this.snapshot.busy && target === this.snapshot.activeSessionId ? true : await this.transition(async (version) => {
       if (target === this.snapshot.activeSessionId) return true
-      await this.snapshot.controller?.checkpoint()
+      // 切换不打断生成：等当前课件在途的讲解/回答自然结束并落库；保存失败则保留当前会话。
+      await this.settle(this.snapshot.controller)
       if (!target) {
         await this.install(null, version)
         return true
@@ -251,9 +306,9 @@ export class SessionCoordinator {
       return false
     }
     const relinked = await this.transition(async (version) => {
-      await this.snapshot.controller?.checkpoint()
+      await this.settle(this.snapshot.controller)
       const source = documentSource(file)
-      await this.database.relink(sessionId, source.path ? source : { blob: new Blob([await file.arrayBuffer()], { type: DOCUMENT_MIME[kind] }) })
+      await this.database.relink(sessionId, source.path ? { path: source.path } : { blob: source.blob ?? file })
       const prepared = await this.prepare(sessionId)
       try {
         if (this.closed || version !== this.version) return false
@@ -268,37 +323,41 @@ export class SessionCoordinator {
 
   /**
    * Create a session from one uploaded document and open it.
+   * @param {File} file
+   * @param {{ path: string } | { blob: Blob }} [source] where the courseware lives: the desktop path (recorded, not
+   *   copied) or the bytes to store in the data directory; defaults to what the preload bridge reports for `file`.
    * @returns {Promise<string|null>} the new session id.
    */
-  async upload(file) {
+  async upload(file, source = documentSource(file)) {
     const kind = documentKind(file)
     if (!kind) {
       this.publish({ error: isLegacyOffice(file) ? t('workbench.legacyOffice') : t('workbench.unsupportedFile') })
       return null
     }
+    const document = source?.path ? { path: source.path } : { blob: source?.blob ?? file }
     const created = await this.transition(async (version) => {
-      const fileBlob = new Blob([await file.arrayBuffer()], { type: DOCUMENT_MIME[kind] })
-      const loaded = await this.dependencies.load(fileBlob, kind)
+      // The picked file is itself a Blob: render it directly instead of copying its bytes first.
+      const loaded = await this.dependencies.load(file, kind)
       let installed = false
       try {
         if (this.closed || version !== this.version) return null
-        await this.snapshot.controller?.checkpoint()
+        // 替换当前课件也不打断生成：等它的回答自然结束并落库；保存失败则保留当前会话。
+        await this.settle(this.snapshot.controller)
         if (this.closed || version !== this.version) return null
-        const session = newSession(file.name)
-        const source = documentSource(file)
+        const session = newSession(titleFor(file.name))
         const workspace = {
           sessionId: session.id,
           documentId: crypto.randomUUID(),
           fileName: file.name,
           fileType: kind,
-          fileSize: fileBlob.size,
+          fileSize: file.size,
           totalPages: loaded.totalPages,
           currentPage: 1,
-          filePath: source.path ?? null,
+          filePath: document.path ?? null,
           fileMissing: false,
         }
         // Desktop: only the file's location is stored; the browser has no path and uploads a copy.
-        await this.database.create(session, workspace, source.path ? source : { blob: fileBlob })
+        await this.database.create(session, workspace, document)
         loaded.materials.attach?.(session.id)
         // The server opens every new session with one conversation that shares the session id.
         const conversations = [{ id: session.id, createdAt: session.createdAt }]
@@ -312,13 +371,6 @@ export class SessionCoordinator {
       }
     })
     return created ?? null
-  }
-
-  async rename(sessionId, title) {
-    await this.transition(async () => {
-      await this.database.rename(sessionId, title)
-      await this.refresh()
-    })
   }
 
   /** @returns {Promise<boolean>} whether the removed session was the open one. */
@@ -351,8 +403,14 @@ export class SessionCoordinator {
     void this.snapshot.controller?.stopAll()
     void this.materials?.destroy()
     this.materials = null
-    this.snapshot = { ...this.snapshot, busy: false }
+    this.documentTasks.clear()
+    this.snapshot = { ...this.snapshot, busy: false, settling: false }
   }
+}
+
+/** 会话标题取课件文件名，最多 80 个 Unicode 码点（服务端同口径）；磁盘上的 fileName 保留完整名字。 */
+function titleFor(name) {
+  return Array.from(String(name ?? '')).slice(0, 80).join('')
 }
 
 /** Materials of a session whose document file is gone: the preview reports it, generating explains why it cannot run. */

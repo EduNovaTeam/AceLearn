@@ -211,6 +211,10 @@ let flashTimer = null
 
 // ── 「一键翻译」: one translator per session (this component is remounted per session) ──
 const translator = new PreviewTranslator({ sessionId: props.app.activeSessionId, document: props.app.document })
+const unregisterDocumentTasks = props.coordinator.registerDocumentTasks(props.app.activeSessionId, {
+  settle: () => translator.settle(),
+  resume: () => translator.resume(),
+})
 watch(() => [props.app.translation.sourceLanguage, targetLanguage(props.app.translation)], ([source, target]) => {
   translator.configure({ source, target })
 }, { immediate: true })
@@ -534,6 +538,7 @@ onMounted(() => {
   if (!props.app.document.missing) void translator.check()
 })
 onBeforeUnmount(() => {
+  unregisterDocumentTasks()
   disposed = true
   cancelEditQuestion()
   for (const item of screenshots.value) discardScreenshot(props.app.activeSessionId, item.id)

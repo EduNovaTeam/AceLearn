@@ -506,6 +506,113 @@ describe('generation lifecycle', () => {
     await expect(controller.checkpoint()).rejects.toThrow('保留当前会话')
   })
 
+  it('graceful checkpoint lets every in-flight generation finish and saves its final answer', async () => {
+    const gates = new Map([[1, deferred()], [2, deferred()]])
+    const signals = []
+    const { controller, records, dependencies: deps } = await setup({
+      stream: vi.fn(async (request, signal, text) => {
+        signals.push(signal)
+        text(`第 ${request.pageNumber} 页讲解`)
+        await gates.get(request.pageNumber).promise
+      }),
+    })
+    const first = controller.explainPage(1)
+    const second = controller.explainPage(2)
+    await vi.waitFor(() => expect(controller.getSnapshot().explainPhases).toEqual({ 1: 'submitted', 2: 'submitted' }))
+    expect(controller.getSnapshot().settling).toBe(false)
+    const checkpointing = controller.checkpoint({ graceful: true })
+    // 检查点期间：显示等待状态、不接受新生成、不中止任何通道。
+    expect(controller.getSnapshot().settling).toBe(true)
+    await controller.send('检查点期间的新问题')
+    expect(deps.stream).toHaveBeenCalledTimes(2)
+    expect(signals.map(signal => signal.aborted)).toEqual([false, false])
+    gates.get(1).resolve()
+    gates.get(2).resolve()
+    await Promise.all([first, second, checkpointing])
+    expect(controller.getSnapshot()).toMatchObject({ settling: false, phase: 'idle', explainPhases: {} })
+    const lectures = controller.getSnapshot().messages
+      .filter(message => message.kind === 'explain' && message.role === 'assistant')
+    expect(lectures.map(message => message.status)).toEqual(['completed', 'completed'])
+    expect([...records.values()].filter(message => message.kind === 'explain' && message.role === 'assistant')
+      .every(message => message.status === 'completed')).toBe(true)
+  })
+
+  it('graceful checkpoint waits through page material preparation and still streams the answer', async () => {
+    const gate = deferred()
+    const { controller, dependencies: deps } = await setup({
+      prepare: vi.fn(async snapshot => {
+        await gate.promise
+        return { currentPage: { pageNumber: snapshot.pageNumber, text: 'PDF', image: 'image' }, nearbyPages: [] }
+      }),
+    })
+    const sending = controller.send('问题')
+    await vi.waitFor(() => expect(deps.prepare).toHaveBeenCalledTimes(1))
+    const checkpointing = controller.checkpoint({ graceful: true })
+    expect(controller.getSnapshot().settling).toBe(true)
+    gate.resolve()
+    await Promise.all([sending, checkpointing])
+    expect(deps.stream).toHaveBeenCalledTimes(1)
+    expect(controller.getSnapshot().messages[1]).toMatchObject({ status: 'completed', content: '完成的回答' })
+    expect(controller.getSnapshot().settling).toBe(false)
+  })
+
+  it('an explicit stop stays immediate while a graceful checkpoint is waiting', async () => {
+    let aborted = false
+    const { controller } = await setup({
+      stream: (_request, signal) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          aborted = true
+          reject(new DOMException('stopped', 'AbortError'))
+        })
+      }),
+    })
+    const sending = controller.send('问题')
+    await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe('submitted'))
+    const checkpointing = controller.checkpoint({ graceful: true })
+    await controller.stop()
+    await Promise.all([sending, checkpointing])
+    expect(aborted).toBe(true)
+    expect(controller.getSnapshot().messages[1]).toMatchObject({ status: 'stopped' })
+    expect(controller.getSnapshot()).toMatchObject({ settling: false, phase: 'idle' })
+  })
+
+  it('a plain checkpoint still stops a running answer immediately', async () => {
+    let aborted = false
+    const { controller } = await setup({
+      stream: (_request, signal) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          aborted = true
+          reject(new DOMException('stopped', 'AbortError'))
+        })
+      }),
+    })
+    const sending = controller.send('问题')
+    await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe('submitted'))
+    await controller.checkpoint()
+    expect(aborted).toBe(true)
+    await sending
+    expect(controller.getSnapshot().messages[1].status).toBe('stopped')
+  })
+
+  it('a failed final save makes the graceful checkpoint refuse to release the session', async () => {
+    const gate = deferred()
+    const { controller, store } = await setup({
+      stream: async (_request, _signal, text) => {
+        text('完整回答')
+        await gate.promise
+      },
+    })
+    const sending = controller.send('问题')
+    await vi.waitFor(() => expect(controller.getSnapshot().messages[1]?.content).toBe('完整回答'))
+    vi.mocked(store.messages).mockRejectedValue(new Error('quota'))
+    const checkpointing = controller.checkpoint({ graceful: true })
+    gate.resolve()
+    await expect(checkpointing).rejects.toThrow('保留当前会话')
+    await sending
+    expect(controller.getSnapshot().settling).toBe(false)
+    expect(controller.locked).toBe(false)
+  })
+
   it('reports a restore failure and never generates before the store is restored', async () => {
     const memory = memoryStore()
     vi.mocked(memory.store.restore).mockRejectedValueOnce(new Error('blocked'))

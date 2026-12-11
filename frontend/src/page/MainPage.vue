@@ -11,30 +11,37 @@
       </div>
     </div>
 
-    <div v-else-if="!coordinator" class="main-page-body loading-body">
+    <div v-else-if="!coordinator || !app?.ready" class="main-page-body loading-body">
       <div class="content-shell loading-shell" role="status">{{ t('common.loading') }}</div>
     </div>
 
-    <div v-else class="main-page-body">
-      <!-- Sidebar: collapsed=64px, pinned=240px; hover-expanded uses collapsed slot
-           so the floating sidebar overlays the rest. -->
-      <div class="sidebar-slot" data-testid="sidebar-slot" :style="sidebarSlotStyle">
+    <div v-else class="main-page-body" :class="{ 'navigation-top': sidebarPosition === 'top' }">
+      <div ref="sidebarSlot" class="sidebar-slot" data-testid="sidebar-slot" :style="sidebarSlotStyle">
         <SideBar
           :pinned="Boolean(app?.sidebarPinned)"
           :hovered="hovered"
-          :sessions="app?.sessions || []"
+          :position="sidebarPosition"
+          :sessions="sessionTabs"
           :active-session-id="app?.activeSessionId ?? null"
           :disabled="sidebarDisabled"
-          @update:pinned="onPin"
           @update:hovered="hovered = $event"
           @new-chat="onNewSession"
           @search-chat="searchOpen = true"
           @open-settings="settingsOpen = true"
           @select-session="onSelectSession"
-          @rename-session="onRenameSession"
+          @reorder="onReorder"
           @delete-session="onDeleteSession"
         />
       </div>
+      <div
+        v-if="!app?.sidebarPinned"
+        class="navigation-edge"
+        :class="{ top: sidebarPosition === 'top' }"
+        data-testid="navigation-edge"
+        aria-hidden="true"
+        @pointerenter="hovered = true"
+        @dragenter="hovered = true"
+      />
 
       <div class="content-region">
         <WorkspaceContent :coordinator="coordinator" :app="app" @opened="openSession" />
@@ -48,7 +55,12 @@
       :coordinator="coordinator"
       @select="onSelectSession"
     />
-    <UserSettingsModal v-model:show="settingsOpen" />
+    <UserSettingsModal
+      v-model:show="settingsOpen"
+      :navigation="app"
+      @update:sidebar-position="onSidebarPosition"
+      @update:sidebar-pinned="onPin"
+    />
   </main>
 </template>
 
@@ -65,6 +77,8 @@ import { useExternalStore } from '@/composables/useExternalStore.js'
 import { ensureAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
 import { readingSettings } from '@/lib/learning/reading-settings.js'
 import { createSessionCoordinator } from '@/lib/pdf/session.js'
+import { acknowledgeNativeDocument, onNativeDocumentsAvailable, pendingNativeDocuments, readNativeDocument } from '@/api/native-documents.js'
+import { nativeDocumentInbox } from '@/lib/learning/native-inbox.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -78,20 +92,60 @@ const unavailable = computed(() => !loading.value && Boolean(loadError.value))
 // holds, and their private fields throw through a Proxy.
 const coordinator = shallowRef(null)
 const app = useExternalStore(coordinator)
+const learning = useExternalStore(() => app.value?.controller)
+const sessionTabs = computed(() => (app.value?.sessions || []).map(session => (
+  session.id === app.value?.activeSessionId
+    ? { ...session, used: session.used || Boolean(learning.value?.messages?.length) }
+    : session
+)))
+const sidebarSlot = ref(null)
+const sidebarPosition = computed(() => app.value?.sidebarPosition === 'top' ? 'top' : 'left')
+let inbox = null
+let unsubscribeDocuments = null
+let disposed = false
 
 const hovered = ref(false)
 const settingsOpen = ref(false)
 const searchOpen = ref(false)
 
 const sidebarDisabled = computed(() => !app.value || !app.value.ready || Boolean(app.value.busy))
-const sidebarSlotStyle = computed(() => ({
-  width: app.value?.sidebarPinned ? '240px' : '64px',
-  flex: `0 0 ${app.value?.sidebarPinned ? '240px' : '64px'}`,
-  position: 'relative',
-}))
+const sidebarSlotStyle = computed(() => {
+  const top = sidebarPosition.value === 'top'
+  const size = app.value?.sidebarPinned ? (top ? '52px' : '240px') : '0px'
+  return { width: top ? '100%' : size, height: top ? size : '100%', flex: `0 0 ${size}`, position: 'relative' }
+})
 
 function onPin(value) {
-  coordinator.value?.setPinned(Boolean(value))
+  hovered.value = false
+  if (!value && sidebarSlot.value?.contains(document.activeElement)) document.activeElement?.blur()
+  void coordinator.value?.setPinned(Boolean(value))
+}
+
+function onSidebarPosition(value) {
+  hovered.value = false
+  void coordinator.value?.setSidebarPosition(value)
+}
+
+async function onReorder(ids) {
+  await coordinator.value?.reorder(ids)
+  if (app.value?.error) message.error(app.value.error)
+}
+
+async function onNavigationKey(event) {
+  if (!app.value?.ready || event.defaultPrevented || event.repeat) return
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'b') {
+    event.preventDefault()
+    // The shortcut only reveals an already auto-hidden bar; only Settings changes the saved mode.
+    if (app.value.sidebarPinned) return
+    hovered.value = !hovered.value
+    if (hovered.value) {
+      await nextTick()
+      sidebarSlot.value?.querySelector('button:not([disabled])')?.focus()
+    } else if (sidebarSlot.value?.contains(document.activeElement)) document.activeElement?.blur()
+  } else if (event.key === 'Escape' && !app.value.sidebarPinned && hovered.value && !settingsOpen.value && !searchOpen.value) {
+    if (sidebarSlot.value?.contains(document.activeElement)) document.activeElement?.blur()
+    hovered.value = false
+  }
 }
 
 // 「新建会话」= 回到默认页（上传课件）；会话只在上传课件后创建。
@@ -99,23 +153,22 @@ function onNewSession() {
   if (route.name !== 'main') router.push('/')
 }
 
-function openSession(sessionId) {
-  if (sessionId && routeSessionId.value !== sessionId) router.push(`/read/${sessionId}`)
+async function openSession(sessionId) {
+  if (sessionId && routeSessionId.value !== sessionId) await router.push(`/read/${sessionId}`)
 }
 
 function onSelectSession(session) {
   openSession(session.id)
 }
 
-async function onRenameSession(sessionId, title) {
-  await coordinator.value?.rename(sessionId, title)
-  if (app.value?.error) message.error(app.value.error)
-}
 
 async function onDeleteSession(sessionId) {
+  const sessions = app.value?.sessions || []
+  const index = sessions.findIndex(session => session.id === sessionId)
+  const next = (sessions[index + 1] ?? sessions[index - 1])?.id
   const wasOpen = await coordinator.value?.remove(sessionId)
   if (app.value?.error) message.error(app.value.error)
-  else if (wasOpen) router.replace('/')
+  else if (wasOpen) await router.replace(next ? `/read/${next}` : '/')
 }
 
 // The route is the only session source: `/` opens nothing, `/read/<id>` opens
@@ -125,24 +178,46 @@ async function syncRoute() {
   if (!coordinator.value) return
   const target = routeSessionId.value
   const opened = await coordinator.value.open(target)
-  if (!opened && target && routeSessionId.value === target) {
+  if (!opened && routeSessionId.value === target) {
     message.error(app.value?.error || t('workbench.sessionMissing'))
-    router.replace('/')
+    const active = app.value?.activeSessionId
+    await router.replace(active ? `/read/${active}` : '/')
   }
 }
 watch(routeSessionId, () => { void syncRoute() })
 
 defineExpose({ onPin, syncRoute })
 
+function reportOpenError(cause, document) {
+  const error = cause instanceof Error ? cause.message : t('workbench.storageFailed')
+  message.error(document ? t('workbench.openFileFailed', { name: document.name, error }) : error)
+}
+
 onMounted(async () => {
+  window.addEventListener('keydown', onNavigationKey)
   await ensureAppSettings()
-  if (unavailable.value) return
+  if (unavailable.value || disposed) return
   coordinator.value = markRaw(createSessionCoordinator())
   await nextTick()
   await coordinator.value.restore?.()
-  // 「启动时恢复上次的会话」: the app starts on `/`; go back to the session it was closed on (if it still exists).
+  if (disposed) return
+  inbox = nativeDocumentInbox({
+    list: pendingNativeDocuments,
+    read: readNativeDocument,
+    acknowledge: acknowledgeNativeDocument,
+    open: async (blob, document) => {
+      const id = await coordinator.value.upload(new File([blob], document.name, { type: blob.type }), { path: document.path })
+      if (!id) throw new Error(app.value?.error || t('workbench.storageFailed'))
+      await openSession(id)
+    },
+    onError: reportOpenError,
+  })
+  unsubscribeDocuments = onNativeDocumentsAvailable(() => { void inbox.drain().catch(reportOpenError) })
+  // Explicit OS opens take precedence over restoring the last session.
+  const received = await inbox.drain().catch(cause => { reportOpenError(cause); return true })
+  if (disposed) return
   const last = app.value?.lastSessionId
-  if (readingSettings(appSettings.value).restoreLastSession && route.name === 'main' && last
+  if (!received && readingSettings(appSettings.value).restoreLastSession && route.name === 'main' && last
     && app.value.sessions.some(session => session.id === last)) {
     await router.replace(`/read/${last}`)
   }
@@ -150,6 +225,10 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  window.removeEventListener('keydown', onNavigationKey)
+  unsubscribeDocuments?.()
+  inbox?.dispose()
   coordinator.value?.close?.()
 })
 </script>
@@ -164,15 +243,21 @@ onBeforeUnmount(() => {
   background: var(--nw-bg-base);
 }
 .main-page-body {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   overflow: hidden;
 }
+.main-page-body.navigation-top { flex-direction: column; }
+.navigation-edge { position: absolute; z-index: 60; top: 0; left: 0; width: 4px; height: 100%; }
+.navigation-edge.top { width: 100%; height: 4px; }
 .sidebar-slot {
-  height: 100%;
-  transition: width 200ms ease, flex-basis 200ms ease;
+  min-width: 0;
+  min-height: 0;
+  transition: width 200ms ease, height 200ms ease, flex-basis 200ms ease;
 }
+@media (prefers-reduced-motion: reduce) { .sidebar-slot { transition: none; } }
 .content-region,
 .content-shell {
   position: relative;

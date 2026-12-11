@@ -100,12 +100,15 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - PDF translations are drawn over the page in the surrounding colours; PowerPoint, Word and Markdown translations replace the text in a copy of the rendered pages or sections, keeping fonts, colours, bullets and heading anchors. Markdown headings, compact and nested lists, table cells, quotes and body text are all translated; code, formulas, images and link targets stay in place. Text inside images is not translated, and the button is disabled for files without enough text
 - Only the visible pages and two pages on either side are translated, at most two at a time. Translations are cached per page and target language, so reopening a page does not call the model again
 - Validated batches are saved immediately. If a later batch fails or is interrupted, retry translates only unfinished blocks and keeps completed translations visible. Missing or invalid model output is not cached as a successful copy of the original. Browser fallback only handles unfinished blocks and remains in memory, not the database.
-- Structured formulas (KaTeX / MathML) and explicit LaTeX stay unchanged while surrounding prose is translated. **Settings → Reading → Skip formulas when translating** (BETA, off by default) additionally skips high-confidence formula-only text, never entire paragraphs containing explanatory prose.
+- Structured formulas (KaTeX / MathML) and explicit LaTeX stay unchanged while surrounding prose is translated. **Settings → Reading → Skip formulas when translating** is on by default and additionally skips high-confidence formula-only text, never entire paragraphs containing explanatory prose. An explicitly saved off setting is retained.
 - Translated text can be quoted like the original
 
 ### Sessions
 
-- One session per courseware; the sidebar creates, searches (by session name, file name and message text), renames and deletes sessions, with a two-step confirmation for deletion. Deleting a session never touches the courseware file
+- Each open courseware session is a tab. Choose a left sidebar or top bar under **Settings → Personalization**, drag tabs to reorder them, or use Alt + an arrow key on a focused tab. New session and search stay at the beginning; settings stays at the end.
+- Closing a tab deletes that session's learning records, never its original file. A tab with explanations or questions needs a second click on the close button (which changes into a trash icon); moving away cancels the confirmation. Unused tabs close immediately.
+- Switching courseware lets the current generations finish and saves their results before releasing the previous courseware. The stop button still cancels immediately.
+- Only **Settings → Personalization → Hide toolbar** changes whether the bar stays pinned. Neither the sidebar nor the top bar has pin/hide buttons. In auto-hide mode, hover the left or top edge, or use Ctrl/⌘ + B to reveal an overlay temporarily; the shortcut never changes the saved mode. The top bar starts with the logo. Tab order and layout preferences survive a restart.
 - Reopening a session returns to the page you left. With **Settings → General → Reopen the last session at startup** (off by default) the app starts on the session it was closed on
 
 ### Learning memory
@@ -127,11 +130,12 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 
 ### Prebuilt packages
 
-Download the portable packages from [GitHub Releases](https://github.com/EduNovaTeam/AceLearn/releases). Packages through v0.1.3 keep their original `DeckRush` filenames; newer builds use `AceLearn`.
+Download the packages from [GitHub Releases](https://github.com/EduNovaTeam/AceLearn/releases). Portable builds remain available alongside the Windows installer. Packages through v0.1.3 keep their original `DeckRush` filenames; newer builds use `AceLearn`.
 
 | System | File | Run |
 | --- | --- | --- |
 | Windows 10 / 11 (x64) | `AceLearn-<version>-win-x64-portable.exe` | Double-click |
+| Windows 10 / 11 (x64), installer | `AceLearn-<version>-win-x64-setup.exe` | Install for the current user or all users |
 | macOS (Apple silicon / Intel) | `AceLearn-<version>-mac-arm64.zip` / `-mac-x64.zip` | Unzip and open `AceLearn.app` |
 | Linux (x64) | `AceLearn-<version>-linux-x86_64.AppImage` | `chmod +x`, then run |
 
@@ -141,6 +145,12 @@ The packages are **not code-signed**, so the first launch is blocked:
 
 - **Windows**: on "Windows protected your PC", click "More info" → "Run anyway".
 - **macOS**: when the app cannot be opened, go to System Settings → Privacy & Security and click "Open Anyway" at the bottom of the page.
+
+### Opening files from the system
+
+Open a PDF, PPTX, DOCX, MD or Markdown file with AceLearn from your file manager, or use **File → Open…** / Ctrl/⌘ + O. Each explicit open creates a new session, even for the same file. Multiple files open in order; a failed file does not discard the remaining ones. Opening a file does not start a model request.
+
+The Windows installer and macOS app declare supported document types. The Windows portable build can be selected manually in **Open with**. On Linux, explicitly install or remove desktop integration from the **File** menu; keep the AppImage in a stable location. Integration registers AceLearn as an available application without changing the default reader.
 
 ### Build from source
 
@@ -237,6 +247,7 @@ When a single answer is cut off by the model's output budget (`max_tokens` reach
 | Show the explanation column | on |
 | Show the chat column | on |
 | Markdown heading depth (focus and explanations follow headings down to this level) | 3 (1–6) |
+| Skip formula-only text when translating | on |
 
 **Settings → General → Reopen the last session at startup** (off by default) reopens the session the app was closed on; the new-version notice is only shown on the new-session page.
 
@@ -274,14 +285,14 @@ When on, the model can search the web for material outside the courseware while 
 
 ## Notes
 
-- Command line: `--data-dir <path>` is the only flag.
+- Command line: `--data-dir <path>` selects the data directory; document paths or local `file://` URLs open as new sessions.
 - Environment variables: `DECKRUSH_DATA_DIR` (data directory); `DECKRUSH_MODEL_BASE_URL`, `DECKRUSH_MODEL_ID` and `DECKRUSH_MODEL_API_KEY` fill in the default model only while its base URL is still empty; `MODEL_TIMEOUT_MS` (default `120000`), `MODEL_OUTPUT_TOKENS` (default `4096`) and `MODEL_EXPLAIN_OUTPUT_TOKENS` limit model requests.
-- One instance runs per data directory; launching again with the same directory brings the existing window to the front.
+- One instance runs per data directory; launching again with the same directory brings the existing window to the front and opens any supplied documents there.
 - Packages are produced for Windows x64, macOS arm64 / x64 and Linux x64.
 
 ## Tech Stack
 
-- Desktop shell: Electron, packaged with electron-builder (Windows portable, macOS zip, Linux AppImage)
+- Desktop shell: Electron, packaged with electron-builder (Windows portable and NSIS installer, macOS zip, Linux AppImage)
 - Local server: Hono + `node:sqlite`; courseware files stored on disk
 - Model calls: Vercel AI SDK (`@ai-sdk/openai-compatible`) + Zod
 - Interface: Vue 3 + Vite + Naive UI + vue-i18n, Ionicons 5

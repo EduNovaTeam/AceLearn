@@ -365,6 +365,7 @@
 .markdown img { max-width: 100%; height: auto; border-radius: 6px; }
 .markdown svg:not(.katex svg) { display: block; max-width: 100%; height: auto; margin: 0.6em auto; }
 .markdown a { color: var(--nw-primary); text-decoration: none; }
+.markdown a.page-link { text-decoration: underline dashed; }
 .markdown a:hover { text-decoration: underline; }
 .markdown blockquote {
   border-left: 3px solid var(--nw-border-strong);
