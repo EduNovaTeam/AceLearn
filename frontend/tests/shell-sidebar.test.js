@@ -265,17 +265,13 @@ describe('SideBar', () => {
     expect(wrapper.emitted('update:hovered').at(-1)).toEqual([false])
   })
 
-  it('pins and auto-hides from the switch', async () => {
-    const pinned = mount(SideBar, { props: { ...baseProps(), pinned: true } })
-    const hide = pinned.find('[data-testid="sidebar-autohide"]')
-    await hide.trigger('click')
-    expect(pinned.emitted('update:pinned').at(-1)).toEqual([false])
-    expect(pinned.emitted('update:hovered').at(-1)).toEqual([false])
-
-    const floating = mount(SideBar, { props: { ...baseProps(), hovered: true } })
-    const pin = floating.find('[data-testid="sidebar-autohide"]')
-    await pin.trigger('click')
-    expect(floating.emitted('update:pinned').at(-1)).toEqual([true])
+  it.each([
+    { position: 'left', pinned: true }, { position: 'left', pinned: false },
+    { position: 'top', pinned: true }, { position: 'top', pinned: false },
+  ])('has no pin or hide button in $position with pinned=$pinned', ({ position, pinned }) => {
+    const wrapper = mount(SideBar, { props: { ...baseProps(), position, pinned, hovered: !pinned } })
+    expect(wrapper.find('[data-testid="sidebar-autohide"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sidebar-settings"]').exists()).toBe(true)
   })
 
   it('forwards new-chat, search, settings, select, delete and reorder', async () => {
@@ -468,13 +464,33 @@ describe('MainPage shell', () => {
     expect(sidebar().props('pinned')).toBe(true)
     expect(wrapper.find('[data-testid="sidebar-slot"]').attributes('style')).toContain('width: 240px')
 
-    await wrapper.find('[data-testid="sidebar-autohide"]').trigger('click')
+    wrapper.findComponent(UserSettingsModal).vm.$emit('update:sidebar-pinned', false)
+    await flushPromises()
     expect(coordinator.setPinned).toHaveBeenCalledWith(false)
 
     coordinatorState.setSnapshot({ sidebarPosition: 'top' })
     await nextTick()
     expect(sidebar().props('position')).toBe('top')
     expect(wrapper.find('[data-testid="sidebar-slot"]').attributes('style')).toContain('52px')
+    wrapper.unmount()
+  })
+
+  it('never changes the saved pin mode with Ctrl+B, only transiently reveals an auto-hidden bar', async () => {
+    coordinatorState.setSnapshot({ sidebarPinned: true })
+    const wrapper = mountMain()
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true }))
+    await flushPromises()
+    expect(coordinator.setPinned).not.toHaveBeenCalled()
+    expect(wrapper.findComponent(SideBar).props('pinned')).toBe(true)
+
+    coordinatorState.setSnapshot({ sidebarPinned: false })
+    await nextTick()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true }))
+    await flushPromises()
+    expect(wrapper.findComponent(SideBar).props('hovered')).toBe(true)
+    expect(coordinatorState.state.snapshot.sidebarPinned).toBe(false)
+    expect(coordinator.setPinned).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

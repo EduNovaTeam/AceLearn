@@ -4,7 +4,7 @@
   Courseware tabs and the session chrome, in two layouts:
 
     left — a 240px column: brand, new session, search, the vertical
-           courseware tabs, then the auto-hide switch and settings at the bottom.
+           courseware tabs, then settings at the bottom.
     top  — a 52px bar: logo, new session and search at the left, horizontal
            courseware tabs, then settings at the far right. Auto-hide is configured in Settings.
 
@@ -15,9 +15,9 @@
   (`floating`) so it never squeezes the content. When closed the sidebar is
   `inert`, so nothing inside it can be reached with Tab.
 
-  The parent owns `pinned` and `hovered`; this component reports what it wants
-  through `update:pinned` (the auto-hide button) and `update:hovered` (pointer
-  enter/leave with a short delay, focus entering/leaving, drag and confirm).
+  The parent supplies the saved pinned state from Settings. This component
+  reports only transient visibility through `update:hovered` (pointer, focus,
+  drag and close confirmation).
 -->
 <template>
   <aside
@@ -87,17 +87,6 @@
 
     <div class="trailing">
       <button
-        v-if="position === 'left'"
-        class="icon-btn auto-hide-btn"
-        type="button"
-        data-testid="sidebar-autohide"
-        :aria-label="pinActionLabel"
-        :title="pinActionLabel"
-        @click="onTogglePinned"
-      >
-        <n-icon :size="18" :component="pinned ? EyeOffOutline : PinOutline" />
-      </button>
-      <button
         class="action settings-action"
         type="button"
         data-testid="sidebar-settings"
@@ -120,8 +109,6 @@ import {
   AddOutline,
   SearchOutline,
   SettingsOutline,
-  EyeOffOutline,
-  PinOutline,
 } from '@vicons/ionicons5'
 import SessionList from './SessionList.vue'
 
@@ -129,7 +116,7 @@ import SessionList from './SessionList.vue'
 const HIDE_DELAY = 180
 
 const props = defineProps({
-  /** Auto-hide switch: `false` = the sidebar is out of the layout. */
+  /** Saved preference from Settings: `false` = the sidebar is out of the layout. */
   pinned: { type: Boolean, default: false },
   /** Pointer is on the edge hotzone or the sidebar (the parent owns the hotzone). */
   hovered: { type: Boolean, default: false },
@@ -140,7 +127,7 @@ const props = defineProps({
   position: { type: String, default: 'left', validator: (value) => ['left', 'top'].includes(value) },
 })
 const emit = defineEmits([
-  'update:pinned', 'update:hovered', 'new-chat', 'search-chat', 'open-settings', 'select-session', 'delete-session', 'reorder',
+  'update:hovered', 'new-chat', 'search-chat', 'open-settings', 'select-session', 'delete-session', 'reorder',
 ])
 
 const pointerInside = ref(false)
@@ -153,7 +140,6 @@ let hideTimer = null
 /** Focus, a drag in progress or a pending close keep the sidebar open even when the pointer leaves. */
 const held = computed(() => focusInside.value || dragging.value || confirming.value)
 const expanded = computed(() => props.pinned || props.hovered || held.value)
-const pinActionLabel = computed(() => (props.pinned ? t('nav.autoHideSidebar') : t('nav.pinSidebar')))
 
 function clearHide() {
   if (hideTimer) {
@@ -240,11 +226,6 @@ function onDragChange(draggingNow) {
   dragging.value = draggingNow
   if (draggingNow) reveal()
   else requestHide()
-}
-function onTogglePinned() {
-  clearHide()
-  emit('update:pinned', !props.pinned)
-  emit('update:hovered', false)
 }
 function onNewChat() {
   if (props.disabled) return
@@ -354,22 +335,6 @@ onBeforeUnmount(() => {
   font-size: 15px;
   font-weight: 600;
 }
-.icon-btn {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--nw-text-secondary, #5A6470);
-  cursor: pointer;
-}
-.icon-btn:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); color: var(--nw-text-primary, #1F2329); }
-.icon-btn:focus-visible,
 .action:focus-visible,
 .sidebar :deep(.session-tab-main:focus-visible),
 .sidebar :deep(.session-close:focus-visible) {

@@ -108,7 +108,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - Each open courseware session is a tab. Choose a left sidebar or top bar under **Settings → Personalization**, drag tabs to reorder them, or use Alt + an arrow key on a focused tab. New session and search stay at the beginning; settings stays at the end.
 - Closing a tab deletes that session's learning records, never its original file. A tab with explanations or questions needs a second click on the close button (which changes into a trash icon); moving away cancels the confirmation. Unused tabs close immediately.
 - Switching courseware lets the current generations finish and saves their results before releasing the previous courseware. The stop button still cancels immediately.
-- **Settings → Personalization → Hide toolbar** removes the tab bar from the layout: hover the left or top edge to reveal an overlay, or press Ctrl/⌘ + B. The top bar starts with the logo and has no hide button. Tab order and layout preferences survive a restart.
+- Only **Settings → Personalization → Hide toolbar** changes whether the bar stays pinned. Neither the sidebar nor the top bar has pin/hide buttons. In auto-hide mode, hover the left or top edge, or use Ctrl/⌘ + B to reveal an overlay temporarily; the shortcut never changes the saved mode. The top bar starts with the logo. Tab order and layout preferences survive a restart.
 - Reopening a session returns to the page you left. With **Settings → General → Reopen the last session at startup** (off by default) the app starts on the session it was closed on
 
 ### Learning memory

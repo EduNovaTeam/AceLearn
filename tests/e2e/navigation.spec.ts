@@ -24,6 +24,11 @@ test('left and top tabs keep actions at opposite ends, reorder persistently and 
   const search = page.getByTestId('sidebar-search');
   const gear = page.getByTestId('sidebar-settings');
   const first = sessionRow(page, 'Alpha.pdf');
+  const savedPinned = async () => (await (await page.request.get('/api/learning/state')).json()).settings.sidebarPinned;
+  await expect(page.getByTestId('sidebar-autohide')).toHaveCount(0);
+  await page.keyboard.press('Control+b');
+  await expect(page.getByTestId('sidebar-slot')).toHaveCSS('width', '240px');
+  expect(await savedPinned()).toBe(true);
   expect((await create.boundingBox())!.y).toBeLessThan((await first.boundingBox())!.y);
   expect((await search.boundingBox())!.y).toBeLessThan((await first.boundingBox())!.y);
   expect((await gear.boundingBox())!.y).toBeGreaterThan((await sessionRow(page, 'Gamma.pdf').boundingBox())!.y);
@@ -67,6 +72,7 @@ test('left and top tabs keep actions at opposite ends, reorder persistently and 
   await page.keyboard.press('Control+b');
   await expect(create).toBeFocused();
   expect(await content.boundingBox()).toEqual(before);
+  expect(await savedPinned()).toBe(false);
   await page.keyboard.press('Escape');
   await expect.poll(async () => (await page.locator('aside.sidebar').boundingBox())!.y).toBeLessThan(0);
 });

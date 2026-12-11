@@ -1,8 +1,6 @@
 // Sidebar chrome, courseware tabs and the settings entry.
 export default {
   zh: {
-    'nav.autoHideSidebar': '自动隐藏标签栏',
-    'nav.pinSidebar': '固定标签栏',
     'nav.sidebarAria': '会话导航',
     'nav.newSession': '新建会话',
     'nav.noSessions': '暂无会话',
@@ -24,8 +22,6 @@ export default {
     'nav.messageCount': '{count} 条消息',
   },
   en: {
-    'nav.autoHideSidebar': 'Auto-hide tab bar',
-    'nav.pinSidebar': 'Pin tab bar',
     'nav.sidebarAria': 'Session navigation',
     'nav.newSession': 'New session',
     'nav.noSessions': 'No sessions yet',

@@ -24,7 +24,6 @@
           :sessions="sessionTabs"
           :active-session-id="app?.activeSessionId ?? null"
           :disabled="sidebarDisabled"
-          @update:pinned="onPin"
           @update:hovered="hovered = $event"
           @new-chat="onNewSession"
           @search-chat="searchOpen = true"
@@ -136,14 +135,13 @@ async function onNavigationKey(event) {
   if (!app.value?.ready || event.defaultPrevented || event.repeat) return
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'b') {
     event.preventDefault()
-    if (app.value.sidebarPinned) onPin(false)
-    else {
-      hovered.value = !hovered.value
-      if (hovered.value) {
-        await nextTick()
-        sidebarSlot.value?.querySelector('button:not([disabled])')?.focus()
-      } else if (sidebarSlot.value?.contains(document.activeElement)) document.activeElement?.blur()
-    }
+    // The shortcut only reveals an already auto-hidden bar; only Settings changes the saved mode.
+    if (app.value.sidebarPinned) return
+    hovered.value = !hovered.value
+    if (hovered.value) {
+      await nextTick()
+      sidebarSlot.value?.querySelector('button:not([disabled])')?.focus()
+    } else if (sidebarSlot.value?.contains(document.activeElement)) document.activeElement?.blur()
   } else if (event.key === 'Escape' && !app.value.sidebarPinned && hovered.value && !settingsOpen.value && !searchOpen.value) {
     if (sidebarSlot.value?.contains(document.activeElement)) document.activeElement?.blur()
     hovered.value = false
