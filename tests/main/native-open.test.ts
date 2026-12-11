@@ -43,7 +43,7 @@ describe('documentArguments', () => {
     const dir = folder();
     mkdirSync(join(dir, '课件'));
     document(join(dir, '课件'), '第一章.pdf');
-    expect(documentArguments(['C:\\Apps\\AceLearn.exe', '课件/第一章.pdf'], { cwd: dir, platform: 'linux' }))
+    expect(documentArguments([process.execPath, '课件/第一章.pdf'], { cwd: dir }))
       .toEqual([join(dir, '课件', '第一章.pdf')]);
   });
 
