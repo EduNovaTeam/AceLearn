@@ -58,6 +58,7 @@ mac:
 linux:
   icon: build/icon.png
   category: Education
+  syncDesktopName: true
   target:
     - target: AppImage
       arch: [x64]

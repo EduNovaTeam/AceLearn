@@ -95,7 +95,7 @@ export function desktopEntryContents(executable: string, iconName = DESKTOP_ICON
     `Icon=${iconName}`,
     'Terminal=false',
     'StartupNotify=true',
-    'StartupWMClass=AceLearn',
+    `StartupWMClass=${DESKTOP_ICON_NAME}`,
     'Categories=Education;Office;',
     `MimeType=${DESKTOP_MIME_TYPES.map(type => `${type};`).join('')}`,
     DESKTOP_MARKER,

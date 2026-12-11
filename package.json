@@ -1,6 +1,7 @@
 {
   "name": "acelearn",
   "productName": "AceLearn",
+  "desktopName": "io.github.edunovateam.deckrush.desktop",
   "version": "0.1.5",
   "description": "Local, single-user courseware speed reader: page-by-page explanations and page-bound Q&A for PDF, PPTX, DOCX and Markdown.",
   "license": "AGPL-3.0-only",
