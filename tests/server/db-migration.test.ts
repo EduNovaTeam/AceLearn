@@ -124,7 +124,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'profile_facts'")?.name)
           .toBe('profile_facts');
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'translations'")?.name)
@@ -160,7 +160,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
         expect(db.get<{ title: string }>("SELECT title FROM sessions WHERE id = 'session-1'")?.title).toBe('旧会话');
         expect(db.get<{ sidebar_pinned: number; chat_panel_json: string; translation_json: string | null }>(
           'SELECT sidebar_pinned, chat_panel_json, translation_json FROM learning_settings WHERE id = 1',
@@ -199,7 +199,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
         expect(db.get<{ content: string; attachments_json: string | null }>("SELECT content, attachments_json FROM messages WHERE id = 'message-1'"))
           .toEqual({ content: '旧问题', attachments_json: null });
         db.run("INSERT INTO attachments (id, session_id, media_type, byte_size, created_at) VALUES ('shot-1', 'session-1', 'image/png', 10, 5)");
@@ -240,7 +240,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
         expect(db.all('SELECT id, session_id, position, created_at FROM conversations')).toEqual([
           { id: 'session-1', session_id: 'session-1', position: 0, created_at: 1 },
         ]);
@@ -291,7 +291,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
         expect(db.get('SELECT id, file_name, file_path FROM sessions')).toEqual({ id: 'session-1', file_name: '旧课件.pdf', file_path: null });
         expect(db.get('SELECT sidebar_pinned, chat_panel_json, last_session_id FROM learning_settings')).toEqual({
           sidebar_pinned: 0, chat_panel_json: '{"collapsed":true,"width":512}', last_session_id: null,
@@ -310,6 +310,7 @@ describe('database migration', () => {
       const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
       legacy.exec(`
         ${SESSIONS_TABLE}
+        ${LEGACY_SETTINGS_TABLE}
         CREATE TABLE conversations (
           id TEXT PRIMARY KEY,
           session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -347,7 +348,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
         expect(db.all('SELECT id, parent_request_id FROM messages ORDER BY sequence')).toEqual([
           { id: 'q1-user', parent_request_id: null }, { id: 'q1-answer', parent_request_id: null },
           { id: 'q2-user', parent_request_id: 'q1' }, { id: 'q2-answer', parent_request_id: 'q1' },
@@ -370,6 +371,7 @@ describe('database migration', () => {
       const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
       legacy.exec(`
         ${SESSIONS_TABLE}
+        ${LEGACY_SETTINGS_TABLE}
         ${MESSAGES_TABLE}
         ALTER TABLE messages ADD COLUMN conversation_id TEXT;
         ALTER TABLE messages ADD COLUMN attachments_json TEXT;
@@ -388,7 +390,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(9);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
         expect(db.get('SELECT content, reasoning, tools_json FROM messages')).toEqual({ content: '旧回答', reasoning: '旧思考', tools_json: null });
       } finally {
         db.close();
@@ -396,5 +398,31 @@ describe('database migration', () => {
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }
+  });
+
+  it('migrates v9 sessions in their visible order and preserves saved tab placement on reopening', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'acelearn-tabs-migration-'));
+    try {
+      const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
+      legacy.exec(`${SESSIONS_TABLE}
+        ${LEGACY_SETTINGS_TABLE}
+        INSERT INTO sessions (id, title, document_id, file_name, file_type, file_size, total_pages, created_at, updated_at, last_used_at)
+        VALUES ('session-2', '新会话', 'document-2', '新课件.pdf', 'pdf', 12, 3, 2, 5, 5);
+        PRAGMA user_version = 9;`);
+      legacy.close();
+      const db = openDatabase(dataDir);
+      try {
+        expect(db.all('SELECT id, position FROM sessions ORDER BY position')).toEqual([
+          { id: 'session-2', position: 0 }, { id: 'session-1', position: 1 },
+        ]);
+        expect(db.get('SELECT sidebar_pinned, sidebar_position FROM learning_settings')).toEqual({ sidebar_pinned: 0, sidebar_position: 'left' });
+        db.run("UPDATE learning_settings SET sidebar_position = 'top'");
+      } finally { db.close(); }
+      const reopened = openDatabase(dataDir);
+      try {
+        expect(reopened.get('SELECT sidebar_position FROM learning_settings')).toEqual({ sidebar_position: 'top' });
+        expect(reopened.all('SELECT title FROM sessions ORDER BY position')).toEqual([{ title: '新会话' }, { title: '旧会话' }]);
+      } finally { reopened.close(); }
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 });

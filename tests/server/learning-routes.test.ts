@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -71,6 +71,30 @@ describe('learning storage routes', () => {
     expect((await (await server.app.request('/api/learning/sessions')).json() as { sessions: unknown[] }).sessions).toHaveLength(1);
   });
 
+  it('keeps tab order across generation, persists manual ordering and rejects stale or duplicate lists', async () => {
+    const { meta: a } = await upload({ title: 'A' });
+    const { meta: b } = await upload({ title: 'B' });
+    const { meta: c } = await upload({ title: 'C' });
+    const list = async () => (await (await server.app.request('/api/learning/sessions')).json() as { sessions: Array<{ id: string; used: boolean; fileType: string }> }).sessions;
+    const reorder = (ids: unknown) => server.app.request('/api/learning/sessions/order', {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids }),
+    });
+    expect((await list()).map(item => item.id)).toEqual([a.id, b.id, c.id]);
+    expect((await reorder([c.id, a.id, b.id])).status).toBe(200);
+    await putMessages(a.id, [message(a)]);
+    expect((await list()).map(item => [item.id, item.used, item.fileType])).toEqual([
+      [c.id, false, 'pdf'], [a.id, true, 'pdf'], [b.id, false, 'pdf'],
+    ]);
+    expect((await reorder([a.id, a.id, c.id])).status).toBe(400);
+    expect((await reorder([a.id, b.id])).status).toBe(409);
+    expect((await reorder([a.id, b.id, randomUUID()])).status).toBe(409);
+    expect((await reorder(['invalid'])).status).toBe(400);
+    expect((await list()).map(item => item.id)).toEqual([c.id, a.id, b.id]);
+    await server.app.request(`/api/learning/sessions/${c.id}`, { method: 'DELETE' });
+    const { meta: d } = await upload({ title: 'D' });
+    expect((await list()).map(item => item.id)).toEqual([a.id, b.id, d.id]);
+  });
+
   it('records the courseware path without copying it; a missing file keeps the session and can be chosen again', async () => {
     const folder = mkdtempSync(join(tmpdir(), 'deckrush-courseware-'));
     const json = { 'content-type': 'application/json' };
@@ -132,7 +156,9 @@ describe('learning storage routes', () => {
   });
 
   it('opens Markdown files by path and serves the images next to them', async () => {
-    const folder = mkdtempSync(join(tmpdir(), 'deckrush-markdown-'));
+    const root = mkdtempSync(join(tmpdir(), 'deckrush-markdown-'));
+    const folder = join(root, 'course');
+    mkdirSync(folder);
     try {
       const notes = join(folder, '笔记.md');
       writeFileSync(notes, '# 标题\n![图](images/图 1.png)\n');
@@ -157,6 +183,14 @@ describe('learning storage routes', () => {
       // Only images, audio and video, and only files that exist.
       expect((await asset('secret.txt')).status).toBe(404);
       expect((await asset('images/none.png')).status).toBe(404);
+      writeFileSync(join(root, 'outside.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      for (const src of ['../outside.png', '%2e%2e%2foutside.png', join(root, 'outside.png')]) {
+        expect((await asset(src)).status).toBe(404);
+      }
+      if (process.platform !== 'win32') {
+        symlinkSync(join(root, 'outside.png'), join(folder, 'escaped.png'));
+        expect((await asset('escaped.png')).status).toBe(404);
+      }
 
       // Audio / video can be sought: a single byte range comes back as 206 with its Content-Range.
       writeFileSync(join(folder, 'clip.mp4'), Buffer.from('0123456789'));
@@ -179,7 +213,7 @@ describe('learning storage routes', () => {
       writeFileSync(join(folder, 'binary.md'), Buffer.from([0x23, 0x00, 0x01]));
       expect((await create({ session: { ...meta, id: randomUUID(), documentId: randomUUID() }, filePath: join(folder, 'binary.md') })).status).toBe(400);
     } finally {
-      rmSync(folder, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -240,13 +274,15 @@ describe('learning storage routes', () => {
     });
     expect((await settings({ chatPanel: { collapsed: true, width: 512.4 } })).status).toBe(200);
     expect((await settings({ sidebarPinned: false })).status).toBe(200);
+    expect((await settings({ sidebarPosition: 'top' })).status).toBe(200);
+    expect((await settings({ sidebarPosition: 'bottom' })).status).toBe(400);
     expect((await settings({ chatPanel: { width: 'wide' } })).status).toBe(400);
     expect((await settings({})).status).toBe(400);
     expect((await settings({ lastSessionId: 'not-a-session-id' })).status).toBe(400);
     expect((await settings({ lastSessionId: meta.id })).status).toBe(200);
     const state = await (await server.app.request('/api/learning/state')).json() as { settings: unknown };
     expect(state.settings).toEqual({
-      sidebarPinned: false, explanationPanel: null, chatPanel: { collapsed: true, width: 512 }, translation: null,
+      sidebarPinned: false, sidebarPosition: 'top', explanationPanel: null, chatPanel: { collapsed: true, width: 512 }, translation: null,
       lastSessionId: meta.id,
     });
     // Back on the new-session page.

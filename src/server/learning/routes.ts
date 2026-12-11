@@ -16,7 +16,7 @@ import {
   DOCUMENT_MIME, DOCUMENT_MISSING, LearningConflictError, LearningInputError, LearningNotFoundError, SESSION_MISSING,
   createConversation, createSession, deleteConversation, deleteSession, documentFile, editQuestion, listSessions, markdownAsset,
   newSessionInput, openSession, readSettings, relinkDocument, renameSession, saveMessages, savePosition, saveSettings,
-  searchSessions, selectBranch, sessionTitle, setTotalPages, stopUnfinishedMessages, type DocumentSource,
+  reorderSessions, searchSessions, selectBranch, sessionTitle, setTotalPages, stopUnfinishedMessages, type DocumentSource,
 } from './store';
 import { TRANSLATION_FAILURE, cachedTranslation, saveTranslation, translateBlocks, translationInput } from './translation';
 
@@ -50,6 +50,11 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
   });
 
   app.get('/api/learning/sessions', () => ok({ sessions: listSessions(db) }));
+
+  app.put('/api/learning/sessions/order', async (c) => {
+    const data = await readJsonObject(c.req.raw);
+    return guarded(() => ok({ sessions: reorderSessions(db, data?.['ids']) }));
+  });
 
   /**
    * POST /api/learning/sessions 新建会话。桌面版发 JSON `{session, filePath}`：只记录课件在磁盘上的路径；
