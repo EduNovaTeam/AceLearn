@@ -2,6 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createUIMessageStreamResponse } from 'ai'
 import { collectTools, contextBudgetOf, streamAnswer } from '@/lib/learning/transport.js'
 import { locale } from '@/i18n/Index.js'
+import { http } from '@/api/http.js'
+
+const originalAdapter = http.defaults.adapter
+afterEach(() => { http.defaults.adapter = originalAdapter })
 
 beforeEach(() => { locale.value = 'zh-CN' })
 
@@ -171,4 +175,94 @@ it('keeps the custom api path as the seventh argument', async () => {
   await streamAnswer(request, new AbortController().signal, vi.fn(), vi.fn(), vi.fn(), vi.fn(), '/api/custom')
   const input = vi.mocked(globalThis.fetch).mock.calls[0]?.[0]
   expect(input instanceof Request ? input.url : String(input)).toBe('/api/custom')
+})
+
+const IMAGE = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+const nonce = 'd07e091b-9184-4ae3-849a-ccf69ee2c4ca'
+const imageFrame = (data = {}, extra = {}) => ({
+  type: 'data-page-image-request', transient: true,
+  data: { id: nonce, requestId: request.requestId, pageNumber: 2, ...data }, ...extra,
+})
+const imageRequest = getPageImage => ({
+  ...request, kind: 'question', totalPages: 4,
+  nearbyPages: [{ pageNumber: 2, text: '' }, { pageNumber: 3, text: 'third page' }], getPageImage,
+})
+
+it('renders requested blank pages once per nonce, posts transient images and strips the callback from chat JSON', async () => {
+  const posts = []
+  http.defaults.adapter = async config => {
+    posts.push({ url: config.url, data: JSON.parse(config.data), signal: config.signal })
+    return { status: 200, data: { ok: true }, headers: {}, config }
+  }
+  const getPageImage = vi.fn(async () => IMAGE)
+  fetchStream([imageFrame(), imageFrame(), ...body, { type: 'finish', finishReason: 'stop' }])
+  const signal = new AbortController().signal
+  const text = vi.fn()
+  const tools = vi.fn()
+  await streamAnswer(imageRequest(getPageImage), signal, text, vi.fn(), tools)
+  expect(getPageImage.mock.calls).toEqual([[2, signal]])
+  expect(posts).toEqual([{ url: `/api/chat/page-images/${nonce}`, data: { image: IMAGE }, signal }])
+  const wire = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+  expect(wire.supportsPageImages).toBe(true)
+  expect(wire).not.toHaveProperty('getPageImage')
+  expect(JSON.stringify(wire)).not.toContain(IMAGE)
+  expect(text.mock.calls.at(-1)).toEqual(['讲解正文'])
+  expect(tools.mock.calls.every(([calls]) => calls.length === 0)).toBe(true)
+})
+
+it('rejects invalid, foreign, nontransient, out-of-context and late image requests before rendering', async () => {
+  http.defaults.adapter = vi.fn(async config => ({ status: 200, data: { ok: true }, headers: {}, config }))
+  const getPageImage = vi.fn(async () => IMAGE)
+  fetchStream([
+    imageFrame({ requestId: 'previous-turn' }), imageFrame({ id: '../wrong' }),
+    ...[0, 1, 2.5, 4, 5, '2'].map(pageNumber => imageFrame({ pageNumber })),
+    imageFrame({}, { transient: false }),
+    ...body, { type: 'finish', finishReason: 'stop' }, imageFrame(),
+  ])
+  await streamAnswer(imageRequest(getPageImage), new AbortController().signal, vi.fn())
+  expect(getPageImage).not.toHaveBeenCalled()
+  expect(http.defaults.adapter).not.toHaveBeenCalled()
+})
+
+it('responds with null on rendering failure, without sending local paths or error text', async () => {
+  const posts = []
+  http.defaults.adapter = async config => {
+    posts.push(JSON.parse(config.data))
+    return { status: 200, data: { ok: true }, headers: {}, config }
+  }
+  fetchStream([imageFrame(), ...body, { type: 'finish', finishReason: 'stop' }])
+  await streamAnswer(imageRequest(async () => { throw new Error('/private/courseware.pdf') }), new AbortController().signal, vi.fn())
+  expect(posts).toEqual([{ image: null }])
+})
+
+it('does not post an image that finishes rendering after cancellation', async () => {
+  const abort = new AbortController()
+  http.defaults.adapter = vi.fn()
+  fetchStream([imageFrame(), ...body, { type: 'finish', finishReason: 'stop' }])
+  const getPageImage = vi.fn(async (_page, signal) => {
+    expect(signal).toBe(abort.signal)
+    abort.abort()
+    return IMAGE
+  })
+  await expect(streamAnswer(imageRequest(getPageImage), abort.signal, vi.fn())).rejects.toThrow()
+  expect(getPageImage).toHaveBeenCalledTimes(1)
+  expect(http.defaults.adapter).not.toHaveBeenCalled()
+})
+
+it('does not advertise image support or respond to image requests for text-only material', async () => {
+  fetchStream([imageFrame(), ...body, { type: 'finish', finishReason: 'stop' }])
+  http.defaults.adapter = vi.fn()
+  await streamAnswer({ ...imageRequest(undefined), supportsPageImages: true }, new AbortController().signal, vi.fn())
+  const wire = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+  expect(wire).not.toHaveProperty('supportsPageImages')
+  expect(http.defaults.adapter).not.toHaveBeenCalled()
+})
+
+it('does not capture nearby images unless the server asks, even when the renderer supports them', async () => {
+  const getPageImage = vi.fn(async () => IMAGE)
+  http.defaults.adapter = vi.fn()
+  fetchStream([...body, { type: 'finish', finishReason: 'stop' }])
+  await streamAnswer(imageRequest(getPageImage), new AbortController().signal, vi.fn())
+  expect(getPageImage).not.toHaveBeenCalled()
+  expect(http.defaults.adapter).not.toHaveBeenCalled()
 })

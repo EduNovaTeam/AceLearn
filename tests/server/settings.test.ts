@@ -45,7 +45,7 @@ describe('app settings v2', () => {
         memoryExtract: 'default', memoryConsolidate: 'default', translate: 'default',
       },
       capabilities: { contextCompaction: true, memory: true, personalization: true },
-      chat: { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 },
+      chat: { pagesBefore: 5, pagesAfter: 5, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 4 },
       reading: {
         showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false,
         filterFormula: true,
@@ -131,7 +131,7 @@ describe('app settings v2', () => {
     expect(FRONTEND_CHAT_DEFAULTS).toEqual(DEFAULT_CHAT_SETTINGS);
     const patched = await put({ chat: { pagesBefore: 0, pagesAfter: 20, maxScreenshots: 10 } });
     expect(patched.status).toBe(200);
-    const stored = { pagesBefore: 0, pagesAfter: 20, maxScreenshots: 10, maxQuotes: 4 };
+    const stored = { pagesBefore: 0, pagesAfter: 20, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 10, maxQuotes: 4 };
     expect((await patched.json() as SettingsResponse).settings.chat).toEqual(stored);
 
     for (const chat of [
@@ -149,7 +149,20 @@ describe('app settings v2', () => {
   it('repairs stored chat settings that are missing or out of range with the defaults', () => {
     expect(normalizeSettings({}).chat).toEqual(DEFAULT_CHAT_SETTINGS);
     expect(normalizeSettings({ chat: { pagesBefore: 50, pagesAfter: 3, maxScreenshots: 'x', maxQuotes: 20 } }).chat)
-      .toEqual({ pagesBefore: 5, pagesAfter: 3, maxScreenshots: 3, maxQuotes: 20 });
+      .toEqual({ pagesBefore: 5, pagesAfter: 3, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 20 });
+  });
+
+  it('clamps image ranges to merged text ranges and clamps again when text ranges shrink', async () => {
+    expect(normalizeSettings({ chat: { imagesBefore: 999, imagesAfter: 9, pagesBefore: 2, pagesAfter: 3 } }).chat)
+      .toMatchObject({ imagesBefore: 2, imagesAfter: 3 });
+    expect((await put({ chat: { imagesBefore: 999, imagesAfter: 999 } })).status).toBe(200);
+    expect(server.settings.get().chat).toMatchObject({ imagesBefore: 5, imagesAfter: 5 });
+    expect((await put({ chat: { pagesBefore: 1, pagesAfter: 0 } })).status).toBe(200);
+    expect(server.settings.get().chat).toMatchObject({ imagesBefore: 1, imagesAfter: 0 });
+    for (const value of [-1, 1.5, '2']) {
+      expect((await put({ chat: { imagesBefore: value } })).status).toBe(400);
+      expect((await put({ chat: { imagesAfter: value } })).status).toBe(400);
+    }
   });
 
   it('stores the reading settings; the frontend uses the same defaults and heading range', async () => {

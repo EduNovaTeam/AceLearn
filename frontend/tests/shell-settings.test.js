@@ -1,3 +1,4 @@
+import { chatSettings } from '@/lib/learning/chat-settings.js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
@@ -102,7 +103,7 @@ function applyPatch(base, patch) {
   }
   if (patch.features) Object.assign(next.features, patch.features)
   if (patch.capabilities) Object.assign(next.capabilities, patch.capabilities)
-  if (patch.chat) Object.assign(next.chat, patch.chat)
+  if (patch.chat) next.chat = chatSettings({ chat: { ...next.chat, ...patch.chat } })
   if (patch.reading) Object.assign(next.reading, patch.reading)
   if (patch.search) {
     const { keys, ...rest } = patch.search
@@ -252,10 +253,12 @@ describe('UserSettingsModal', () => {
     const numbers = Object.fromEntries(wrapper.findAllComponents(NInputNumber)
       .map(input => [input.attributes('data-testid'), input]))
     expect(Object.keys(numbers)).toEqual([
-      'settings-chat-pagesBefore', 'settings-chat-pagesAfter', 'settings-chat-maxScreenshots', 'settings-chat-maxQuotes',
+      'settings-chat-pagesBefore', 'settings-chat-pagesAfter', 'settings-chat-imagesBefore', 'settings-chat-imagesAfter', 'settings-chat-maxScreenshots', 'settings-chat-maxQuotes',
     ])
     expect(numbers['settings-chat-pagesBefore'].props()).toMatchObject({ value: 2, min: 0, max: 20 })
     expect(numbers['settings-chat-pagesAfter'].props('value')).toBe(7)
+    expect(numbers['settings-chat-imagesBefore'].props()).toMatchObject({ value: 0, min: 0, max: 2 })
+    expect(numbers['settings-chat-imagesAfter'].props()).toMatchObject({ value: 0, min: 0, max: 7 })
     expect(numbers['settings-chat-maxScreenshots'].props()).toMatchObject({ value: 3, min: 1, max: 10 })
     expect(numbers['settings-chat-maxQuotes'].props()).toMatchObject({ value: 4, min: 1, max: 20 })
 
@@ -268,6 +271,27 @@ describe('UserSettingsModal', () => {
     await flushPromises()
     expect(mocks.save).toHaveBeenCalledTimes(1)
     expect(numbers['settings-chat-maxQuotes'].props('value')).toBe(6)
+  })
+
+  it('clamps each image bound to its context bound and follows reduced context immediately', async () => {
+    const wrapper = mountSettings(makeSettings({ chat: { pagesBefore: 2, pagesAfter: 3, imagesBefore: 1, imagesAfter: 2 } }))
+    await wrapper.find('[data-testid="settings-tab-chat"]').trigger('click')
+    const input = key => wrapper.findAllComponents(NInputNumber).find(item => item.attributes('data-testid') === `settings-chat-${key}`)
+    expect(input('imagesBefore').props()).toMatchObject({ value: 1, min: 0, max: 2 })
+    expect(input('imagesAfter').props()).toMatchObject({ value: 2, min: 0, max: 3 })
+    input('imagesBefore').vm.$emit('update:value', 99)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ chat: { imagesBefore: 2 } })
+    input('imagesAfter').vm.$emit('update:value', 99)
+    await flushPromises()
+    expect(mocks.save).toHaveBeenLastCalledWith({ chat: { imagesAfter: 3 } })
+    input('pagesBefore').vm.$emit('update:value', 0)
+    await flushPromises()
+    input('pagesAfter').vm.$emit('update:value', 1)
+    await flushPromises()
+    expect(input('imagesBefore').props()).toMatchObject({ value: 0, max: 0 })
+    expect(input('imagesAfter').props()).toMatchObject({ value: 1, max: 1 })
+    wrapper.unmount()
   })
 
   it('shows the column switches and the Markdown heading depth on the 阅读 tab and the restore switch under 通用', async () => {

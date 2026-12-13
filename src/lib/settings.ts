@@ -32,13 +32,16 @@ export interface ChatSettings {
   pagesBefore: number;
   /** 提问时随聚焦页一起发送它后面几页的文字。 */
   pagesAfter: number;
+  /** 按需读取页图的范围，不超过对应文字范围。 */
+  imagesBefore: number;
+  imagesAfter: number;
   /** 每个问题最多附带的截图张数。 */
   maxScreenshots: number;
   /** 每个问题最多附带的引用条数。 */
   maxQuotes: number;
 }
 
-export const DEFAULT_CHAT_SETTINGS: ChatSettings = { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 };
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = { pagesBefore: 5, pagesAfter: 5, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 4 };
 
 /**
  * 「设置 → 阅读」：学习区显示哪些栏、Markdown 文档按几级标题划分（frontend/src/lib/learning/reading-settings.js 与之一致），
@@ -206,6 +209,8 @@ const patchSchema = z.object({
   chat: z.object({
     pagesBefore: chatNumber(CHAT_LIMITS.contextPages, '聚焦页之前的页数必须是 0 到 20 之间的整数。'),
     pagesAfter: chatNumber(CHAT_LIMITS.contextPages, '聚焦页之后的页数必须是 0 到 20 之间的整数。'),
+    imagesBefore: z.number().int().nonnegative(),
+    imagesAfter: z.number().int().nonnegative(),
     maxScreenshots: chatNumber(CHAT_LIMITS.screenshots, '每个问题的截图上限必须是 1 到 10 之间的整数。'),
     maxQuotes: chatNumber(CHAT_LIMITS.quotes, '每个问题的引用上限必须是 1 到 20 之间的整数。'),
   }).partial().strict().optional(),
@@ -283,11 +288,27 @@ function normalizeModelRow(value: unknown, index: number): ModelConfig | null {
   };
 }
 
+function imageRange(value: unknown, textRange: number): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? Math.min(value, textRange) : 0;
+}
+
 /** 存储里读出的一项对话设置：不是范围内的整数时回退默认值。 */
 function chatValue(raw: Record<string, unknown>, key: keyof ChatSettings, range: { readonly min: number; readonly max: number }): number {
   const value = raw[key];
   return typeof value === 'number' && Number.isInteger(value) && value >= range.min && value <= range.max
     ? value : DEFAULT_CHAT_SETTINGS[key];
+}
+
+function normalizeChat(raw: Record<string, unknown>): ChatSettings {
+  const pagesBefore = chatValue(raw, 'pagesBefore', CHAT_LIMITS.contextPages);
+  const pagesAfter = chatValue(raw, 'pagesAfter', CHAT_LIMITS.contextPages);
+  return {
+    pagesBefore, pagesAfter,
+    imagesBefore: imageRange(raw['imagesBefore'], pagesBefore),
+    imagesAfter: imageRange(raw['imagesAfter'], pagesAfter),
+    maxScreenshots: chatValue(raw, 'maxScreenshots', CHAT_LIMITS.screenshots),
+    maxQuotes: chatValue(raw, 'maxQuotes', CHAT_LIMITS.quotes),
+  };
 }
 
 /** 存储里读出的联网搜索设置：顺序去掉不认识与重复的服务、补上缺的，条数越界时回退默认值，密钥缺失按空处理。 */
@@ -357,12 +378,7 @@ export function normalizeSettings(value: unknown): AppSettings {
       memory: capabilityValue['memory'] !== false,
       personalization: capabilityValue['personalization'] !== false,
     },
-    chat: {
-      pagesBefore: chatValue(chatRaw, 'pagesBefore', CHAT_LIMITS.contextPages),
-      pagesAfter: chatValue(chatRaw, 'pagesAfter', CHAT_LIMITS.contextPages),
-      maxScreenshots: chatValue(chatRaw, 'maxScreenshots', CHAT_LIMITS.screenshots),
-      maxQuotes: chatValue(chatRaw, 'maxQuotes', CHAT_LIMITS.quotes),
-    },
+    chat: normalizeChat(chatRaw),
     reading: {
       showExplanation: readingRaw['showExplanation'] !== false,
       showChat: readingRaw['showChat'] !== false,
@@ -397,7 +413,7 @@ export function mergeSettings(current: AppSettings, patch: SettingsPatch): AppSe
     models,
     features,
     capabilities: { ...current.capabilities, ...(patch.capabilities ?? {}) },
-    chat: { ...current.chat, ...(patch.chat ?? {}) },
+    chat: normalizeChat({ ...current.chat, ...(patch.chat ?? {}) }),
     reading: { ...current.reading, ...(patch.reading ?? {}) },
     search: {
       ...current.search,

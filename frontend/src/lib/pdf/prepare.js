@@ -50,5 +50,15 @@ export async function prepareMaterials(materials, snapshot, signal, range) {
     }
   }
   signal.throwIfAborted()
-  return { currentPage, nearbyPages }
+  // Kept only for this live turn; nearby images are rendered only when read_pages requests them.
+  const getPageImage = async (page, imageSignal) => {
+    signal.throwIfAborted()
+    imageSignal.throwIfAborted()
+    if (!Number.isSafeInteger(page) || !pages.includes(page)) return null
+    const material = await materials.material(page, imageSignal)
+    signal.throwIfAborted()
+    imageSignal.throwIfAborted()
+    return material.image || null
+  }
+  return { currentPage, nearbyPages, getPageImage }
 }

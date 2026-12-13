@@ -21,7 +21,7 @@ import { composeInput, storedQuotes } from './quotes.js'
  *   `phase` 是汇总（任一通道在忙即非 idle）；`phases.explain` 是任一页的讲解状态，`explainPhases` 列出正在讲解的页；
  *   `phases.question` 是打开的对话的提问状态，`questionPhases` 列出所有正在回答的对话。
  *   `settling`：优雅检查点正在等待在途生成自然结束与落库；切换课件期间仍显示旧视图与「等待完成」提示。
- * @typedef {{ prepare(snapshot: Pick<import('./types.js').ChatRequest, 'documentId'|'pageNumber'|'totalPages'|'input'|'kind'>, signal: AbortSignal, range: { before: number, after: number }): Promise<Pick<import('./types.js').ChatRequest, 'currentPage'|'nearbyPages'>>,
+ * @typedef {{ prepare(snapshot: Pick<import('./types.js').ChatRequest, 'documentId'|'pageNumber'|'totalPages'|'input'|'kind'>, signal: AbortSignal, range: { before: number, after: number }): Promise<Pick<import('./types.js').ChatRequest, 'currentPage'|'nearbyPages'|'getPageImage'>>,
  *   stream(request: import('./types.js').ChatRequest, signal: AbortSignal, text: (content: string) => void,
  *     reasoning?: (text: string) => void, tools?: (calls: import('./types.js').ToolCall[]) => void): Promise<void>,
  *   session?(): { id: string, title?: string }|null }} GenerationDependencies

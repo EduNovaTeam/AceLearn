@@ -1,5 +1,10 @@
 // 中文服务端文案 → 英文（英文界面在 API 边界替换）。键必须与 src/server、src/lib 返回的文案逐字一致。
 export const EXACT = {
+  '页面图片请求已失效。': 'The page image request has expired.',
+  '页面图片响应无效。': 'Invalid page image response.',
+  '页面图片不可用。': 'The page image is unavailable.',
+  '页面图片请求超时。': 'The page image request timed out.',
+  '图片上下文预算已用尽，请直接基于已有内容回答。': 'The image context budget is exhausted. Answer using the content already available.',
   '请求的主机名不被允许。': 'Requests must come from this machine.',
   '跨站请求被拒绝。': 'Cross-site requests are not allowed.',
   '请求来源不被允许。': 'Request origin is not allowed.',

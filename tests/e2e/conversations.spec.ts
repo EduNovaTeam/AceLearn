@@ -7,7 +7,7 @@ type ProviderRequest = {
   tools?: { function?: { name?: string; description?: string } }[];
 };
 
-const DEFAULT_CHAT = { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 };
+const DEFAULT_CHAT = { pagesBefore: 5, pagesAfter: 5, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 4 };
 
 async function providerRequests(page: Page): Promise<ProviderRequest[]> {
   return (await (await page.request.get('http://127.0.0.1:4010/state')).json()).requests;
@@ -153,6 +153,13 @@ test('「设置 → 对话」 sets the courseware range sent with a question, an
   const field = (key: string) => page.getByTestId(`settings-chat-${key}`).locator('input');
   await expect(field('pagesBefore')).toHaveValue('5');
   await expect(field('pagesAfter')).toHaveValue('5');
+  await expect(field('imagesBefore')).toHaveValue('0');
+  await expect(field('imagesAfter')).toHaveValue('0');
+  for (const key of ['imagesBefore', 'imagesAfter']) {
+    await field(key).fill('99');
+    await field(key).blur();
+    await expect(field(key)).toHaveValue('5');
+  }
   await expect(field('maxScreenshots')).toHaveValue('3');
   await expect(field('maxQuotes')).toHaveValue('4');
 
@@ -160,7 +167,9 @@ test('「设置 → 对话」 sets the courseware range sent with a question, an
     await field(key).fill(value);
     await field(key).blur();
   }
-  await expect.poll(() => chatSettings(page)).toEqual({ pagesBefore: 0, pagesAfter: 1, maxScreenshots: 6, maxQuotes: 10 });
+  await expect.poll(() => chatSettings(page)).toEqual({ pagesBefore: 0, pagesAfter: 1, imagesBefore: 0, imagesAfter: 1, maxScreenshots: 6, maxQuotes: 10 });
+  await expect(field('imagesBefore')).toHaveValue('0');
+  await expect(field('imagesAfter')).toHaveValue('1');
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('settings-tab-chat')).toBeHidden();
 
@@ -173,5 +182,43 @@ test('「设置 → 对话」 sets the courseware range sent with a question, an
   await page.getByRole('button', { name: '设置' }).click();
   await page.getByTestId('settings-tab-chat').click();
   await expect(field('pagesBefore')).toHaveValue('0');
+  await expect(field('imagesBefore')).toHaveValue('0');
+  await expect(field('imagesAfter')).toHaveValue('1');
   await expect(field('maxQuotes')).toHaveValue('10');
 });
+
+for (const imagesAfter of [0, 2]) {
+  test(`courseware image range ${imagesAfter} sends only requested neighboring screenshots to the model`, async ({ page }) => {
+    await saveChatSettings(page, { imagesAfter });
+    await page.reload();
+    await uploadDocument(page, { name: '图片范围.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Image range') });
+    const captures: string[] = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname.startsWith('/api/chat/page-images/')) {
+        captures.push(request.postDataJSON().image as string);
+      }
+    });
+    await ask(page, '读取前后页');
+    const requests = await providerRequests(page);
+    const parts = requests.flatMap(request => request.messages)
+      .filter(message => message.role === 'user' && Array.isArray(message.content)
+        && message.content.some(part => part.type === 'text' && part.text === 'read_pages — page 3'))
+      .flatMap(message => Array.isArray(message.content) ? message.content : []);
+    const images = parts.filter(part => part.type === 'image_url').map(part => part.image_url.url);
+    if (imagesAfter === 0) {
+      expect(captures).toEqual([]);
+      expect(images).toEqual([]);
+    } else {
+      expect(captures).toHaveLength(1);
+      expect(images).toEqual(captures);
+      const decoded = await page.evaluate(async source => {
+        const image = new Image();
+        image.src = source;
+        await image.decode();
+        return { width: image.naturalWidth, height: image.naturalHeight };
+      }, captures[0]);
+      expect(decoded.width).toBeGreaterThan(0);
+      expect(decoded.height).toBeGreaterThan(0);
+    }
+  });
+}

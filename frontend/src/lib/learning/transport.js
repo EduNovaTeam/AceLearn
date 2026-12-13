@@ -1,5 +1,6 @@
 import { DefaultChatTransport, readUIMessageStream } from 'ai'
 import { fetchStream } from '@/api/Index.js'
+import { apiSendPageImage } from '@/api/PageImages.js'
 import { t } from '@/i18n/Index.js'
 
 /** Reasoning the browser keeps per answer (the server caps it at the same length). */
@@ -85,9 +86,13 @@ export function collectTools(parts) {
  * (last model request, not cumulative); invalid or missing budgets are never passed on.
  */
 export async function streamAnswer(request, signal, text, reasoning = () => {}, tools = () => {}, budget = () => {}, api = '/api/chat') {
+  const { getPageImage, supportsPageImages: _supportsPageImages, ...wireRequest } = request
+  const canRender = typeof getPageImage === 'function'
+  if (canRender) wireRequest.supportsPageImages = true
+  const imageRequests = new Set()
   const transport = new DefaultChatTransport({
     api,
-    prepareSendMessagesRequest: () => ({ body: request }),
+    prepareSendMessagesRequest: () => ({ body: wireRequest }),
     // Accept-Language + 服务端文案本地化统一走 API 边界，流式解析保持原样。
     fetch: async (input, init) => fetchStream(input instanceof Request ? input.url : String(input), init),
   })
@@ -99,7 +104,25 @@ export async function streamAnswer(request, signal, text, reasoning = () => {}, 
   // model's first chunk must be delivered after `start`; otherwise the initial value would be dropped.
   const earlyBudget = { chunk: undefined, started: false }
   const inspected = stream.pipeThrough(new TransformStream({
-    transform(chunk, controller) {
+    async transform(chunk, controller) {
+      if (chunk.type === 'data-page-image-request') {
+        const { id, requestId, pageNumber } = record(chunk.data)
+        if (signal.aborted || finished || !canRender || chunk.transient !== true
+          || requestId !== request.requestId || typeof id !== 'string'
+          || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+          || imageRequests.has(id) || !Number.isSafeInteger(pageNumber)
+          || pageNumber < 1 || pageNumber > request.totalPages || pageNumber === request.pageNumber
+          || !request.nearbyPages.some(page => page.pageNumber === pageNumber)) return
+        imageRequests.add(id)
+        let image = null
+        try { image = await getPageImage(pageNumber, signal) } catch { /* Report unavailable, never renderer paths/errors. */ }
+        signal.throwIfAborted()
+        // A timed-out or cancelled server nonce is terminal; never retry or retain the screenshot.
+        try { await apiSendPageImage(id, typeof image === 'string' ? image : null, signal) } catch {
+          signal.throwIfAborted()
+        }
+        return
+      }
       if (chunk.type === 'finish') {
         finished = true
         if (request.kind === 'explain' && chunk.finishReason === 'length') throw new Error(t('chat.explainLengthLimit'))

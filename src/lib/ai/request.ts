@@ -9,14 +9,14 @@ const MAX_INPUT_LENGTH = 4000 + CHAT_LIMITS.quotes.max * 700;
 const CONTEXT_PAGES = CHAT_LIMITS.contextPages.max;
 const identifier = z.string().min(1).max(100);
 const pageNumber = z.number().int().min(1).max(100000);
-const image = z.string().max(3 * 1024 * 1024).refine(value => {
+export const pageImageSchema = z.string().max(3 * 1024 * 1024).refine(value => {
   const match = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
   if (!match || match[2].length % 4 !== 0) return false;
   const bytes = Buffer.from(match[2], 'base64');
   return bytes.length <= MAX_IMAGE_BYTES && imageMediaType(bytes) === match[1];
 }, '图片必须是有效的内嵌 PNG/JPEG，且不超过 2 MB。');
-const material = z.object({ pageNumber, text: z.string().max(50000), image: image.optional() }).strict();
-const nearbyMaterial = z.object({ pageNumber, text: z.string().max(8000), image: image.optional() }).strict();
+const material = z.object({ pageNumber, text: z.string().max(50000), image: pageImageSchema.optional() }).strict();
+const nearbyMaterial = z.object({ pageNumber, text: z.string().max(8000), image: pageImageSchema.optional() }).strict();
 const message = z.object({
   id: identifier, documentId: identifier, sequence: z.number().int().min(0),
   role: z.enum(['user', 'assistant']), pageNumber, kind: z.enum(['explain', 'question']),
@@ -32,6 +32,7 @@ const schema = z.object({
   // Markdown 课件只发原文，不附页面截图。
   currentPage: material, nearbyPages: z.array(nearbyMaterial).max(CONTEXT_PAGES * 2), history: z.array(message).max(120),
   attachments: z.array(z.uuid()).max(CHAT_LIMITS.screenshots.max).optional(),
+  supportsPageImages: z.boolean().optional(),
 }).strict().superRefine((data, context) => {
   if (data.pageNumber > data.totalPages || data.currentPage.pageNumber !== data.pageNumber) {
     context.addIssue({ code: 'custom', message: '当前页码无效。' });

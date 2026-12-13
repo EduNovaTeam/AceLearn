@@ -29,8 +29,10 @@
 // @typedef {{ pageNumber: number, text: string, image?: string }} PageMaterial
 // @typedef {{ sessionId: string, conversationId: string, sessionTitle?: string, documentId: string, requestId: string,
 //   pageNumber: number, totalPages: number, kind: RequestKind, input: string,
-//   currentPage: PageMaterial & { image: string }, nearbyPages: PageMaterial[],
-//   history: LearningMessage[], attachments?: string[] }} ChatRequest
+//   currentPage: PageMaterial, nearbyPages: PageMaterial[],
+//   history: LearningMessage[], attachments?: string[],
+//   getPageImage?: (pageNumber: number, signal: AbortSignal) => Promise<string|null> }} ChatRequest
+//   `getPageImage` is live-turn-only: transport strips it from JSON and never stores returned screenshots.
 
 export function validPage(value, totalPages) {
   if (typeof value === 'string' && !/^\d+$/.test(value.trim())) return null

@@ -75,6 +75,7 @@ describe('Markdown courseware', () => {
       text: '## Part A\nA text with $x^2$.\n### Detail A1\nA1 text.\n#### Deep A1a\nA1a text.\n### Detail A2\nA2 text.',
     })
     expect(explain.currentPage).not.toHaveProperty('image')
+    expect(explain).not.toHaveProperty('getPageImage')
     // Neighbouring units at depth 2, never the unit's own subsections.
     expect(explain.nearbyPages.map(page => page.pageNumber)).toEqual([1, 2, 7])
     expect(explain.nearbyPages[1].text).toBe('# Chapter\nChapter text.')
@@ -84,6 +85,7 @@ describe('Markdown courseware', () => {
       '## Part A\nA text with $x^2$.\n\n【下层标题（不含内容）】\n### Detail A1\n  #### Deep A1a\n### Detail A2',
     )
     expect(question.nearbyPages.map(page => page.pageNumber)).toEqual([7])
+    expect(question).not.toHaveProperty('getPageImage')
   })
 
   it('loads relative images from the session only once it is known; remote and data images load as written', async () => {

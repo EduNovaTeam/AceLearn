@@ -29,6 +29,7 @@ import {
 } from './context';
 import { appendChatMessage, finishChatMessage, seedChatSessionFromClient, type ChatMessageStatus } from './store';
 import { createReadPagesTool, type ReadPagesState } from './tools';
+import { PageImageRegistry } from './page-images';
 import { createWebSearchTool, searchAvailable } from './web-search';
 
 const MODEL_FAILURE = '模型请求失败或超时，请检查模型配置和网络后再次提问。';
@@ -118,6 +119,8 @@ async function settleAnswer(
 
 export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext): void {
   const { db } = context;
+  const pageImageRegistry = new PageImageRegistry();
+  pageImageRegistry.register(app);
 
   app.post('/api/chat', async (c) => {
     let payload: ChatRequest;
@@ -234,10 +237,14 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     const activeModel = createLanguageModel(model);
     // 界面圆环用：最后一次模型请求的上下文占用，不是累计用量（累计用量仍由 settleAnswer 校准）。
     const budgets = createContextBudgetReporter(model.contextWindowTokens);
+    const pageImages = payload.kind === 'question' && model.imageInput && model.toolCalls && payload.supportsPageImages
+      && (settings.chat.imagesBefore > 0 || settings.chat.imagesAfter > 0)
+      ? pageImageRegistry.createTurn(payload.requestId, signal) : undefined;
 
     const failTurn = (cause: unknown): Response => {
       console.warn('[CHAT] model request failed before output:', cause);
       finishChatMessage(db, answerMessageId, { text: '', status: clientAbort.signal.aborted ? 'stopped' : 'failed' });
+      pageImages?.dispose();
       outgoing?.off('close', onClose);
       return fail(MODEL_FAILURE, 503);
     };
@@ -311,6 +318,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
       totalPages: payload.totalPages,
       pages: prepared.pageLibrary,
       budgetTokens: readPagesBudget(prepared),
+      images: pageImages ? { before: settings.chat.imagesBefore, after: settings.chat.imagesAfter, turn: pageImages } : undefined,
     };
     const toolCalls = model.toolCalls;
     const memoryTools = createMemoryTools({ db, callId: payload.requestId, chatSessionId: payload.sessionId });
@@ -344,9 +352,10 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
         maxRetries: 0,
         abortSignal: signal,
         prepareStep: ({ messages: stepMessages, stepNumber }) => {
-          budgets.prompt(system, stepMessages);
-          // 第二次模型请求不再提供工具：第一步可以调用工具，第二步必须直接作答。
-          return tools && stepNumber > 0 ? { activeTools: [] } : {};
+          const nextMessages = stepNumber > 0 && pageImages ? pageImages.withImages(stepMessages) : stepMessages;
+          budgets.prompt(system, nextMessages);
+          // 图片是真实 user 多模态块，不依赖兼容 provider 的工具内容序列化。
+          return tools && stepNumber > 0 ? { activeTools: [], messages: nextMessages } : {};
         },
         onStepEnd: step => budgets.step(step.usage, step.content.filter(part => part.type !== 'tool-result'), step.request.body),
         ...(tools ? { tools, stopWhen: isStepCount(2) } : {}),
@@ -357,6 +366,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     }
     const stream = createUIMessageStream({
       execute: async ({ writer }) => {
+        pageImages?.attach(writer);
         budgets.attach(writer);
         budgets.initial(prepared.estimatedTokens);
         const totals: AnswerTotals = { text: '', promptTokens: 0, completionTokens: 0, reason: 'error' };
@@ -385,6 +395,8 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
             });
           }
         } finally {
+          pageImages?.dispose();
+          outgoing?.off('close', onClose);
           await settleAnswer(db, turn, model.modelId, prepared, totals, clientAbort);
         }
       },

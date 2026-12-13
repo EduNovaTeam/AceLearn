@@ -8,12 +8,15 @@ export const CHAT_LIMITS = {
   quotes: { min: 1, max: 20 },
 }
 
-export const DEFAULT_CHAT_SETTINGS = { pagesBefore: 5, pagesAfter: 5, maxScreenshots: 3, maxQuotes: 4 }
+export const DEFAULT_CHAT_SETTINGS = { pagesBefore: 5, pagesAfter: 5, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 4 }
 
 /** 讲解本页固定带聚焦页前后各 5 页（不受「设置 → 对话」影响）。 */
 export const EXPLAIN_CONTEXT_PAGES = { before: 5, after: 5 }
 
 /** 当前的对话设置（服务端已校验并补齐；设置还没载入时用默认值）。 */
 export function chatSettings(settings) {
-  return settings?.chat ?? DEFAULT_CHAT_SETTINGS
+  const chat = { ...DEFAULT_CHAT_SETTINGS, ...settings?.chat }
+  chat.imagesBefore = Number.isInteger(chat.imagesBefore) && chat.imagesBefore >= 0 ? Math.min(chat.imagesBefore, chat.pagesBefore) : 0
+  chat.imagesAfter = Number.isInteger(chat.imagesAfter) && chat.imagesAfter >= 0 ? Math.min(chat.imagesAfter, chat.pagesAfter) : 0
+  return chat
 }

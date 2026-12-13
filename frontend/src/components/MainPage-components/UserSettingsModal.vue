@@ -320,6 +320,30 @@
               </div>
             </div>
           </div>
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t('settings.chat.imagePages') }}</div>
+              <div class="setting-sub">{{ t('settings.chat.imagePagesHelp') }}</div>
+            </div>
+            <div class="chat-range">
+              <div v-for="side in ['Before', 'After']" :key="side" class="chat-range-field">
+                <span class="field-label">{{ t(`settings.chat.pages${side}`) }}</span>
+                <NInputNumber
+                  class="chat-number"
+                  :value="chat[`images${side}`]"
+                  :min="0"
+                  :max="chat[`pages${side}`]"
+                  :precision="0"
+                  :update-value-on-input="false"
+                  :aria-label="t(`settings.chat.images${side}Label`)"
+                  :data-testid="`settings-chat-images${side}`"
+                  @update:value="(value) => saveChat(`images${side}`, value)"
+                >
+                  <template #suffix>{{ t('settings.chat.pagesUnit') }}</template>
+                </NInputNumber>
+              </div>
+            </div>
+          </div>
           <div v-for="field in chatLimitFields" :key="field.key" class="setting-row">
             <div class="setting-row-text">
               <div class="setting-title">{{ t(`settings.chat.${field.key}`) }}</div>
@@ -865,8 +889,10 @@ const chatLimitFields = [
 ]
 
 async function saveChat(key, value) {
-  if (!Number.isInteger(value) || value === chat.value[key]) return
-  await patch({ chat: { [key]: value } })
+  if (!Number.isInteger(value) || value < 0) return
+  const normalized = chatSettings({ chat: { ...chat.value, [key]: value } })[key]
+  if (normalized === chat.value[key]) return
+  await patch({ chat: { [key]: normalized } })
 }
 
 // ── 阅读 (visible columns, Markdown heading depth) and 通用's restore switch; saved on change ──

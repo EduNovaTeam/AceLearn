@@ -140,6 +140,24 @@ describe('page focus', () => {
 })
 
 describe('questions and quotes', () => {
+
+  it('passes lazy page capture only to the live stream, never into saved messages or history', async () => {
+    const getPageImage = vi.fn(async () => 'transient-image')
+    const { controller, store, dependencies: deps } = await setup({
+      prepare: async snapshot => ({ currentPage: { pageNumber: snapshot.pageNumber, text: 'PDF', image: 'image' }, nearbyPages: [], getPageImage }),
+    })
+    await controller.send('Read page two')
+    expect(deps.stream.mock.calls[0][0].getPageImage).toBe(getPageImage)
+    expect(getPageImage).not.toHaveBeenCalled()
+    for (const [messages] of store.messages.mock.calls) {
+      for (const message of messages) {
+        expect(message).not.toHaveProperty('getPageImage')
+        expect(message).not.toHaveProperty('currentPage')
+      }
+    }
+    await controller.send('Next question')
+    for (const message of deps.stream.mock.calls[1][0].history) expect(message).not.toHaveProperty('getPageImage')
+  })
   it('stores quotes on the user record and sends composed input and history', async () => {
     const { controller, dependencies: deps } = await setup()
     await controller.send('这是什么？', 'question', { quotes: [quote] })

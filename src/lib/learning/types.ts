@@ -43,4 +43,6 @@ export interface ChatRequest {
   history: LearningMessage[];
   /** 随提问发送的截图 id（对话输入框的「截图」，张数上限见「设置 → 对话」，服务端按会话读取图片）；讲解不带。 */
   attachments?: string[];
+  /** 本轮渲染器支持收到工具请求后才截图。 */
+  supportsPageImages?: boolean;
 }

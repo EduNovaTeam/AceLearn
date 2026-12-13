@@ -94,6 +94,10 @@ const messages = {
 
     'settings.chat.contextPages': '课件上下文范围',
     'settings.chat.contextPagesHelp': '每次提问随问题带上聚焦页之前、之后各几页的文字：开启工具调用时由模型按需读取，关闭时直接附在问题里。「讲解本页」固定带前后各 5 页',
+    'settings.chat.imagePages': '课件图片范围',
+    'settings.chat.imagePagesHelp': '模型按需读取此范围内的页面时，同时发送页面截图。默认前后各 0 页（仅当前页），不能超过课件上下文范围；Markdown 仅发送文字',
+    'settings.chat.imagesBeforeLabel': '聚焦页之前的图片页数',
+    'settings.chat.imagesAfterLabel': '聚焦页之后的图片页数',
     'settings.chat.pagesBefore': '之前',
     'settings.chat.pagesAfter': '之后',
     'settings.chat.pagesBeforeLabel': '聚焦页之前的页数',
@@ -308,6 +312,10 @@ const messages = {
 
     'settings.chat.contextPages': 'Courseware context',
     'settings.chat.contextPagesHelp': 'How many pages before and after the focused page go along with each question: with tool calls the model reads them as needed, without tool calls their text is attached to the question. "Explain this page" always uses 5 pages on each side',
+    'settings.chat.imagePages': 'Courseware image range',
+    'settings.chat.imagePagesHelp': 'Include a screenshot when the model reads a page within this range. Defaults to 0 on each side (current page only), bounded by the courseware context range. Markdown remains text-only',
+    'settings.chat.imagesBeforeLabel': 'Image pages before the focused page',
+    'settings.chat.imagesAfterLabel': 'Image pages after the focused page',
     'settings.chat.pagesBefore': 'Before',
     'settings.chat.pagesAfter': 'After',
     'settings.chat.pagesBeforeLabel': 'Pages before the focused page',

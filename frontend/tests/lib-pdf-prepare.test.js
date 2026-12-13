@@ -81,3 +81,27 @@ it('clips oversized nearby-page text to the request limit', async () => {
   expect(clipped.text.length).toBeLessThanOrEqual(8000)
   expect(clipped.text).toContain('【页文字节选】')
 })
+
+it('keeps question images lazy, including blank pages, and rejects pages outside prepared text context', async () => {
+  const signal = new AbortController().signal
+  const image = 'data:image/png;base64,tiny'
+  const material = vi.fn(async pageNumber => ({ pageNumber, text: '', image }))
+  const result = await prepareMaterials({ text: async () => '', material },
+    { pageNumber: 2, totalPages: 4, kind: 'question' }, signal, { before: 1, after: 1 })
+  expect(material.mock.calls).toEqual([[2, signal]])
+  expect(result.nearbyPages).toEqual([{ pageNumber: 1, text: '' }, { pageNumber: 3, text: '' }])
+  expect(await result.getPageImage(1, signal)).toBe(image)
+  expect(await result.getPageImage(3, signal)).toBe(image)
+  for (const page of [0, 2, 4, 1.5, '1']) expect(await result.getPageImage(page, signal)).toBeNull()
+  expect(material.mock.calls).toEqual([[2, signal], [1, signal], [3, signal]])
+})
+
+it('does not render lazy images after their turn is aborted', async () => {
+  const abort = new AbortController()
+  const material = vi.fn(async pageNumber => ({ pageNumber, text: '', image: 'image' }))
+  const result = await prepareMaterials({ text: async () => '', material },
+    { pageNumber: 1, totalPages: 2, kind: 'question' }, abort.signal, { before: 0, after: 1 })
+  abort.abort()
+  await expect(result.getPageImage(2, new AbortController().signal)).rejects.toThrow()
+  expect(material).toHaveBeenCalledTimes(1)
+})

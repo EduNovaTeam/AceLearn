@@ -26,6 +26,12 @@ describe('request validation', () => {
   it('accepts a question with the selected page plus nearby texts', () => {
     expect(validateChatRequest(request())).toMatchObject({ sessionId: 'session-1', pageNumber: 3 });
   });
+  it('allows only a boolean lazy-image capability, never prefetched nearby question images', () => {
+    expect(validateChatRequest({ ...request(), supportsPageImages: true }).supportsPageImages).toBe(true);
+    expect(validateChatRequest(request()).supportsPageImages).toBeUndefined();
+    expect(() => validateChatRequest({ ...request(), supportsPageImages: 'true' })).toThrow();
+    expect(() => validateChatRequest({ ...request(), supportsPageImages: true, nearbyPages: [{ pageNumber: 2, text: '', image: png }] })).toThrow();
+  });
   it('accepts explain nearby-page screenshots only for textless pages', () => {
     const payload = { ...request(), kind: 'explain' as const, nearbyPages: [{ pageNumber: 4, text: '', image: png }] };
     expect(validateChatRequest(payload).nearbyPages[0].image).toBe(png);
