@@ -155,6 +155,14 @@ test('「设置 → 对话」 sets the courseware range sent with a question, an
   await expect(field('pagesAfter')).toHaveValue('5');
   await expect(field('imagesBefore')).toHaveValue('0');
   await expect(field('imagesAfter')).toHaveValue('0');
+  for (const key of ['pagesBefore', 'pagesAfter', 'imagesBefore', 'imagesAfter']) {
+    const fits = await field(key).evaluate(input => {
+      const context = document.createElement('canvas').getContext('2d')!;
+      context.font = getComputedStyle(input).font;
+      return input.clientWidth >= Math.ceil(context.measureText('20').width);
+    });
+    expect(fits, key + ' should fit the two-digit maximum').toBe(true);
+  }
   for (const key of ['imagesBefore', 'imagesAfter']) {
     await field(key).fill('99');
     await field(key).blur();

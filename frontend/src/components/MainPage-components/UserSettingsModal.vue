@@ -1274,6 +1274,10 @@ async function saveCompaction(value) {
   width: 112px;
   flex-shrink: 0;
 }
+.chat-range .chat-number {
+  /* Leave two digits visible beside the localized unit and the stepper. */
+  width: 144px;
+}
 .state-row {
   min-height: 320px;
   display: grid;
