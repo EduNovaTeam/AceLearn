@@ -398,16 +398,28 @@ describe('SessionList', () => {
     expect(wrapper.emitted('delete')).toBeUndefined()
   })
 
-  it('reorders by dragging a tab onto another', async () => {
-    const wrapper = mountList()
+  it.each(['left', 'top'])('uses the same insertion slot for preview and drop in the %s bar', async position => {
+    const wrapper = mountList({ position, sessions: [...sessions(), { id: 3, title: 'C' }] })
     const tabs = wrapper.findAll('.session-tab')
-    const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' }
-    await tabs[0].trigger('dragstart', { dataTransfer })
+    wrapper.element.getBoundingClientRect = () => new DOMRect(0, 0, 300, 300)
+    tabs.forEach((tab, index) => {
+      tab.element.getBoundingClientRect = () => new DOMRect(index * 100, index * 100, 98, 98)
+    })
+    const point = n => ({ pointerId: 1, button: 0, clientX: position === 'top' ? n : 50, clientY: position === 'left' ? n : 50 })
+    const first = mainButtons(wrapper)[0]
+    await first.trigger('pointerdown', point(50))
+    await first.trigger('pointermove', point(220))
     expect(wrapper.emitted('drag-change').at(-1)).toEqual([true])
-    await tabs[1].trigger('dragover', { dataTransfer })
-    await tabs[1].trigger('drop', { dataTransfer })
-    expect(wrapper.emitted('reorder')[0]).toEqual([[2, 1]])
+    expect(tabs[1].classes()).toContain('displaced')
+    expect(tabs[2].classes()).not.toContain('displaced')
+    await first.trigger('pointermove', point(260))
+    expect(tabs[2].classes()).toContain('displaced')
+    await first.trigger('pointerup', point(220))
+    expect(wrapper.emitted('reorder')).toEqual([[[2, 1, 3]]])
     expect(wrapper.emitted('drag-change').at(-1)).toEqual([false])
+    await wrapper.setProps({ disabled: true })
+    await wrapper.setProps({ disabled: false })
+    expect(mainButtons(wrapper)[0].text()).toContain('甲.pdf')
   })
 
   it('moves focus with arrows and reorders with Alt+arrows', async () => {

@@ -94,6 +94,65 @@ test('closing the active unused tab selects its neighbour and closing the last r
 });
 
 for (const position of ['left', 'top'] as const) {
+  test(`${position} drag previews the final gap, reverses, cancels and saves without selecting a tab`, async ({ page }) => {
+    const names = ['A.md', 'Longer courseware title.md', 'C.md'];
+    for (const name of names) {
+      if (name !== names[0]) await page.getByTestId('sidebar-new-chat').click();
+      await uploadDocument(page, { name, mimeType: 'text/markdown', buffer: Buffer.from('# Sample') });
+    }
+    const active = page.url();
+    if (position === 'top') {
+      await settings(page);
+      await page.getByTestId('settings-navigation-position').click();
+      await page.getByText('顶部栏', { exact: true }).click();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('sidebar-slot')).toHaveCSS('height', '52px');
+    }
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const row = (index: number) => sessionRow(page, names[index]);
+    const point = async (index: number, ratio: number) => {
+      const box = (await row(index).boundingBox())!;
+      return { x: box.x + box.width * (position === 'top' ? ratio : 0.5), y: box.y + box.height * (position === 'left' ? ratio : 0.5) };
+    };
+    const move = (p: { x: number; y: number }) => page.mouse.move(p.x, p.y, { steps: 6 });
+    const saved = async () => (await (await page.request.get('/api/learning/sessions')).json()).sessions.map((item: { title: string }) => item.title);
+    const start = await point(0, 0.5), near = await point(2, 0.15), far = await point(2, 0.85);
+    await move(start);
+    await page.mouse.down();
+    await move(far);
+    await expect(row(2)).toHaveClass(/displaced/);
+    await move(near);
+    await expect(row(2)).not.toHaveClass(/displaced/);
+    await expect(row(1)).toHaveClass(/displaced/);
+    await expect(row(0).getByTestId('session-close')).toHaveCSS('opacity', '0');
+    expect(await saved()).toEqual(names);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await expect(page.locator('.session-tab.displaced')).toHaveCount(0);
+    expect(await saved()).toEqual(names);
+    await move(start);
+    await page.mouse.down();
+    await move(near);
+    await page.getByTestId('session-tabs').screenshot({ path: `test-results/drag-${position}.png` });
+    await page.mouse.up();
+    await expect.poll(saved).toEqual([names[1], names[0], names[2]]);
+    await expect(row(0).getByRole('tab')).toBeEnabled();
+    await move(await point(0, 0.5));
+    await page.mouse.down();
+    await move(await point(1, 0.1));
+    await page.mouse.up();
+    await expect.poll(saved).toEqual(names);
+    await expect(page).toHaveURL(active);
+    await expect(row(0).getByRole('tab')).toBeEnabled();
+    await move(start);
+    await page.mouse.down();
+    await move(far);
+    await page.mouse.move(800, 500);
+    await page.mouse.up();
+    await expect(page).toHaveURL(active);
+    expect(await saved()).toEqual(names);
+  });
+
   test(`${position} tabs reveal an internal close button and fade the title without changing width`, async ({ page }) => {
     const name = 'zen-browser-desktop-courseware-tabs-and-close-button-hover.md';
     await uploadDocument(page, { name, mimeType: 'text/markdown', buffer: Buffer.from('# Courseware\n\nA small local document.\n') });

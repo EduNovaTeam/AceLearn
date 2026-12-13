@@ -22,7 +22,7 @@
   <div
     ref="scroller"
     class="session-list"
-    :class="`position-${position}`"
+    :class="[`position-${position}`, { sorting: from >= 0 }]"
     role="tablist"
     :aria-orientation="position === 'top' ? 'horizontal' : 'vertical'"
     :aria-label="t('nav.tabsLabel')"
@@ -31,23 +31,18 @@
     @wheel="onWheel"
   >
     <div
-      v-for="(session, index) in sessions"
+      v-for="(session, index) in pendingOrder ?? sessions"
       :key="session.id"
       class="session-tab"
       :class="{
         active: session.id === activeSessionId,
         confirming: confirmId === session.id,
-        dragging: dragId === session.id,
-        'drag-over': dragOverId === session.id,
+        dragging: index === from,
+        displaced: (index > from && index <= to) || (index < from && index >= to),
         disabled,
       }"
       data-testid="session-row"
       :data-session-id="session.id"
-      :draggable="!disabled && sessions.length > 1 ? 'true' : 'false'"
-      @dragstart="onDragStart($event, session)"
-      @dragover="onDragOver($event, session)"
-      @drop="onDrop($event, session)"
-      @dragend="onDragEnd"
       @mouseleave="cancelConfirm(session.id)"
       @focusout="onFocusOut($event, session)"
     >
@@ -59,7 +54,9 @@
         :tabindex="tabIndexFor(session, index)"
         :title="titleOf(session)"
         :disabled="disabled"
-        @click="emit('select', session)"
+        @pointerdown="press($event, index)"
+        @lostpointercapture="cancelPointer"
+        @click="onSelect($event, session)"
         @keydown="onKeyDown($event, index)"
       >
         <span class="session-kind" aria-hidden="true">
@@ -88,7 +85,7 @@
 
 <script setup>
 import { t } from '@/i18n/Index.js'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import {
   CloseOutline,
@@ -122,8 +119,10 @@ const emit = defineEmits(['select', 'delete', 'reorder', 'confirm-change', 'drag
 const scroller = ref(null)
 /** Tab whose close is waiting for the confirming second click. */
 const confirmId = ref(null)
-const dragId = ref(null)
-const dragOverId = ref(null)
+const from = ref(-1)
+const to = ref(-1)
+// Keep the drop visible while the serialized save is pending. The parent's response is authoritative.
+const pendingOrder = shallowRef(null)
 const horizontal = computed(() => props.position === 'top')
 const hasActive = computed(() => props.sessions.some(session => session.id === props.activeSessionId))
 
@@ -163,50 +162,146 @@ function onClose(session) {
 }
 
 // ── drag reorder ─────────────────────────────────────────────────────────
-function onDragStart(event, session) {
-  if (props.disabled || props.sessions.length < 2) {
-    event.preventDefault()
-    return
-  }
-  dragId.value = session.id
-  emit('drag-change', true)
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', String(session.id))
-  }
+let pointer = null
+let suppressClick = false
+let scrollFrame = 0
+
+function onSelect(event, session) {
+  if (suppressClick && event.detail) return
+  emit('select', session)
 }
-function onDragOver(event, session) {
-  if (!dragId.value || dragId.value === session.id) return
+
+function press(event, index) {
+  if (event.button !== 0 || event.isPrimary === false || pointer) return
+  suppressClick = false
+  if (props.disabled || props.sessions.length < 2) return
+  const button = event.currentTarget
+  pointer = { id: event.pointerId, button, index, x: event.clientX, y: event.clientY }
+  button.setPointerCapture?.(event.pointerId)
+  window.addEventListener('pointermove', movePointer)
+  window.addEventListener('pointerup', dropPointer)
+  window.addEventListener('pointercancel', cancelPointer)
+  window.addEventListener('keydown', escapeDrag, true)
+  window.addEventListener('blur', finishDrag)
+  window.addEventListener('resize', finishDrag)
+}
+
+function escapeDrag(event) {
+  if (event.key !== 'Escape') return
   event.preventDefault()
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  dragOverId.value = session.id
-}
-function onDrop(event, session) {
-  event.preventDefault()
-  const from = props.sessions.findIndex(item => item.id === dragId.value)
-  const to = props.sessions.findIndex(item => item.id === session.id)
-  finishDrag()
-  if (from < 0 || to < 0 || from === to) return
-  const ids = props.sessions.map(item => item.id)
-  const [moved] = ids.splice(from, 1)
-  ids.splice(to, 0, moved)
-  emit('reorder', ids)
-  focusSession(moved)
-}
-function onDragEnd() {
   finishDrag()
 }
+
+function cancelPointer(event) {
+  if (event.pointerId === pointer?.id) finishDrag()
+}
+
+function movePointer(event) {
+  if (!pointer || event.pointerId !== pointer.id) return
+  const list = scroller.value
+  const axis = horizontal.value ? 'clientX' : 'clientY'
+  const scroll = horizontal.value ? 'scrollLeft' : 'scrollTop'
+  if (from.value < 0) {
+    if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 5) return
+    suppressClick = true
+    setConfirm(null)
+    from.value = to.value = pointer.index
+    emit('drag-change', true)
+    // Measure the unshifted strip once. Animated siblings must never move their own hit thresholds.
+    const start = horizontal.value ? 'left' : 'top'
+    const size = horizontal.value ? 'width' : 'height'
+    const origin = list.getBoundingClientRect()[start] - list[scroll]
+    pointer.slots = Array.from(list.children, tab => {
+      const rect = tab.getBoundingClientRect()
+      const edge = rect[start] - origin
+      return { start: edge, middle: edge + rect[size] / 2, end: edge + rect[size] }
+    })
+    const slot = pointer.slots[pointer.index]
+    pointer.grab = (horizontal.value ? pointer.x : pointer.y) - origin - slot.start
+    pointer.span = slot.end - slot.start + parseFloat(getComputedStyle(list).gap)
+    pointer.tab = list.children[pointer.index]
+  }
+  const rect = list.getBoundingClientRect()
+  pointer.inside = event.clientX >= rect.left && event.clientX <= rect.right
+    && event.clientY >= rect.top && event.clientY <= rect.bottom
+  pointer.point = event[axis] - (horizontal.value ? rect.left : rect.top)
+  pointer.limit = horizontal.value ? rect.width : rect.height
+  preview()
+}
+
+function preview() {
+  const list = scroller.value
+  const { slots, index, inside, point, limit, span, grab } = pointer
+  const scroll = horizontal.value ? 'scrollLeft' : 'scrollTop'
+  const coordinate = point + list[scroll]
+  // Count midpoints of the *other* tabs. This is an insertion index after removal in either direction.
+  let target = index
+  if (inside) {
+    while (target < slots.length - 1 && coordinate >= slots[target + 1].middle) target++
+    while (target > 0 && coordinate < slots[target - 1].middle) target--
+  }
+  if (to.value !== target) {
+    to.value = target
+    list.style.setProperty('--tab-shift', (target > index ? -span : span) + 'px')
+  }
+  const slot = slots[index]
+  const offset = Math.max(slots[0].start - slot.start, Math.min(coordinate - grab - slot.start, slots.at(-1).end - slot.end))
+  pointer.tab.style.setProperty('--tab-drag', (inside ? offset : 0) + 'px')
+  const edge = Math.min(FADE, limit / 3)
+  const speed = point < edge ? point - edge : Math.max(0, point - limit + edge)
+  if (!inside || !speed) {
+    cancelAnimationFrame(scrollFrame)
+    scrollFrame = 0
+  } else if (!scrollFrame) {
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0
+      const before = list[scroll]
+      list[scroll] += Math.sign(speed) * Math.ceil(Math.abs(speed) / 2)
+      if (before !== list[scroll]) preview()
+    })
+  }
+}
+
+function dropPointer(event) {
+  if (!pointer || event.pointerId !== pointer.id) return
+  if (from.value >= 0) movePointer(event)
+  const start = from.value, target = to.value
+  finishDrag()
+  if (start !== target) reorder(start, target)
+}
+
 function finishDrag() {
-  if (dragId.value === null && dragOverId.value === null) return
-  dragId.value = null
-  dragOverId.value = null
+  if (!pointer) return
+  const { button, id, tab } = pointer
+  pointer = null
+  window.removeEventListener('pointermove', movePointer)
+  window.removeEventListener('pointerup', dropPointer)
+  window.removeEventListener('pointercancel', cancelPointer)
+  window.removeEventListener('keydown', escapeDrag, true)
+  window.removeEventListener('blur', finishDrag)
+  window.removeEventListener('resize', finishDrag)
+  if (button.hasPointerCapture?.(id)) button.releasePointerCapture(id)
+  if (from.value < 0) return
+  cancelAnimationFrame(scrollFrame)
+  scrollFrame = 0
+  from.value = to.value = -1
+  scroller.value.style.removeProperty('--tab-shift')
+  tab.style.removeProperty('--tab-drag')
   emit('drag-change', false)
+}
+
+function reorder(start, target) {
+  const ordered = props.sessions.slice()
+  const [moved] = ordered.splice(start, 1)
+  ordered.splice(target, 0, moved)
+  pendingOrder.value = ordered
+  emit('reorder', ordered.map(session => session.id))
 }
 
 // ── keyboard (arrows move focus, Alt+arrows move the tab) ────────────────
 function onKeyDown(event, index) {
   const session = props.sessions[index]
-  if (!session || props.disabled) return
+  if (!session || props.disabled || pointer) return
   if (event.key === 'Escape') {
     cancelConfirm(session.id)
     return
@@ -222,10 +317,7 @@ function onKeyDown(event, index) {
     focusSession(props.sessions[target].id)
     return
   }
-  const ids = props.sessions.map(item => item.id)
-  const [moved] = ids.splice(index, 1)
-  ids.splice(target, 0, moved)
-  emit('reorder', ids)
+  reorder(index, target)
   void nextTick(() => focusSession(session.id))
 }
 
@@ -273,21 +365,27 @@ function revealActive() {
 
 // Drop a pending close for a tab that is gone, and keep the active tab visible.
 watch(() => props.sessions.map(session => session.id).join('|'), () => {
+  finishDrag()
+  const dropped = pendingOrder.value
+  pendingOrder.value = null
   if (confirmId.value !== null && !props.sessions.some(session => session.id === confirmId.value)) setConfirm(null)
-  revealActive()
+  if (!dropped) revealActive()
 })
+watch(() => props.position, finishDrag)
 watch(() => props.activeSessionId, revealActive)
 watch(() => props.disabled, (disabled) => {
   if (disabled) {
     setConfirm(null)
     finishDrag()
+  } else {
+    pendingOrder.value = null
   }
 })
 
 onMounted(revealActive)
 onBeforeUnmount(() => {
   if (confirmId.value !== null) emit('confirm-change', false)
-  if (dragId.value !== null || dragOverId.value !== null) emit('drag-change', false)
+  finishDrag()
 })
 
 defineExpose({ reveal })
@@ -322,6 +420,7 @@ defineExpose({ reveal })
 .session-list.position-top::-webkit-scrollbar { display: none; }
 
 .session-tab {
+  position: relative;
   --session-close-room: 28px;
   display: flex;
   flex: 0 0 auto;
@@ -345,22 +444,22 @@ defineExpose({ reveal })
 }
 .session-tab.disabled { opacity: 0.6; }
 .session-tab.disabled:hover { background: transparent; }
-.session-tab.dragging { opacity: 0.45; }
 .session-tab.confirming { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); }
-
-/* Drop indicator: a line above the target in the vertical list, at its left in the top bar. */
-.position-left .session-tab.drag-over::before,
-.position-top .session-tab.drag-over::before {
-  content: '';
-  position: absolute;
-  background: var(--nw-primary, #2F6BFF);
-  border-radius: 1px;
+.sorting .session-tab:not(.dragging) { transition: transform 140ms ease-out; }
+.sorting .session-tab.dragging {
+  z-index: 1;
+  background: var(--nw-bg-elevated, #fff);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
 }
-.session-tab { position: relative; }
-.position-left .session-tab.drag-over::before { top: -1px; right: 4px; left: 4px; height: 2px; }
-.position-top .session-tab.drag-over::before { top: 4px; bottom: 4px; left: -1px; width: 2px; }
+.sorting .session-tab-main { cursor: grabbing; }
+.position-left .dragging { transform: translateY(var(--tab-drag)); }
+.position-top .dragging { transform: translateX(var(--tab-drag)); }
+.position-left .displaced { transform: translateY(var(--tab-shift)); }
+.position-top .displaced { transform: translateX(var(--tab-shift)); }
 
 .session-tab-main {
+  touch-action: none;
+  user-select: none;
   display: flex;
   flex: 1 1 auto;
   align-items: center;
@@ -400,7 +499,7 @@ defineExpose({ reveal })
     #000 calc(100% - var(--session-title-cutoff, 0px) - 16px),
     transparent calc(100% - var(--session-title-cutoff, 0px)));
 }
-.session-tab:is(:hover, :has(:focus-visible), .confirming) .session-title {
+.session-list:not(.sorting) .session-tab:is(:hover, :has(:focus-visible), .confirming) .session-title {
   --session-title-cutoff: var(--session-close-room);
 }
 
@@ -426,7 +525,7 @@ defineExpose({ reveal })
   opacity: 0;
   pointer-events: none;
 }
-.session-tab:is(:hover, :has(:focus-visible), .confirming) .session-close {
+.session-list:not(.sorting) .session-tab:is(:hover, :has(:focus-visible), .confirming) .session-close {
   opacity: 1;
   pointer-events: auto;
 }
@@ -440,6 +539,6 @@ defineExpose({ reveal })
   color: var(--nw-text-tertiary, #8a94a6);
 }
 @media (prefers-reduced-motion: reduce) {
-  .session-tab { transition: none; }
+  .sorting .session-tab:not(.dragging) { transition: none; }
 }
 </style>
