@@ -8,7 +8,12 @@ const RELEASES_PAGE = 'https://github.com/EduNovaTeam/AceLearn/releases';
 const LATEST_RELEASE_API = 'https://api.github.com/repos/EduNovaTeam/AceLearn/releases/latest';
 const TIMEOUT_MS = 10_000;
 
-export interface AvailableUpdate { version: string; url: string }
+export interface AvailableUpdate {
+  version: string;
+  url: string;
+  /** Windows 安装版由应用内更新接管时，页面不再显示 Release 页面提示。 */
+  installable?: true;
+}
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 /** `1.2.3` / `v1.2.3` → [1, 2, 3]；带预发布后缀或其他格式 → null。 */

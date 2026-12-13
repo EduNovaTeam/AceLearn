@@ -3,8 +3,7 @@
  *
  * The server is the same one used by `npm run dev`; the window only loads its origin. External links open in the
  * system browser, everything else (new windows, permissions, foreign navigation) is denied. The preload script gives
- * the page two capabilities: capturing a region of the window (the chat's screenshot button) and the result of the
- * startup check for a newer release (shown on the new-conversation page).
+ * the page narrow, origin-checked capabilities for screenshots, OS document opens and explicit update actions.
  */
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type OpenDialogOptions } from 'electron';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -14,10 +13,12 @@ import { startServer, type RunningServer } from '@/server/index';
 import { NativeOpenRegistry } from '@/server/native-open';
 import { CAPTURE_CHANNEL, captureRegion } from './capture';
 import { desktopExecutable, installLinuxDesktopIntegration, removeLinuxDesktopIntegration } from './desktop-integration';
+import { createInstalledUpdateService } from './installed-update';
 import { NATIVE_OPEN_ACK_CHANNEL, NATIVE_OPEN_AVAILABLE_CHANNEL, NATIVE_OPEN_PENDING_CHANNEL } from './native-open-protocol';
 import { queueDocumentArguments } from './native-open';
 import { resolveDataDir } from './paths';
 import { checkForUpdate, UPDATE_CHANNEL } from './update';
+import { UPDATE_DOWNLOAD_CHANNEL, UPDATE_GET_STATE_CHANNEL, UPDATE_INSTALL_CHANNEL, UPDATE_STATE_CHANNEL } from './update-protocol';
 
 const PORT_FILE = 'port';
 
@@ -38,6 +39,19 @@ app.setPath('sessionData', join(dataDir, 'browser'));
 
 let server: RunningServer | null = null;
 let window: BrowserWindow | null = null;
+/** 安装版更新：启动时检查一次，页面同意后才下载并安装；其他构建不提供。 */
+const installedUpdate = createInstalledUpdateService({
+  platform: process.platform,
+  isPackaged: app.isPackaged,
+  resourcesPath: process.resourcesPath,
+  execPath: process.execPath,
+  dataDir,
+  language: () => feedbackLanguage(),
+  onState: state => {
+    if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
+    window.webContents.send(UPDATE_STATE_CHANNEL, state);
+  },
+});
 /** 主进程收到的系统文档（命令行、第二实例、macOS open-file、File→Open），页面按随机 id 消费。 */
 const nativeOpen = new NativeOpenRegistry();
 
@@ -233,9 +247,20 @@ function handleBridge(origin: string): void {
     if (!fromAppPage(event)) throw new Error('Capture is not allowed here.');
     return captureRegion(event.sender, rect);
   });
-  // One request per launch, started before the window opens; every ask gets the same result.
-  const update = checkForUpdate((url, init) => net.fetch(url, init), app.getVersion());
+  // One check per launch; installed builds share the NSIS result instead of making a second REST request.
+  const update = installedUpdate.supported
+    ? installedUpdate.check()
+    : checkForUpdate((url, init) => net.fetch(url, init), app.getVersion());
   ipcMain.handle(UPDATE_CHANNEL, (event) => (fromAppPage(event) ? update : null));
+  ipcMain.handle(UPDATE_GET_STATE_CHANNEL, (event) => (fromAppPage(event) ? installedUpdate.getState() : null));
+  ipcMain.handle(UPDATE_DOWNLOAD_CHANNEL, (event) => {
+    if (!fromAppPage(event)) throw new Error('Update download is not allowed here.');
+    return installedUpdate.download();
+  });
+  ipcMain.handle(UPDATE_INSTALL_CHANNEL, (event) => {
+    if (!fromAppPage(event)) throw new Error('Update installation is not allowed here.');
+    return installedUpdate.install();
+  });
   ipcMain.handle(NATIVE_OPEN_PENDING_CHANNEL, (event) => (fromAppPage(event) ? nativeOpen.pending() : []));
   ipcMain.handle(NATIVE_OPEN_ACK_CHANNEL, (event, id: unknown) => {
     if (!fromAppPage(event)) throw new Error('Document acknowledgement is not allowed here.');
@@ -274,6 +299,9 @@ if (!app.requestSingleInstanceLock()) {
     nativeOpen.clear();
     ipcMain.removeHandler(NATIVE_OPEN_PENDING_CHANNEL);
     ipcMain.removeHandler(NATIVE_OPEN_ACK_CHANNEL);
+    ipcMain.removeHandler(UPDATE_GET_STATE_CHANNEL);
+    ipcMain.removeHandler(UPDATE_DOWNLOAD_CHANNEL);
+    ipcMain.removeHandler(UPDATE_INSTALL_CHANNEL);
     if (!server) return;
     event.preventDefault();
     const running = server;

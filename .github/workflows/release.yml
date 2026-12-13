@@ -78,7 +78,9 @@ jobs:
           - platform: windows
             os: windows-latest
             builder: --win
-            files: release/*.exe
+            files: |
+              release/*.exe
+              release/latest.yml
           - platform: macos
             os: macos-latest
             builder: --mac
@@ -119,6 +121,9 @@ jobs:
           version=$(node -p "require('./package.json').version")
           test -f "release/AceLearn-$version-win-x64-portable.exe"
           test -f "release/AceLearn-$version-win-x64-setup.exe"
+          test -f release/latest.yml
+          grep -Fx "version: $version" release/latest.yml
+          grep -Fx "path: AceLearn-$version-win-x64-setup.exe" release/latest.yml
 
       - name: List packages
         env:

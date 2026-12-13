@@ -35,7 +35,7 @@ Open a PDF, PowerPoint (`.pptx`) or Word (`.docx`) file and the workspace splits
 - the **preview** — the whole document laid out vertically, with zoom and page jumps;
 - the **chat column** — questions bound to the current page, with quotes from the page or the explanation.
 
-There is no account and no cloud storage: courseware, sessions and learning memory stay in a local data directory, and only the OpenAI-compatible model you configure is contacted (plus one release lookup on GitHub at startup and, once you turn on web search, the search service you pick; see [Privacy](#privacy)).
+There is no account and no cloud storage: courseware, sessions and learning memory stay in a local data directory. Network access is limited to your configured model, a GitHub release check at startup, Windows installer downloads after your confirmation, and your selected search provider when web search is enabled (see [Privacy](#privacy)).
 
 > The model provider receives the page text, page screenshot, conversation history and relevant learning memory of each request you send. Read [Privacy](#privacy) before pointing AceLearn at a hosted model.
 
@@ -146,6 +146,12 @@ The packages are **not code-signed**, so the first launch is blocked:
 - **Windows**: on "Windows protected your PC", click "More info" → "Run anyway".
 - **macOS**: when the app cannot be opened, go to System Settings → Privacy & Security and click "Open Anyway" at the bottom of the page.
 
+### Updating
+
+From v0.2.0, the Windows NSIS installation checks official GitHub Releases at startup, including when reopening a session. A newer stable version offers **Update version** or **Remind me later**. Updating shows download progress, waits for the current generation and translation to finish and save, then closes AceLearn so the installer can replace the files in the existing installation directory. The installer shows installation progress and an **Update complete** window; **Start using** launches the updated app with the same data directory.
+
+No installer is downloaded or run without confirmation; **Remind me later** defers until the next launch. Failed downloads can be retried. Updates verify the release's SHA-512 checksum but do not add a code signature; Windows may still ask for permission. Versions before 0.2.0 must first be upgraded manually using the NSIS installer. Portable Windows, macOS and Linux packages retain the release-page notice on the new-session page and manual updates.
+
 ### Opening files from the system
 
 Open a PDF, PPTX, DOCX, MD or Markdown file with AceLearn from your file manager, or use **File → Open…** / Ctrl/⌘ + O. Each explicit open creates a new session, even for the same file. Multiple files open in order; a failed file does not discard the remaining ones. Opening a file does not start a model request.
@@ -231,10 +237,13 @@ Under **Feature models**, each feature can pick a model from a dropdown. Every f
 | Setting | Default | Range |
 | --- | --- | --- |
 | Courseware context (pages before / after the focused page) | 5 / 5 | 0–20 each |
+| Courseware image range (pages before / after the focused page) | 0 / 0 | 0 to the corresponding courseware-context limit |
 | Screenshots per question | 3 | 1–10 |
 | Quotes per question | 4 | 1–20 |
 
 **Explain this page** always uses 5 pages on each side. Screenshots are sent as images; some model APIs limit the number of images per request.
+
+For questions, **Courseware image range** controls neighboring-page screenshots: 0 / 0 adds none. Only pages actively requested through `read_pages` and inside this range are rendered and sent as images alongside their text. Each side is clamped to its courseware-context limit, including when that limit is reduced. Models without image input and Markdown courseware keep text-only page reads; explicit question screenshots are a separate setting.
 
 When a single answer is cut off by the model's output budget (`max_tokens` reached, `finish_reason` is `length`), the app does not leave it half-written: it first compacts the history with the "Context compaction" model, then sends the text written so far back as context and asks the model to continue from where it stopped, up to two continuations by default (`CHAT_OUTPUT_CONTINUATIONS`, 0 disables it). If the continuation is cut off again the answer ends there, is marked "stopped", and keeps the text it has.
 
@@ -249,7 +258,7 @@ When a single answer is cut off by the model's output budget (`max_tokens` reach
 | Markdown heading depth (focus and explanations follow headings down to this level) | 3 (1–6) |
 | Skip formula-only text when translating | on |
 
-**Settings → General → Reopen the last session at startup** (off by default) reopens the session the app was closed on; the new-version notice is only shown on the new-session page.
+**Settings → General → Reopen the last session at startup** (off by default) reopens the session the app was closed on. Windows NSIS update prompts also appear there; other packages show their release-page notice only on the new-session page.
 
 ### Search
 
@@ -280,7 +289,7 @@ When on, the model can search the web for material outside the courseware while 
 - Courseware, sessions, explanations and messages (with the model's reasoning), screenshots, learning memory and settings (including API keys) stay in the local data directory. API keys are stored in plain text in the local database and shown in Settings only on request.
 - Data leaves your computer only when you click **Explain this page**, send a question or turn on translation: the page text, page screenshot, the screenshots attached to the question, conversation history and relevant learning memory go to the model endpoint you configured, and translation sends only the text of the pages it translates. While recording learning memory is on, accumulated conversations are also sent in the background to the models chosen for memory extraction and consolidation.
 - The app's local server listens on the loopback address (127.0.0.1) only and rejects requests from other web pages.
-- At startup the desktop app asks GitHub once for the latest AceLearn release (`api.github.com/repos/EduNovaTeam/AceLearn/releases/latest`). The request carries no data of yours (GitHub sees your IP address and the AceLearn version); if a newer version exists, the new-conversation page shows a notice in its top right corner linking to the release page. Nothing is downloaded or installed automatically; a failed lookup is ignored.
+- At startup the desktop app checks official AceLearn releases on GitHub; the request contains no courseware, messages, settings or API keys (GitHub sees your IP address). Windows NSIS installations read release metadata and offer an update dialog; only **Update version** authorizes downloading the installer from GitHub and applying it. Other packages link to the release page from the new-session page. Failed startup checks stay silent; dismissing a prompt never schedules an installation on exit.
 - With web search on, the model may search while answering a question: each search sends only the query the model writes (which may contain words from your question or the courseware) and your API key to the chosen service (Bocha `api.bocha.cn`, Tavily `api.tavily.com`, Brave `api.search.brave.com`, Exa `api.exa.ai`, DeepSeek `api.deepseek.com`). Courseware files, page images and screenshots are never sent, and result pages are never opened or downloaded.
 
 ## Notes
@@ -336,7 +345,7 @@ The model's output is saved under `test-results/browser/`; the database in `test
 
 CI runs on every push to `main` and every pull request: `check.yml` runs the type check, lint, build and an unpacked Linux package; `test.yml` runs the server tests on Linux, Windows and macOS, then the interface tests and the browser acceptance tests on Linux.
 
-To release, set the new version with `npm version <x.y.z> --no-git-tag-version`, commit it to `main` and push the tag `v<x.y.z>`. `release.yml` checks that the tag matches `package.json` and is on `main`, runs both gates, builds the Windows, macOS and Linux packages and publishes them with `SHA256SUMS` to GitHub Releases. Running `release.yml` manually is a dry run that keeps the packages as workflow artifacts.
+To release, set the new version with `npm version <x.y.z> --no-git-tag-version`, commit it to `main` and push the tag `v<x.y.z>`. `release.yml` checks the version and main ancestry, runs both gates, and publishes the Windows, macOS and Linux packages with `SHA256SUMS`. Windows releases also include `latest.yml` with the NSIS installer name and SHA-512 checksum for in-app updates. A manual workflow run keeps these files as artifacts without publishing.
 
 ## License
 

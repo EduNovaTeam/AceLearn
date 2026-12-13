@@ -1,7 +1,8 @@
 <!--
   New-version notice in the top right corner of the new-conversation page (`/`). Shown only in the desktop app when
-  the startup check found a newer release; the link opens its release page in the system browser, the close button
-  hides the notice until the next launch.
+  the startup check found a newer release that cannot be installed in place (portable builds, macOS, Linux); the link
+  opens its release page in the system browser, the close button hides the notice until the next launch.
+  Windows NSIS updates report `installable: true` and are handled by UpdateDialog instead.
 -->
 <template>
   <div v-if="update && !closed" class="update-notice" data-testid="update-notice" role="status">
@@ -37,7 +38,10 @@ const update = ref(null)
 const closed = ref(updateDismissed())
 
 onMounted(async () => {
-  if (!closed.value) update.value = await availableUpdate()
+  if (closed.value) return
+  const result = await availableUpdate()
+  // NSIS installs use the global update dialog; other packages keep the release-page notice.
+  if (result && !result.installable) update.value = result
 })
 
 function close() {

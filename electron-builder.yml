@@ -1,5 +1,4 @@
-# Unsigned builds that run without installation:
-# Windows portable .exe, macOS .app in a zip, Linux AppImage.
+# Unsigned portable packages on all platforms, plus an update-capable Windows NSIS installer.
 appId: io.github.edunovateam.deckrush
 productName: AceLearn
 copyright: Copyright (C) 2026 白鞋油 (professor-lee)
@@ -17,6 +16,12 @@ extraResources:
   - from: build/icon.png
     to: icon.png
 asar: true
+afterPack: scripts/nsis-owned-files.mjs
+publish:
+  provider: github
+  owner: EduNovaTeam
+  repo: AceLearn
+  releaseType: release
 win:
   icon: build/icon.ico
   target:
@@ -33,6 +38,7 @@ nsis:
   perMachine: false
   allowToChangeInstallationDirectory: true
   include: build/installer.nsh
+  installerLanguages: [en_US, zh_CN]
   artifactName: ${productName}-${version}-win-x64-setup.${ext}
 mac:
   icon: build/icon.png

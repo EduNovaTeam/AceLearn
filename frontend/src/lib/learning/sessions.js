@@ -50,6 +50,10 @@ export class SessionCoordinator {
     this.refreshVersion = 0
     this.closed = false
     this.layoutWrites = Promise.resolve()
+    // Retain failed layout writes so an explicit update retry can save them before exiting.
+    this.failedLayoutWrites = new Map()
+    this.updateHeld = false
+    this.updateHold = null
     /** The route last stored for 「启动时恢复上次的会话」 (see rememberRoute). */
     this.remembered = null
     this.documentTasks = new Map()
@@ -80,18 +84,23 @@ export class SessionCoordinator {
 
   /** Layout preferences (side panels, translation settings, sidebar position) share one write queue; a failed write keeps what is on screen. */
   saveLayout(key, value) {
-    if (this.closed || !this.snapshot.ready) return Promise.resolve()
+    if (this.closed || this.updateHeld || !this.snapshot.ready) return Promise.resolve()
     this.publish({ [key]: value })
     return this.queueLayoutWrite(() => {
       if (key === 'translation') return this.database.translation(value)
       if (key === 'sidebarPosition') return this.database.sidebarPosition(value)
       return this.database.panel(key, value)
-    })
+    }, key)
   }
 
-  queueLayoutWrite(write) {
+  queueLayoutWrite(write, key) {
     const writing = this.layoutWrites.then(write)
-    this.layoutWrites = writing.catch(() => this.publish({ error: t('workbench.layoutSaveFailed') }))
+    this.layoutWrites = writing.then(() => {
+      this.failedLayoutWrites.delete(key)
+    }, () => {
+      this.failedLayoutWrites.set(key, write)
+      this.publish({ error: t('workbench.layoutSaveFailed') })
+    })
     return this.layoutWrites
   }
 
@@ -99,7 +108,7 @@ export class SessionCoordinator {
   rememberRoute(sessionId) {
     if (this.closed || sessionId === this.remembered) return
     this.remembered = sessionId
-    void this.queueLayoutWrite(() => this.database.lastSession(sessionId))
+    void this.queueLayoutWrite(() => this.database.lastSession(sessionId), 'lastSessionId')
   }
 
   publish(update) {
@@ -195,6 +204,64 @@ export class SessionCoordinator {
     }
   }
 
+  /** Save the current session without closing it; later transitions wait until installation fails or exits. */
+  prepareUpdate() {
+    if (this.updateHold) return this.updateHold.ready
+    if (this.closed || !this.snapshot.ready) return Promise.reject(new Error(t('updater.prepareFailed')))
+    let release
+    const released = new Promise(resolve => { release = resolve })
+    const hold = { release, settled: false, cancelled: false, controller: null, tasks: null, ready: null }
+    this.updateHold = hold
+    // Only retry writes already known to have failed. Newly failing writes abort this attempt.
+    for (const [key, write] of this.failedLayoutWrites) this.queueLayoutWrite(write, key)
+    hold.ready = this.queue.then(async () => {
+      if (this.closed || hold.cancelled) throw new Error(t('updater.prepareFailed'))
+      this.updateHeld = true
+      hold.controller = this.snapshot.controller
+      hold.tasks = this.documentTasks.get(this.snapshot.activeSessionId)
+      hold.controller?.setLocked(true)
+      this.publish({ busy: true, settling: true, error: '' })
+      // Keep the translation pause until both lanes settle, including when generation saving fails.
+      const results = await Promise.allSettled([
+        hold.controller?.checkpoint({ graceful: true }),
+        hold.tasks?.settle(),
+      ])
+      await this.layoutWrites
+      if (this.closed || hold.cancelled) throw new Error(t('updater.prepareFailed'))
+      const failure = results.find(result => result.status === 'rejected')
+      if (failure) throw failure.reason
+      if (this.failedLayoutWrites.size) throw new Error(t('workbench.layoutSaveFailed'))
+      hold.settled = true
+      this.publish({ settling: false })
+      return true
+    }).catch(cause => {
+      hold.settled = true
+      this.resumeAfterUpdate()
+      const error = cause instanceof Error ? cause : new Error(t('updater.prepareFailed'))
+      this.publish({ error: error.message })
+      throw error
+    })
+    // Preparation resolves for the installer, but later transitions remain queued, not discarded.
+    this.queue = hold.ready.then(() => released, () => undefined)
+    return hold.ready
+  }
+
+  /** Installation failed: unlock the current controller/translator and release queued transitions. */
+  resumeAfterUpdate() {
+    const hold = this.updateHold
+    if (!hold) return
+    hold.cancelled = true
+    if (!hold.settled) return
+    this.updateHold = null
+    this.updateHeld = false
+    hold.controller?.setLocked(false)
+    if (!this.closed) {
+      hold.tasks?.resume()
+      this.publish({ busy: false, settling: false })
+    }
+    hold.release()
+  }
+
   /** Save the complete tab order; only publish the server result, never a stale rollback snapshot. */
   async applyOrder(ids) {
     if (this.closed || !this.snapshot.ready) return false
@@ -221,6 +288,7 @@ export class SessionCoordinator {
    * upload is still being saved). Resolves to the action's result, or undefined when it failed.
    */
   transition(action) {
+    if (this.closed) return Promise.resolve(undefined)
     const run = this.queue.then(() => this.runTransition(action))
     this.queue = run.catch(() => undefined)
     return run
@@ -395,6 +463,9 @@ export class SessionCoordinator {
 
   close() {
     this.closed = true
+    this.updateHeld = false
+    this.updateHold?.release()
+    this.updateHold = null
     this.version++
     this.refreshVersion++
     this.unsubscribe?.()

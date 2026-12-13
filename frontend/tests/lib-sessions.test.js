@@ -613,3 +613,128 @@ it('waits for document translation tasks and resumes them if saving prevents a s
   expect(sessions.getSnapshot().activeSessionId).toBe(a.id)
   expect(tasks.resume).toHaveBeenCalledTimes(1)
 })
+
+it('prepareUpdate waits for generations and translation, then holds openings until resume', async () => {
+  const gate = deferred()
+  const { sessions, a, b, db } = await setup({
+    stream: vi.fn(async (_request, _signal, emit) => {
+      await gate.promise
+      emit('回答')
+    }),
+  })
+  await sessions.open(a.id)
+  const tasks = { settle: vi.fn(async () => {}), resume: vi.fn() }
+  sessions.registerDocumentTasks(a.id, tasks)
+  const controller = sessions.getSnapshot().controller
+  const answering = controller.send('问题')
+  expect(controller.getSnapshot().phase).not.toBe('idle')
+
+  const remembered = vi.spyOn(db, 'lastSession')
+  const preparing = sessions.prepareUpdate()
+  expect(sessions.prepareUpdate()).toBe(preparing)
+  await vi.waitFor(() => expect(tasks.settle).toHaveBeenCalledTimes(1))
+  // New requests stay queued until installation fails; they must not be dropped by the OS-open inbox.
+  const switched = vi.fn()
+  const opening = sessions.open(b.id).then(result => { switched(); return result })
+
+  gate.resolve()
+  await answering
+  expect(await preparing).toBe(true)
+  // 生成落库、翻译暂停、布局不重写、会话不变
+  expect(tasks.resume).not.toHaveBeenCalled()
+  expect(remembered).not.toHaveBeenCalled()
+  expect(sessions.getSnapshot().activeSessionId).toBe(a.id)
+  expect(controller.locked).toBe(true)
+  expect(switched).not.toHaveBeenCalled()
+  expect(db.settings.lastSessionId).toBe(a.id)
+  expect(sessions.getSnapshot().activeSessionId).toBe(a.id)
+
+  // 安装失败/取消后解锁，翻译与切换恢复。
+  sessions.resumeAfterUpdate()
+  expect(tasks.resume).toHaveBeenCalledTimes(1)
+  expect(controller.locked).toBe(false)
+  expect(await opening).toBe(true)
+  expect(sessions.getSnapshot().activeSessionId).toBe(b.id)
+})
+
+it('a save failure aborts prepareUpdate, releases the lock and keeps the current session', async () => {
+  const { sessions, a, b } = await setup()
+  await sessions.open(a.id)
+  const tasks = { settle: vi.fn(async () => {}), resume: vi.fn() }
+  sessions.registerDocumentTasks(a.id, tasks)
+  const controller = sessions.getSnapshot().controller
+  vi.spyOn(controller, 'checkpoint').mockRejectedValueOnce(new Error('保存失败，保留当前会话'))
+
+  await expect(sessions.prepareUpdate()).rejects.toThrow('保存失败，保留当前会话')
+  expect(tasks.resume).toHaveBeenCalledTimes(1)
+  expect(controller.locked).toBe(false)
+  expect(sessions.getSnapshot().activeSessionId).toBe(a.id)
+  expect(await sessions.open(b.id)).toBe(true)
+})
+
+it('prepareUpdate refuses to install when a layout write fails, then releases normal switching', async () => {
+  const { sessions, db, a, b } = await setup()
+  await sessions.open(a.id)
+  vi.spyOn(db, 'panel').mockRejectedValueOnce(new Error('offline'))
+  sessions.setExplanationPanel({ width: 420 })
+
+  await expect(sessions.prepareUpdate()).rejects.toThrow('布局保存失败；当前显示保留，刷新将恢复最后保存的布局。')
+  expect(await sessions.open(b.id)).toBe(true)
+})
+
+it('prepares the session opened by an earlier queued transition, preserving its route and document', async () => {
+  const { sessions, db, a, b } = await setup()
+  await sessions.open(a.id)
+  const gate = deferred()
+  const read = db.readSession.bind(db)
+  vi.spyOn(db, 'readSession').mockImplementationOnce(async id => {
+    await gate.promise
+    return read(id)
+  })
+  const opening = sessions.open(b.id)
+  const preparing = sessions.prepareUpdate()
+  await vi.waitFor(() => expect(db.readSession).toHaveBeenCalledWith(b.id))
+  expect(sessions.getSnapshot().activeSessionId).toBe(a.id)
+  gate.resolve()
+  expect(await opening).toBe(true)
+  await preparing
+  expect(sessions.getSnapshot().activeSessionId).toBe(b.id)
+  expect(db.settings.lastSessionId).toBe(b.id)
+  const controller = sessions.getSnapshot().controller
+  const position = controller.getSnapshot().workspace.currentPage
+  controller.focusPage(3)
+  expect(controller.getSnapshot().workspace.currentPage).toBe(position)
+  sessions.resumeAfterUpdate()
+  controller.focusPage(3)
+  expect(controller.getSnapshot().workspace.currentPage).toBe(3)
+})
+
+it('does not release a failed preparation until the running translation also settles', async () => {
+  const { sessions, a } = await setup()
+  await sessions.open(a.id)
+  const gate = deferred()
+  const tasks = { settle: vi.fn(() => gate.promise), resume: vi.fn() }
+  sessions.registerDocumentTasks(a.id, tasks)
+  vi.spyOn(sessions.getSnapshot().controller, 'checkpoint').mockRejectedValueOnce(new Error('保存失败'))
+  const preparation = sessions.prepareUpdate()
+  const failed = expect(preparation).rejects.toThrow('保存失败')
+  await vi.waitFor(() => expect(tasks.settle).toHaveBeenCalled())
+  expect(tasks.resume).not.toHaveBeenCalled()
+  gate.resolve()
+  await failed
+  expect(tasks.resume).toHaveBeenCalledTimes(1)
+  expect(sessions.getSnapshot().busy).toBe(false)
+})
+
+it('retries the unsaved layout on an explicit prepare retry before allowing installation', async () => {
+  const { sessions, db, a } = await setup()
+  await sessions.open(a.id)
+  vi.spyOn(db, 'panel').mockRejectedValueOnce(new Error('offline'))
+  sessions.setExplanationPanel({ width: 420 })
+  await expect(sessions.prepareUpdate()).rejects.toThrow('布局保存失败')
+  expect(db.settings.explanationPanel?.width).not.toBe(420)
+  await sessions.prepareUpdate()
+  expect(db.settings.explanationPanel).toMatchObject({ width: 420 })
+  expect(db.settings.lastSessionId).toBe(a.id)
+  sessions.resumeAfterUpdate()
+})

@@ -8,6 +8,7 @@ AceLearn bundles the open-source components below. Exact versions are pinned by 
 | Component | License | Source |
 | --- | --- | --- |
 | Electron (includes Chromium and Node.js; their notices ship as `LICENSES.chromium.html` and `LICENSE` in every build) | MIT | https://github.com/electron/electron |
+| electron-updater and builder-util-runtime | MIT | https://github.com/electron-userland/electron-builder |
 | Hono, @hono/node-server | MIT | https://github.com/honojs/hono · https://github.com/honojs/node-server |
 | Vercel AI SDK (`ai`, `@ai-sdk/openai-compatible`) | Apache-2.0 | https://github.com/vercel/ai |
 | Zod | MIT | https://github.com/colinhacks/zod |

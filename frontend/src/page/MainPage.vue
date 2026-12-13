@@ -61,6 +61,12 @@
       @update:sidebar-position="onSidebarPosition"
       @update:sidebar-pinned="onPin"
     />
+    <!-- Windows NSIS 更新：挂在页面外壳上，不随路由变化。 -->
+    <UpdateDialog
+      v-if="coordinator && startupReady"
+      :prepare="prepareUpdate"
+      :resume="resumeUpdate"
+    />
   </main>
 </template>
 
@@ -73,6 +79,7 @@ import SideBar from '@/components/MainPage-components/SideBar.vue'
 import UserSettingsModal from '@/components/MainPage-components/UserSettingsModal.vue'
 import SearchSessionsModal from '@/components/MainPage-components/SearchSessionsModal.vue'
 import WorkspaceContent from '@/components/Workspace/WorkspaceContent.vue'
+import UpdateDialog from '@/components/Workspace/UpdateDialog.vue'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import { ensureAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
 import { readingSettings } from '@/lib/learning/reading-settings.js'
@@ -91,6 +98,7 @@ const unavailable = computed(() => !loading.value && Boolean(loadError.value))
 // It must stay a plain object: a deep ref would proxy the pdf.js documents it
 // holds, and their private fields throw through a Proxy.
 const coordinator = shallowRef(null)
+const startupReady = ref(false)
 const app = useExternalStore(coordinator)
 const learning = useExternalStore(() => app.value?.controller)
 const sessionTabs = computed(() => (app.value?.sessions || []).map(session => (
@@ -125,6 +133,10 @@ function onSidebarPosition(value) {
   hovered.value = false
   void coordinator.value?.setSidebarPosition(value)
 }
+
+// Windows NSIS update dialog: save and lock the open session before installing, unlock on failure.
+const prepareUpdate = () => coordinator.value?.prepareUpdate()
+const resumeUpdate = () => coordinator.value?.resumeAfterUpdate()
 
 async function onReorder(ids) {
   await coordinator.value?.reorder(ids)
@@ -222,6 +234,7 @@ onMounted(async () => {
     await router.replace(`/read/${last}`)
   }
   await syncRoute()
+  if (!disposed) startupReady.value = true
 })
 
 onBeforeUnmount(() => {
