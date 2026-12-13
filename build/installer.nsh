@@ -7,7 +7,7 @@
 ; Uninstall removes only the value and ProgID this installer owns. It never deletes the extension key or touches a
 ; third-party ProgID, so an existing PDF/Office/Markdown handler stays intact.
 
-!include "${BUILD_RESOURCES_DIR}/nsis-owned-files.nsh"
+!include "nsis-owned-files.nsh"
 !ifndef BUILD_UNINSTALLER
   Var AceLearnUpdateDataDir
 !endif
