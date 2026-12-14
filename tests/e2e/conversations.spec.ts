@@ -133,7 +133,7 @@ test('dragging a chat moves only that tab, Escape cancels, and the saved order s
     if (saved) expect((await saved).ok()).toBe(true);
     await expect(tabs(page)).toHaveText(cancel ? ['第一题', '第二题'] : ['第二题', '第一题']);
     await expect(page.locator('.chat-tab.active')).toHaveText('第二题');
-    await expect(page.locator('[data-testid="message"].user')).toHaveText('第二题');
+    await expect(page.locator('[data-testid="message"].user .user-text')).toHaveText('第二题');
   }
   await page.reload();
   await expect(tabs(page)).toHaveText(['第二题', '第一题']);
@@ -142,7 +142,7 @@ test('dragging a chat moves only that tab, Escape cancels, and the saved order s
   await expect(tabs(page)).toHaveText(['第一题', '第二题']);
   await expect(second).toHaveClass(/active/);
   await first.getByRole('tab').click();
-  await expect(page.locator('[data-testid="message"].user')).toHaveText('第一题');
+  await expect(page.locator('[data-testid="message"].user .user-text')).toHaveText('第一题');
 });
 
 test('tabs that do not fit scroll sideways behind fades while 「+」 stays at the right edge', async ({ page }) => {
