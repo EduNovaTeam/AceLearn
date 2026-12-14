@@ -60,9 +60,10 @@ function close() {
   align-items: center;
   gap: 6px;
   padding: 4px 6px 4px 12px;
-  border: 1px solid color-mix(in srgb, var(--nw-primary, #2563eb) 35%, transparent);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--nw-primary, #2563eb) 10%, var(--nw-bg-elevated, #fff));
+  border: 1px solid var(--nw-border);
+  border-radius: var(--nw-radius-sm);
+  background: var(--nw-bg-elevated);
+  box-shadow: var(--nw-shadow-raised);
   font-size: 13px;
   line-height: 20px;
 }

@@ -138,11 +138,19 @@ test('the sidebar search finds sessions by name, courseware or message text and 
   await page.getByTestId('sidebar-search').click();
   const input = page.getByTestId('session-search-input');
   await expect(input).toBeFocused();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toHaveCSS('background-color', /^rgb\(/);
+  await expect(dialog).toHaveCSS('backdrop-filter', 'none');
   const results = page.getByTestId('session-search-result');
   // 空查询列出最近会话（最新在前）。
   await expect(results).toHaveCount(2);
   await expect(results.first()).toContainText('Beta.pdf');
   await expect(results.nth(1)).toContainText('2 条消息');
+  await input.press('ArrowDown');
+  await expect(results.first()).toBeFocused();
+  await expect(results.first()).toHaveCSS('outline-width', '2px');
+  await results.first().press('ArrowUp');
+  await expect(input).toBeFocused();
 
   // 按对话内容命中，显示带高亮的片段。
   await input.fill('能量');

@@ -13,7 +13,7 @@
         <button
           v-for="tab in tabs"
           :key="tab.key"
-          class="settings-tag"
+          class="settings-tag nw-tab"
           :class="{ active: activeTab === tab.key }"
           type="button"
           :data-testid="`settings-tab-${tab.key}`"
@@ -99,7 +99,7 @@
             <div class="setting-row-text">
               <div class="setting-title">
                 {{ t('settings.reading.themedDocuments') }}
-                <NTag size="small" round :bordered="false" type="warning" class="beta-tag" data-testid="settings-beta">{{ t('settings.beta') }}</NTag>
+                <NTag size="small" :bordered="false" type="warning" class="beta-tag" data-testid="settings-beta">{{ t('settings.beta') }}</NTag>
               </div>
               <div class="setting-sub">{{ t('settings.reading.themedDocumentsHelp') }}</div>
             </div>
@@ -1195,23 +1195,13 @@ async function saveCompaction(value) {
   align-items: center;
   gap: 8px;
   border: none;
-  border-radius: 8px;
   padding: 0 12px;
-  background: transparent;
-  color: var(--nw-text-secondary, #5a6470);
   cursor: pointer;
   text-align: left;
   font-size: 14px;
 }
-.settings-tag:hover {
-  background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06));
-  color: var(--nw-text-primary, #1f2329);
-}
-.settings-tag.active {
-  background: var(--nw-glass-active-bg, rgba(47, 107, 255, 0.12));
-  color: var(--nw-primary, #2f6bff);
-  font-weight: 600;
-}
+.settings-tag:not(.active):not(:hover) { color: var(--nw-text-secondary); }
+.settings-tag.active { font-weight: 600; }
 .settings-detail {
   min-width: 0;
   height: 100%;
@@ -1245,7 +1235,7 @@ async function saveCompaction(value) {
 .setting-sub {
   margin-top: 4px;
   font-size: 12.5px;
-  color: var(--nw-text-tertiary, #8a94a6);
+  color: var(--nw-text-secondary);
   line-height: 1.5;
 }
 .beta-tag {
@@ -1292,12 +1282,15 @@ async function saveCompaction(value) {
   padding: 12px 14px 18px;
   gap: 12px;
 }
-.model-card {
-  border: 1px solid var(--nw-border-soft, #eef0f3);
-  border-radius: 12px;
-  padding: 12px 14px 10px;
-  background: var(--nw-bg-base, #fff);
+.model-card,
+.search-providers .search-key,
+.setting-row-item {
+  border: 1px solid var(--nw-border);
+  border-radius: var(--nw-radius-md);
+  background: var(--nw-bg-elevated);
+  box-shadow: var(--nw-shadow-control);
 }
+.model-card { padding: 12px 14px 10px; }
 .model-card-head {
   display: flex;
   align-items: center;
@@ -1319,7 +1312,7 @@ async function saveCompaction(value) {
 .model-delete {
   flex: 0 0 auto;
   border: 1px solid var(--nw-border, #e5e7eb);
-  border-radius: 6px;
+  border-radius: var(--nw-radius-xs);
   padding: 3px 9px;
   background: transparent;
   color: var(--nw-text-secondary, #5a6470);
@@ -1371,7 +1364,7 @@ async function saveCompaction(value) {
   align-items: center;
   justify-content: center;
   border: 1px solid var(--nw-border, #e5e7eb);
-  border-radius: 6px;
+  border-radius: var(--nw-radius-xs);
   background: transparent;
   color: var(--nw-text-secondary, #5a6470);
   cursor: pointer;
@@ -1416,7 +1409,7 @@ async function saveCompaction(value) {
   font: inherit;
   text-align: left;
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: var(--nw-radius-xs);
 }
 .settings-subheader-toggle:hover .setting-title,
 .settings-subheader-toggle:focus-visible .setting-title {
@@ -1471,13 +1464,13 @@ async function saveCompaction(value) {
 .search-providers .search-key {
   margin: 0 8px;
   padding: 8px 10px;
-  border: 1px solid var(--nw-border-soft, #eef0f3);
-  border-radius: 10px;
-  background: var(--nw-bg-base, #fff);
   transition: border-color 120ms, opacity 120ms;
 }
-.search-providers .search-key.is-dragging { opacity: 0.45; }
-.search-providers .search-key.is-drop-target { border-color: var(--nw-primary, #2f6bff); }
+.search-providers .search-key.is-dragging { opacity: 0.55; }
+.search-providers .search-key.is-drop-target {
+  border-color: var(--nw-primary);
+  box-shadow: inset 0 0 0 1px var(--nw-primary), var(--nw-shadow-raised);
+}
 .search-key-head {
   display: flex;
   align-items: center;
@@ -1490,11 +1483,12 @@ async function saveCompaction(value) {
   justify-content: center;
   width: 22px;
   height: 22px;
-  border-radius: 6px;
+  border-radius: var(--nw-radius-xs);
   color: var(--nw-text-tertiary, #8a94a6);
   cursor: grab;
 }
-.search-drag:hover, .search-drag:focus-visible { color: var(--nw-primary, #2f6bff); background: var(--nw-hover-surface, #f6f7f9); outline: none; }
+.search-drag:hover, .search-drag:focus-visible { color: var(--nw-primary); background: var(--nw-bg-hover); }
+.search-drag:focus-visible { outline: 2px solid var(--nw-primary); outline-offset: -2px; }
 .search-drag:active { cursor: grabbing; }
 .search-rank {
   min-width: 18px;
@@ -1537,9 +1531,6 @@ async function saveCompaction(value) {
   align-items: center;
   gap: 12px;
   padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--nw-bg-base, #ffffff);
-  border: 1px solid var(--nw-border-soft, #eef0f3);
 }
 .setting-row-item-text {
   min-width: 0;
@@ -1615,13 +1606,13 @@ async function saveCompaction(value) {
 }
 .slot-source {
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--nw-radius-xs);
   background: var(--nw-bg-alt, rgba(246, 247, 249, 0.72));
   border: 1px solid var(--nw-border-soft, #eef0f3);
 }
 .fact-paused-tag {
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--nw-radius-xs);
   border: 1px solid var(--nw-border-soft, #eef0f3);
   color: var(--nw-text-tertiary, #8a94a6);
   font-size: 11px;
@@ -1659,7 +1650,7 @@ async function saveCompaction(value) {
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--nw-radius-xs);
   background: transparent;
   color: var(--nw-text-tertiary, #8a94a6);
   cursor: pointer;
@@ -1673,7 +1664,7 @@ async function saveCompaction(value) {
   flex: 0 0 auto;
   height: 28px;
   padding: 0 10px;
-  border-radius: 6px;
+  border-radius: var(--nw-radius-xs);
   border: 1px solid var(--nw-callout-danger-border, #dc2626);
   background: var(--nw-callout-danger-border, #dc2626);
   color: #ffffff;
@@ -1688,8 +1679,8 @@ async function saveCompaction(value) {
 .slot-evidence {
   margin-top: 8px;
   padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--nw-bg-alt, rgba(246, 247, 249, 0.72));
+  border-radius: var(--nw-radius-sm);
+  background: var(--nw-bg-alt);
   cursor: default;
 }
 .slot-manage { margin-bottom: 8px; }
@@ -1706,32 +1697,37 @@ async function saveCompaction(value) {
 .slot-action {
   padding: 3px 10px;
   border: 1px solid var(--nw-border-soft, #eef0f3);
-  border-radius: 6px;
+  border-radius: var(--nw-radius-sm);
   background: var(--nw-bg-base, #ffffff);
   color: var(--nw-text-secondary, #5a6470);
   font-size: 12px;
   line-height: 1.5;
   cursor: pointer;
 }
-.slot-action:hover:not(:disabled) {
-  background: var(--nw-glass-hover-bg-strong, rgba(15, 23, 42, 0.06));
-  color: var(--nw-text-primary, #1f2329);
+.slot-action:not(.slot-action-primary):hover:not(:disabled) {
+  background: var(--nw-hover-surface);
+  color: var(--nw-text-primary);
 }
+.slot-action-primary:hover:not(:disabled) { background: var(--nw-primary-hover); }
 .slot-action:disabled { opacity: 0.5; cursor: not-allowed; }
 .slot-action-primary {
   border-color: transparent;
   background: var(--nw-primary, #2f6bff);
   color: var(--nw-primary-fg, #fff);
 }
+.slot-edit-input:focus {
+  outline: 2px solid var(--nw-primary);
+  outline-offset: -2px;
+}
 .slot-edit-input {
   width: 100%;
   min-height: 52px;
   margin-bottom: 6px;
   padding: 6px 8px;
-  border: 1px solid var(--nw-border-soft, #eef0f3);
-  border-radius: 6px;
-  background: var(--nw-bg-base, #ffffff);
-  color: var(--nw-text-primary, #1f2329);
+  border: 1px solid var(--nw-border);
+  border-radius: var(--nw-radius-md);
+  background: var(--nw-bg-elevated);
+  color: var(--nw-text-primary);
   font: inherit;
   font-size: 12.5px;
   line-height: 1.5;
@@ -1757,14 +1753,14 @@ async function saveCompaction(value) {
   align-items: flex-start;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--nw-radius-xs);
   background: var(--nw-bg-base, #ffffff);
   border: 1px solid var(--nw-border-soft, #eef0f3);
 }
 .ev-kind {
   flex: 0 0 auto;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--nw-radius-xs);
   background: var(--nw-bg-alt, rgba(246, 247, 249, 0.72));
   border: 1px solid var(--nw-border-soft, #eef0f3);
   font-size: 11px;

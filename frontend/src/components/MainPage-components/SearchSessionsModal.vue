@@ -23,7 +23,7 @@
     @update:show="(v) => emit('update:show', v)"
   >
     <template #header>
-      <div class="search-header">
+      <div class="search-header nw-field">
         <span class="search-icon" aria-hidden="true">
           <n-icon :size="16" :component="SearchOutline" />
         </span>
@@ -64,7 +64,7 @@
         <li
           v-for="(row, index) in rows"
           :key="row.id"
-          class="search-row"
+          class="search-row nw-tab"
           tabindex="0"
           data-testid="session-search-result"
           @click="onPick(row)"
@@ -186,7 +186,9 @@ function formatTimestamp(value) {
 .search-header {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 10px;
   width: 100%;
 }
 .search-icon {
@@ -232,21 +234,18 @@ function formatTimestamp(value) {
 .search-list {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 8px;
   display: flex;
   flex-direction: column;
+  gap: 2px;
 }
 .search-row {
-  padding: 10px 18px;
+  padding: 10px;
   cursor: pointer;
-  border-left: 2px solid transparent;
-  transition: background-color 120ms, border-color 120ms;
 }
-.search-row:hover,
-.search-row:focus {
-  outline: none;
-  background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06));
-  border-left-color: var(--nw-primary, #2f6bff);
+.search-row:focus-visible {
+  background: var(--nw-bg-elevated);
+  box-shadow: var(--nw-shadow-control);
 }
 .search-row-head {
   display: flex;
@@ -288,7 +287,7 @@ function formatTimestamp(value) {
 .search-row-tag {
   font-size: 11px;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--nw-radius-xs);
   background: var(--nw-bg-info-panel, #f0f2f5);
   color: var(--nw-text-secondary, #5a6470);
 }

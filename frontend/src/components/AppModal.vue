@@ -3,12 +3,12 @@
   ------------
   Reusable centered modal shell used across the app whenever a dialog
   should:
-    - dim the background with a blurred overlay,
+    - dim the background with a neutral mask,
     - center vertically + horizontally on the viewport,
     - be dismissible via the close button, ESC, or backdrop click.
 
   Render pipeline:
-    Teleport-to-body  →  fixed-overlay (mask + blur)  →  centered card.
+    Teleport-to-body  →  fixed-overlay (mask)  →  centered card.
     The card itself owns its inner padding/scroll; AppModal just
     enforces the consistent shell so every modal looks the same.
 
@@ -37,11 +37,10 @@
       <div
         v-if="show"
         class="app-modal-overlay"
-        :class="{ 'app-modal-overlay--blurred': blurBackground }"
         @mousedown.self="onMaskMousedown"
       >
         <div
-          class="app-modal-card glass-surface"
+          class="app-modal-card"
           :style="cardStyle"
           role="dialog"
           aria-modal="true"
@@ -84,7 +83,6 @@ import { computed, onBeforeUnmount, useSlots, watch } from 'vue'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
-  blurBackground: { type: Boolean, default: false },
   width: { type: String, default: 'min(560px, 92vw)' },
   maxHeight: { type: String, default: '80vh' },
   // When set, the modal is rendered at a fixed height (overrides maxHeight
@@ -154,27 +152,17 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: transparent;
-}
-
-.app-modal-overlay--blurred {
-  -webkit-backdrop-filter: blur(var(--nw-glass-blur));
-  backdrop-filter: blur(var(--nw-glass-blur));
+  background: var(--nw-modal-mask-bg);
 }
 
 .app-modal-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  background: var(--nw-glass-bg, rgba(255, 255, 255, 0.72));
-  /* Unified glass blur: the same `blur(--nw-glass-blur) saturate(1.6)` as the
-     other glass surfaces (chat composer, floating sidebar). */
-  -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
-  backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
-  border: 1px solid var(--nw-glass-border, rgba(255, 255, 255, 0.45));
-  border-radius: var(--nw-radius-lg, 14px);
-  box-shadow: 0 8px 32px rgba(15, 23, 42, 0.12),
-              0 2px 8px rgba(15, 23, 42, 0.06);
+  background: var(--nw-bg-elevated);
+  border: 1px solid var(--nw-border);
+  border-radius: var(--nw-radius-lg);
+  box-shadow: var(--nw-shadow-panel);
   overflow: hidden;
   min-width: 280px;
   min-height: 80px;
@@ -204,7 +192,7 @@ onBeforeUnmount(() => {
   flex: 0 0 28px;
   width: 28px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--nw-radius-xs);
   border: none;
   background: transparent;
   color: var(--nw-text-secondary, #5a6470);
@@ -215,7 +203,7 @@ onBeforeUnmount(() => {
   transition: background-color 120ms ease, color 120ms ease;
 }
 .app-modal-close:hover {
-  background: var(--nw-glass-hover-bg-strong, rgba(15, 23, 42, 0.10));
+  background: var(--nw-bg-pressed);
   color: var(--nw-text-primary, #1f2329);
 }
 

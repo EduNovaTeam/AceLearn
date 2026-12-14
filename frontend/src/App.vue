@@ -92,21 +92,6 @@ mark.search-hit {
   border-radius: 3px;
 }
 
-/* ── Glass-surface hover defaults ────────────────────────────────────
-   Containers that use the frosted-glass tokens (`--nw-glass-*`) tag
-   themselves with `class="glass-surface"`; interactive descendants get a
-   translucent hover overlay. Scoped component rules use the same tokens. */
-.glass-surface :is(button, a, [role="button"], .row, .tab, .step-chip):hover {
-  background-color: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06));
-}
-.glass-surface :is(.row.active, .tab.active, .is-selected) {
-  background-color: var(--nw-glass-active-bg, rgba(47, 107, 255, 0.12));
-  color: var(--nw-primary, #2F6BFF);
-}
-.glass-surface :is(.row.active, .tab.active, .is-selected):hover {
-  background-color: var(--nw-glass-active-bg-hover, rgba(47, 107, 255, 0.18));
-}
-
 /* A tab face is painted inside its hit box: selection, keyboard focus and
    dragging never change the measured widths used by either scroller. */
 .nw-tab {
@@ -128,7 +113,10 @@ mark.search-hit {
   background: var(--nw-hover-surface);
   box-shadow: var(--nw-shadow-raised);
 }
-.nw-tab:not(.disabled, [aria-disabled='true']):active { background: var(--nw-bg-pressed); box-shadow: none; }
+.nw-tab:not(.disabled, [aria-disabled='true'], .dragging):active {
+  background: var(--nw-bg-pressed);
+  box-shadow: none;
+}
 .nw-tab:focus-visible,
 .nw-tab:has(> [role="tab"]:focus-visible),
 .nw-tab.dragging {
@@ -136,7 +124,7 @@ mark.search-hit {
   outline-offset: -2px;
 }
 .nw-tab > [role="tab"]:focus-visible { outline: none; }
-.nw-tab.dragging, .nw-tab.dragging:is(:active, :hover) {
+.nw-tab.dragging, .nw-tab.dragging:hover {
   background: var(--nw-bg-elevated);
   box-shadow: var(--nw-shadow-raised);
 }
@@ -163,6 +151,7 @@ mark.search-hit {
   outline-offset: 1px;
 }
 .n-button:not(:disabled):hover > .n-button__border {
+  border-radius: inherit;
   box-shadow: var(--nw-shadow-control);
 }
 .n-button:not(:disabled):active > .n-button__border { box-shadow: none; }

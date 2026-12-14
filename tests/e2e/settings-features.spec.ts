@@ -40,6 +40,8 @@ test('formula filter persists and turning it on restores a previously translated
 test('profile and memory chunks fold independently without affecting memory switches', async ({ page }) => {
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByTestId('settings-tab-memory').click();
+  await expect(page.getByRole('dialog')).toHaveCSS('background-color', /^rgb\(/);
+  await expect(page.getByTestId('settings-tab-memory')).toHaveCSS('outline-width', '1px');
   const profile = page.getByTestId('settings-profile-toggle');
   const chunks = page.getByTestId('settings-chunks-toggle');
   await expect(profile).toHaveAttribute('aria-expanded', 'true');

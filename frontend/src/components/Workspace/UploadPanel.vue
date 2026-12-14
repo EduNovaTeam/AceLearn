@@ -139,9 +139,9 @@ async function onFileList(next) {
   color: var(--nw-text-tertiary);
 }
 .upload-card {
-  border-radius: var(--nw-radius-lg, 18px);
+  border-radius: var(--nw-radius-lg);
   background: var(--nw-bg-elevated);
-  box-shadow: 0 12px 32px var(--nw-shadow, rgba(15, 23, 42, 0.10));
+  box-shadow: var(--nw-shadow-raised);
 }
 .upload-dragger {
   display: flex;
@@ -149,9 +149,11 @@ async function onFileList(next) {
   align-items: center;
   gap: 8px;
   padding: 40px 24px 32px;
-  border-radius: var(--nw-radius-md, 14px);
+  border-radius: var(--nw-radius-md);
   background: transparent;
 }
+.upload-card:focus-within { outline: 2px solid var(--nw-primary); outline-offset: -2px; }
+.upload-card:hover { box-shadow: var(--nw-shadow-panel); }
 .upload-icon { color: var(--nw-primary); }
 .upload-title { font-size: 16px; font-weight: 600; }
 .upload-hint { margin: 0; font-size: 13px; }
@@ -179,9 +181,9 @@ async function onFileList(next) {
   align-items: center;
   justify-content: center;
   border-radius: inherit;
-  background: color-mix(in srgb, var(--nw-primary, #2563eb) 14%, rgba(255, 255, 255, 0.82));
-  backdrop-filter: blur(4px);
-  color: var(--nw-primary, #2563eb);
+  background: color-mix(in srgb, var(--nw-primary) 8%, var(--nw-bg-elevated));
+  box-shadow: inset 0 0 0 2px var(--nw-primary);
+  color: var(--nw-text-primary);
   font-size: 18px;
   font-weight: 600;
   opacity: 0;

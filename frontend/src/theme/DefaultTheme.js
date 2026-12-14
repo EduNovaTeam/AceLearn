@@ -3,7 +3,7 @@
 // Each theme declares ~12 core role colors (bg / surface / surface-2 / text /
 // muted / border / primary / info / danger / code-bg / code-text + scheme).
 // `buildTokens(core)` derives the full token object (~110 tokens) covering
-// callouts, canvas tags, glass overlays, terminal log levels, video status
+// callouts, canvas tags, interaction states, terminal log levels, video status
 // dots, etc. `buildNaiveOverrides(tokens)` translates the result into a
 // Naive UI `themeOverrides` payload.
 //
@@ -68,13 +68,9 @@ export function buildTokens(core) {
   const canvasTagVideoFg = danger
   const tagBg = (c) => isDark ? withAlpha(c, 0.18) : tint(c, 0.14)
 
-  // Glass / hover overlays. Dark themes need light overlays; light themes
-  // dark. The strong variant is for emphasis (close-X, chip).
+  // In-place controls tint their parent. Floating controls must stay opaque over documents.
   const overlay = isDark ? '#ffffff' : '#0f172a'
-  const glassHoverBg = withAlpha(overlay, isDark ? 0.08 : 0.06)
-  const glassHoverBgStrong = withAlpha(overlay, isDark ? 0.12 : 0.10)
-  const glassActiveBg = withAlpha(primary, 0.14)
-  const glassActiveBgHover = withAlpha(primary, 0.22)
+  const hoverAlpha = isDark ? 0.08 : 0.06
 
   return {
     // ── Core ────────────────────────────────────────────────────────────
@@ -87,7 +83,10 @@ export function buildTokens(core) {
     bgBase: bg,
     bgAlt,
     bgElevated: surface,
-    bgHover: glassHoverBg,
+    bgHover: withAlpha(overlay, hoverAlpha),
+    bgPressed: withAlpha(overlay, isDark ? 0.12 : 0.10),
+    bgSelected: withAlpha(primary, 0.14),
+    bgSelectedHover: withAlpha(primary, 0.22),
     bgSecondary: bgAlt,
     bgInfoPanel,
 
@@ -109,9 +108,6 @@ export function buildTokens(core) {
     shadowControl: `0 1px 3px ${withAlpha('#000000', isDark ? 0.30 : 0.10)}`,
     shadowRaised: `0 2px 8px ${withAlpha('#000000', isDark ? 0.42 : 0.16)}`,
     shadowPanel: `0 5px 18px ${withAlpha('#000000', isDark ? 0.46 : 0.16)}`,
-    bgPressed: glassHoverBgStrong,
-    bgSelected: glassActiveBg,
-    bgSelectedHover: glassActiveBgHover,
 
     sidebarCollapsedWidth: '64px',
     sidebarExpandedWidth: '240px',
@@ -123,10 +119,7 @@ export function buildTokens(core) {
     bubbleUser: tint(primary, 0.10),
     bubbleUserBorder: withAlpha(primary, isDark ? 0.22 : 0.14),
     bubbleAssistant: surface,
-    composerBg: surface,
-    composerShadow: `0 12px 36px ${withAlpha(text, 0.08)}`,
     canvasBorder: border,
-    canvasShadow: `0 18px 50px ${withAlpha(text, 0.10)}`,
     previewBg: bgAlt,
     shadow: withAlpha(text, 0.10),
 
@@ -159,7 +152,7 @@ export function buildTokens(core) {
 
     // ── Interactive surfaces ────────────────────────────────────────────
     btnGhostHover: surface2,
-    hoverSurface: bgAlt,
+    hoverSurface: mix(surface, overlay, hoverAlpha),
 
     // ── Code ────────────────────────────────────────────────────────────
     codeBg,
@@ -234,18 +227,9 @@ export function buildTokens(core) {
     scrollbarThumb: withAlpha(text, isDark ? 0.22 : 0.18),
     scrollbarThumbHover: withAlpha(text, isDark ? 0.40 : 0.32),
 
-    // ── Modal / glass ───────────────────────────────────────────────────
+    // ── Modal ───────────────────────────────────────────────────────────
     modalMaskBg: withAlpha('#000000', isDark ? 0.38 : 0.12),
     overlayBg: withAlpha(text, 0.32),
-    modalBlur: '6px',
-
-    glassBg: withAlpha(surface, isDark ? 0.66 : 0.62),
-    glassBorder: withAlpha(surface, isDark ? 0.40 : 0.78),
-    glassBlur: '10px',
-    glassHoverBg,
-    glassHoverBgStrong,
-    glassActiveBg,
-    glassActiveBgHover,
 
     // ── Loading ─────────────────────────────────────────────────────────
     shimmerHi: withAlpha(text, isDark ? 0.16 : 0.10),
