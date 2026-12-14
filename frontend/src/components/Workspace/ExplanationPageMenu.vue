@@ -150,11 +150,9 @@ function reveal(page) {
 }
 .page-menu-row + .page-menu-row { margin-top: 2px; }
 .page-menu-row:hover { background: var(--nw-bg-hover); }
-.page-menu-row.is-current {
-  outline: 1px solid var(--nw-primary);
-  outline-offset: -1px;
-  box-shadow: var(--nw-shadow-control);
-}
+.page-menu-row.is-current { background: var(--nw-bg-selected); }
+.page-menu-row.is-current:hover { background: var(--nw-bg-selected-hover); }
+.page-menu-row.is-current .page-menu-label { font-weight: 600; }
 .page-menu-label {
   flex: 1 1 auto;
   min-width: 0;

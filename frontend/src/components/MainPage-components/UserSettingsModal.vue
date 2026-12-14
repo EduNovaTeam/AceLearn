@@ -1285,10 +1285,9 @@ async function saveCompaction(value) {
 .model-card,
 .search-providers .search-key,
 .setting-row-item {
-  border: 1px solid var(--nw-border);
+  border: 1px solid var(--nw-border-soft);
   border-radius: var(--nw-radius-md);
-  background: var(--nw-bg-elevated);
-  box-shadow: var(--nw-shadow-control);
+  background: var(--nw-bg-alt);
 }
 .model-card { padding: 12px 14px 10px; }
 .model-card-head {

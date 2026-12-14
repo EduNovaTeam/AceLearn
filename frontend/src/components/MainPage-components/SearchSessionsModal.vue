@@ -243,10 +243,7 @@ function formatTimestamp(value) {
   padding: 10px;
   cursor: pointer;
 }
-.search-row:focus-visible {
-  background: var(--nw-bg-elevated);
-  box-shadow: var(--nw-shadow-control);
-}
+.search-row:focus-visible { background: var(--nw-bg-hover); }
 .search-row-head {
   display: flex;
   align-items: center;

@@ -47,7 +47,7 @@ test.afterEach(async ({ page }) => {
 test('each tab is its own conversation: 「+」 opens one, the model sees only that tab, tabs survive a reload and close on a second click', async ({ page }) => {
   await uploadDocument(page, { name: '标签页.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Tabs') });
 
-  // Each conversation now has a separate face with space for a shadow above and below it.
+  // Tabs stay vertically centred, clear of the header edges.
   const collapse = (await page.getByTestId('chat-collapse').boundingBox())!;
   const bar = (await page.getByTestId('chat-tabs').boundingBox())!;
   const divider = (await page.getByTestId('chat-tabs').locator('.chat-tabs-divider').boundingBox())!;
@@ -70,6 +70,9 @@ test('each tab is its own conversation: 「+」 opens one, the model sees only t
   await page.getByTestId('chat-tab-new').click();
   await expect(tabs(page)).toHaveText(['第一个对话的问题', '新对话']);
   await expect(tabs(page).nth(1)).toHaveClass(/active/);
+  await expect(tabs(page).nth(1)).toHaveCSS('outline-style', 'none');
+  await expect(tabs(page).nth(1)).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
+  await expect(tabs(page).first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.getByTestId('message')).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: '你的问题' })).toBeFocused();
 

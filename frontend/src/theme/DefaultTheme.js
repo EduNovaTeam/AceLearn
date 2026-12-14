@@ -68,9 +68,9 @@ export function buildTokens(core) {
   const canvasTagVideoFg = danger
   const tagBg = (c) => isDark ? withAlpha(c, 0.18) : tint(c, 0.14)
 
-  // In-place controls tint their parent. Floating controls must stay opaque over documents.
+  // In-place controls tint their parent; only floating surfaces blur what's behind them.
   const overlay = isDark ? '#ffffff' : '#0f172a'
-  const hoverAlpha = isDark ? 0.08 : 0.06
+  const hoverAlpha = isDark ? 0.07 : 0.05
 
   return {
     // ── Core ────────────────────────────────────────────────────────────
@@ -85,8 +85,9 @@ export function buildTokens(core) {
     bgElevated: surface,
     bgHover: withAlpha(overlay, hoverAlpha),
     bgPressed: withAlpha(overlay, isDark ? 0.12 : 0.10),
-    bgSelected: withAlpha(primary, 0.14),
-    bgSelectedHover: withAlpha(primary, 0.22),
+    bgSelected: withAlpha(primary, isDark ? 0.16 : 0.12),
+    bgSelectedHover: withAlpha(primary, isDark ? 0.21 : 0.17),
+    focusShadow: `0 0 0 2px ${withAlpha(primary, 0.16)}`,
     bgSecondary: bgAlt,
     bgInfoPanel,
 
@@ -101,13 +102,12 @@ export function buildTokens(core) {
     // ── Layout / motion ─────────────────────────────────────────────────
     radiusXs: '6px',
     radiusSm: '8px',
-    radiusMd: '10px',
-    radiusLg: '12px',
+    radiusMd: '12px',
+    radiusLg: '16px',
 
-    // Short shadows keep the face distinct from the page, also on dark palettes.
-    shadowControl: `0 1px 3px ${withAlpha('#000000', isDark ? 0.30 : 0.10)}`,
-    shadowRaised: `0 2px 8px ${withAlpha('#000000', isDark ? 0.42 : 0.16)}`,
-    shadowPanel: `0 5px 18px ${withAlpha('#000000', isDark ? 0.46 : 0.16)}`,
+    shadowControl: `0 1px 3px ${withAlpha('#000000', isDark ? 0.20 : 0.06)}`,
+    shadowRaised: `0 2px 9px ${withAlpha('#000000', isDark ? 0.30 : 0.10)}`,
+    shadowPanel: `0 6px 24px ${withAlpha('#000000', isDark ? 0.36 : 0.12)}`,
 
     sidebarCollapsedWidth: '64px',
     sidebarExpandedWidth: '240px',
@@ -317,8 +317,6 @@ export function buildTokens(core) {
 }
 
 export function buildNaiveOverrides(tokens) {
-  // Input and selection already paint a 1px focus border. The second pixel costs no layout space.
-  const focusShadow = `0 0 0 1px ${tokens.primary}, ${tokens.shadowControl}`
   return {
     common: {
       primaryColor: tokens.primary,
@@ -372,7 +370,7 @@ export function buildNaiveOverrides(tokens) {
       border: `1px solid ${tokens.border}`,
       borderHover: `1px solid ${tokens.primary}`,
       borderFocus: `1px solid ${tokens.primary}`,
-      boxShadowFocus: `0 0 0 2px ${withAlpha(tokens.primary, 0.18)}`,
+      boxShadowFocus: tokens.focusShadow,
     },
     InputNumber: {
       iconColor: tokens.textTertiary,
@@ -395,7 +393,7 @@ export function buildNaiveOverrides(tokens) {
     Dropdown: {
       color: tokens.bgElevated,
       optionColorHover: tokens.bgHover,
-      optionColorActive: tokens.glassActiveBg,
+      optionColorActive: tokens.bgSelected,
       optionTextColor: tokens.textPrimary,
       optionTextColorHover: tokens.textPrimary,
       optionTextColorActive: tokens.primary,
@@ -500,8 +498,8 @@ export function buildNaiveOverrides(tokens) {
           borderHover: `1px solid ${tokens.primary}`,
           borderActive: `1px solid ${tokens.primary}`,
           borderFocus: `1px solid ${tokens.primary}`,
-          boxShadowFocus: focusShadow,
-          boxShadowActive: focusShadow,
+          boxShadowFocus: tokens.focusShadow,
+          boxShadowActive: tokens.focusShadow,
         },
         InternalSelectMenu: {
           color: tokens.bgElevated,

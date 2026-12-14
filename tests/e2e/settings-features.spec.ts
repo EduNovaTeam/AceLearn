@@ -41,7 +41,9 @@ test('profile and memory chunks fold independently without affecting memory swit
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByTestId('settings-tab-memory').click();
   await expect(page.getByRole('dialog')).toHaveCSS('background-color', /^rgb\(/);
-  await expect(page.getByTestId('settings-tab-memory')).toHaveCSS('outline-width', '1px');
+  const selected = page.getByTestId('settings-tab-memory');
+  await expect(selected).toHaveCSS('outline-style', 'none');
+  await expect(selected).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
   const profile = page.getByTestId('settings-profile-toggle');
   const chunks = page.getByTestId('settings-chunks-toggle');
   await expect(profile).toHaveAttribute('aria-expanded', 'true');

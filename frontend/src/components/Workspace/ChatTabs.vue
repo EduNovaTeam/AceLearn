@@ -157,7 +157,7 @@ onBeforeUnmount(() => observer?.disconnect())
 </script>
 
 <style scoped>
-/* Share the 48px heading row with the collapse button and leave room for the tab shadows. */
+/* Centre tabs on the collapse button's row, with clear space above and below. */
 .chat-tabs {
   display: flex;
   flex: 0 0 48px;
