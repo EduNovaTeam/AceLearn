@@ -13,18 +13,23 @@
     <div
       ref="scroller"
       class="chat-tabs-scroller"
-      :class="{ 'fade-start': fades.start, 'fade-end': fades.end }"
+      :class="{ sorting: from >= 0, 'fade-start': fades.start, 'fade-end': fades.end }"
       role="tablist"
       :aria-label="t('chat.tabsLabel')"
+      :aria-description="t('nav.reorderHint')"
       data-testid="chat-tabs-scroller"
       @scroll.passive="measure"
       @wheel="onWheel"
     >
       <div
-        v-for="tab in tabs"
+        v-for="(tab, index) in tabs"
         :key="tab.id"
         class="chat-tab nw-tab"
-        :class="{ active: tab.id === activeId, disabled, confirming: confirmingId === tab.id }"
+        :class="{
+          active: tab.id === activeId, disabled, confirming: confirmingId === tab.id,
+          dragging: index === from,
+          displaced: (index > from && index <= to) || (index < from && index >= to),
+        }"
         data-testid="chat-tab"
         :data-conversation-id="tab.id"
         @mouseleave="cancelClose(tab.id)"
@@ -36,7 +41,10 @@
           :aria-selected="tab.id === activeId"
           :title="tab.title"
           :disabled="disabled"
-          @click="emit('select', tab.id)"
+          @pointerdown="press($event, index)"
+          @lostpointercapture="cancelPointer"
+          @keydown="onKeyDown($event, index)"
+          @click="onSelect($event, tab.id)"
         >
           <span
             v-if="tab.generating"
@@ -83,6 +91,7 @@ import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import { AddOutline, CloseOutline, TrashOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
+import { TAB_EDGE, useTabReorder } from '@/composables/useTabReorder.js'
 
 const props = defineProps({
   /** [{ id, title, used, generating }]: `used` = the conversation has questions (closing it deletes them). */
@@ -90,15 +99,33 @@ const props = defineProps({
   activeId: { type: String, default: null },
   disabled: { type: Boolean, default: false },
 })
-const emit = defineEmits(['select', 'create', 'close'])
+const emit = defineEmits(['select', 'create', 'close', 'reorder'])
 
-/** Width of the fade at an edge that has more tabs behind it; also the margin kept around a revealed tab. */
-const FADE = 24
 const scroller = ref(null)
 const fades = reactive({ start: false, end: false })
 /** Tab whose close button is waiting for the confirming second click. */
 const confirmingId = ref(null)
 let observer = null
+
+const { from, to, press, cancelPointer, finishDrag, onSelect, onKeyDown } = useTabReorder(scroller, {
+  tabs: () => props.tabs,
+  disabled: () => props.disabled,
+  horizontal: () => true,
+  select: id => emit('select', id),
+  dragChange(dragging) {
+    if (dragging) confirmingId.value = null
+  },
+  reorder(start, target) {
+    const ids = props.tabs.map(tab => tab.id)
+    const [moved] = ids.splice(start, 1)
+    ids.splice(target, 0, moved)
+    emit('reorder', ids)
+  },
+  focus(id) {
+    scroller.value?.querySelector(`[data-conversation-id="${id}"] .chat-tab-main`)?.focus({ preventScroll: true })
+    reveal(id)
+  },
+})
 
 function measure() {
   const element = scroller.value
@@ -120,7 +147,7 @@ function reveal(id) {
   const element = scroller.value
   const tab = element?.querySelector(`[data-conversation-id="${id}"]`)
   if (!tab || element.scrollWidth <= element.clientWidth) return
-  const left = Math.max(0, tab.offsetLeft - FADE), right = tab.offsetLeft + tab.offsetWidth + FADE
+  const left = Math.max(0, tab.offsetLeft - TAB_EDGE), right = tab.offsetLeft + tab.offsetWidth + TAB_EDGE
   const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
   if (left < element.scrollLeft) element.scrollTo({ left, behavior })
   else if (right > element.scrollLeft + element.clientWidth) element.scrollTo({ left: right - element.clientWidth, behavior })
@@ -139,11 +166,14 @@ function cancelClose(id) {
   if (confirmingId.value === id) confirmingId.value = null
 }
 
-watch(() => props.tabs.map(tab => `${tab.id}:${tab.title}`).join('|'), () => {
+// Reordering an inactive tab must not scroll the strip back to the open tab.
+watch(() => props.tabs.map(tab => `${tab.id}:${tab.title}:${tab.generating}`).join('|'), () => {
+  finishDrag()
   measure()
-  if (props.activeId) reveal(props.activeId)
 }, { flush: 'post' })
-watch(() => props.activeId, (id) => { if (id) reveal(id) }, { flush: 'post' })
+watch([() => props.activeId, () => props.tabs.find(tab => tab.id === props.activeId)?.title], ([id]) => {
+  if (id) reveal(id)
+}, { flush: 'post' })
 
 onMounted(() => {
   observer = new ResizeObserver(measure)
@@ -203,7 +233,14 @@ onBeforeUnmount(() => observer?.disconnect())
   height: 34px;
 }
 .chat-tab:not(.active):not(:hover) { color: var(--nw-text-secondary); }
+.sorting .chat-tab:not(.dragging) { transition: transform 140ms ease-out; }
+.sorting .chat-tab.dragging { z-index: 1; transform: translateX(var(--tab-drag)); }
+.sorting .chat-tab.displaced { transform: translateX(var(--tab-shift)); }
+.sorting .chat-tab-main { cursor: grabbing; }
+.chat-tabs-scroller.sorting .chat-tab .chat-tab-close { opacity: 0; pointer-events: none; }
 .chat-tab-main {
+  touch-action: none;
+  user-select: none;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -263,5 +300,6 @@ onBeforeUnmount(() => observer?.disconnect())
 @keyframes chat-tab-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) {
   .chat-tab-busy { transition: none; animation: none; }
+  .sorting .chat-tab:not(.dragging) { transition: none; }
 }
 </style>

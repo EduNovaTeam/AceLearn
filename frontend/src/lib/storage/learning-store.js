@@ -128,6 +128,7 @@ export class LearningStore {
         if (streaming) lastStreamingSave = Date.now()
       },
       createConversation: (id) => call('post', `${sessionPath(sessionId)}/conversations`, { data: { id } }),
+      reorderConversations: (ids) => call('put', `${sessionPath(sessionId)}/conversations/order`, { data: { ids } }),
       /** 关闭对话：服务端一并删除它的问答与模型上下文。 */
       deleteConversation: (id) => call('delete', `${sessionPath(sessionId)}/conversations/${encodeURIComponent(id)}`),
       /**

@@ -250,11 +250,15 @@ describe('LearningArea conversations', () => {
     expect(messageCount(wrapper)).toBe(0)
     expect(document.activeElement).toBe(wrapper.find('textarea').element)
 
-    await tabsOf(wrapper)[0].find('[role="tab"]').trigger('click')
+    await tabsOf(wrapper)[1].find('[role="tab"]').trigger('keydown', { key: 'ArrowLeft', altKey: true })
+    await flushPromises()
+    expect(tabsOf(wrapper).map(tab => tab.text())).toEqual(['新对话', '第一个对话的问题'])
+    expect(tabsOf(wrapper)[0].classes()).toContain('active')
+    await tabsOf(wrapper)[1].find('[role="tab"]').trigger('click')
     await flushPromises()
     expect(messageCount(wrapper)).toBe(2)
     // The unused tab closes at once; the open tab stays.
-    await tabsOf(wrapper)[1].find('[data-testid="chat-tab-close"]').trigger('click')
+    await tabsOf(wrapper)[0].find('[data-testid="chat-tab-close"]').trigger('click')
     await flushPromises()
     expect(tabsOf(wrapper).map(tab => tab.text())).toEqual(['第一个对话的问题'])
     expect(wrapper.find('[data-testid="chat-tab-close"]').exists()).toBe(false)

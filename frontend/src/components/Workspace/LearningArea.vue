@@ -107,6 +107,7 @@
             @select="controller.selectConversation"
             @create="onCreateConversation"
             @close="(id) => controller.closeConversation(id)"
+            @reorder="(ids) => controller.reorderConversations(ids)"
           />
         </template>
       </LearningChat>

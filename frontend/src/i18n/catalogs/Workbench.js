@@ -168,6 +168,7 @@ export default {
     'chat.confirmCloseConversation': '再点一次关闭，并删除这个对话的问答',
     'chat.conversationCreateFailed': '新对话创建失败，请重试。',
     'chat.conversationCloseFailed': '对话关闭失败，请重试。',
+    'chat.conversationReorderFailed': '对话排序保存失败，请重试。',
 
     // ── Markdown ────────────────────────────────────────────────────────
     'markdown.mathFailed': '公式未能显示',
@@ -345,6 +346,7 @@ export default {
     'chat.confirmCloseConversation': 'Click again to close and delete this chat’s questions',
     'chat.conversationCreateFailed': 'Could not open a new chat. Please try again.',
     'chat.conversationCloseFailed': 'Could not close the chat. Please try again.',
+    'chat.conversationReorderFailed': 'Could not save the chat order. Please try again.',
 
     // ── Markdown ────────────────────────────────────────────────────────
     'markdown.mathFailed': 'Formula could not be displayed',

@@ -42,6 +42,7 @@ function memoryStore(initial = workspace, initialMessages = [], initialConversat
       for (const message of messages) records.set(message.id, { ...message })
     }),
     createConversation: vi.fn(async (id) => { conversations = [...conversations, { id, createdAt: 2 }] }),
+    reorderConversations: vi.fn(async ids => { conversations = ids.map(id => conversations.find(item => item.id === id)) }),
     deleteConversation: vi.fn(async (id) => {
       conversations = conversations.filter(item => item.id !== id)
       for (const [key, message] of records) if (message.conversationId === id) records.delete(key)
@@ -667,6 +668,28 @@ describe('conversations (chat tabs)', () => {
     expect(request.conversationId).toBe(second)
     expect(request.history.map(message => message.content)).toEqual(['讲解本页', '完成的回答'])
     expect(vi.mocked(deps.stream).mock.calls[0][0].conversationId).toBe('c1')
+  })
+
+  it('keeps the open chat and rolls back a failed move without losing new tabs or changed branches', async () => {
+    const { controller, store, conversations } = await setup({}, [], [{ id: 'a' }, { id: 'b' }, { id: 'c' }])
+    const failed = deferred()
+    const first = controller.reorderConversations(['c', 'a', 'b'])
+    await first
+    expect(conversations().map(item => item.id)).toEqual(['c', 'a', 'b'])
+    expect(controller.getSnapshot().conversationId).toBe('a')
+    store.reorderConversations.mockReturnValueOnce(failed.promise)
+    const save = controller.reorderConversations(['a', 'b', 'c'])
+    await vi.waitFor(() => expect(controller.getSnapshot().conversations[0].id).toBe('a'))
+    controller.setBranchPath('b', ['new-branch'])
+    const adding = controller.createConversation()
+    const added = controller.getSnapshot().conversationId
+    failed.reject(new Error('offline'))
+    await Promise.all([save, adding])
+    expect(controller.getSnapshot()).toMatchObject({
+      conversationId: added, error: 'offline',
+      conversations: [{ id: 'c' }, { id: 'a' }, { id: 'b', branchPath: ['new-branch'] }, { id: added }],
+    })
+    await controller.checkpoint()
   })
 
   it('reopens on the conversation asked in last', async () => {

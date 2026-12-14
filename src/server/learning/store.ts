@@ -295,17 +295,36 @@ export function listSessions(db: Db): SessionView[] {
   ).map(sessionView);
 }
 
-/** 重排必须包含全部现存标签，过期列表不能覆盖后来打开的课件。 */
+/** 全量标签顺序必须与事务内的现存集合一致；过期的拖动不能覆盖随后新开或关闭的标签。 */
+function tabOrder(input: unknown, current: { id: string }[], conflict: string): string[] {
+  const ids = parse(z.array(Uuid), input, '标签顺序无效。');
+  const selected = new Set(ids);
+  if (selected.size !== ids.length) throw new LearningInputError('标签顺序无效。');
+  if (current.length !== ids.length || current.some(row => !selected.has(row.id))) {
+    throw new LearningConflictError(conflict);
+  }
+  return ids;
+}
+
 export function reorderSessions(db: Db, input: unknown): SessionView[] {
-  const ids = parse(z.array(Uuid).refine(values => new Set(values).size === values.length), input, '标签顺序无效。');
   return db.transaction(() => {
-    const current = db.all<{ id: string }>('SELECT id FROM sessions');
-    const selected = new Set(ids);
-    if (current.length !== ids.length || current.some(row => !selected.has(row.id))) {
-      throw new LearningConflictError('会话列表已变化，请重新排序。');
-    }
+    const ids = tabOrder(input, db.all<{ id: string }>('SELECT id FROM sessions'), '会话列表已变化，请重新排序。');
     ids.forEach((id, position) => { db.run('UPDATE sessions SET position = ? WHERE id = ?', [position, id]); });
     return listSessions(db);
+  });
+}
+
+export function reorderConversations(db: Db, sessionId: string, input: unknown): void {
+  db.transaction(() => {
+    lockSession(db, sessionId);
+    const rows = db.all<{ id: string; position: number }>('SELECT id, position FROM conversations WHERE session_id = ?', [sessionId]);
+    const ids = tabOrder(input, rows, '对话列表已变化，请重新排序。');
+    const positions = new Map(rows.map(row => [row.id, row.position]));
+    ids.forEach((id, position) => {
+      if (positions.get(id) !== position) {
+        db.run('UPDATE conversations SET position = ? WHERE session_id = ? AND id = ?', [position, sessionId, id]);
+      }
+    });
   });
 }
 

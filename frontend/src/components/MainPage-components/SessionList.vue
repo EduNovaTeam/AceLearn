@@ -58,6 +58,7 @@
         @lostpointercapture="cancelPointer"
         @click="onSelect($event, session)"
         @keydown="onKeyDown($event, index)"
+        @keydown.esc="cancelConfirm(session.id)"
       >
         <span class="session-kind" aria-hidden="true">
           <n-icon :size="15" :component="kindIcon(session.fileType)" />
@@ -85,6 +86,7 @@
 
 <script setup>
 import { t } from '@/i18n/Index.js'
+import { TAB_EDGE, useTabReorder } from '@/composables/useTabReorder.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import {
@@ -96,8 +98,6 @@ import {
   TrashOutline,
 } from '@vicons/ionicons5'
 
-/** A little room around the revealed tab, like the chat tabs keep at an edge. */
-const FADE = 24
 const KIND_ICONS = {
   pdf: DocumentTextOutline,
   pptx: EaselOutline,
@@ -119,8 +119,6 @@ const emit = defineEmits(['select', 'delete', 'reorder', 'confirm-change', 'drag
 const scroller = ref(null)
 /** Tab whose close is waiting for the confirming second click. */
 const confirmId = ref(null)
-const from = ref(-1)
-const to = ref(-1)
 // Keep the drop visible while the serialized save is pending. The parent's response is authoritative.
 const pendingOrder = shallowRef(null)
 const horizontal = computed(() => props.position === 'top')
@@ -161,134 +159,18 @@ function onClose(session) {
   emit('delete', session.id)
 }
 
-// ── drag reorder ─────────────────────────────────────────────────────────
-let pointer = null
-let suppressClick = false
-let scrollFrame = 0
-
-function onSelect(event, session) {
-  if (suppressClick && event.detail) return
-  emit('select', session)
-}
-
-function press(event, index) {
-  if (event.button !== 0 || event.isPrimary === false || pointer) return
-  suppressClick = false
-  if (props.disabled || props.sessions.length < 2) return
-  const button = event.currentTarget
-  pointer = { id: event.pointerId, button, index, x: event.clientX, y: event.clientY }
-  button.setPointerCapture?.(event.pointerId)
-  window.addEventListener('pointermove', movePointer)
-  window.addEventListener('pointerup', dropPointer)
-  window.addEventListener('pointercancel', cancelPointer)
-  window.addEventListener('keydown', escapeDrag, true)
-  window.addEventListener('blur', finishDrag)
-  window.addEventListener('resize', finishDrag)
-}
-
-function escapeDrag(event) {
-  if (event.key !== 'Escape') return
-  event.preventDefault()
-  finishDrag()
-}
-
-function cancelPointer(event) {
-  if (event.pointerId === pointer?.id) finishDrag()
-}
-
-function movePointer(event) {
-  if (!pointer || event.pointerId !== pointer.id) return
-  const list = scroller.value
-  const axis = horizontal.value ? 'clientX' : 'clientY'
-  const scroll = horizontal.value ? 'scrollLeft' : 'scrollTop'
-  if (from.value < 0) {
-    if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 5) return
-    suppressClick = true
-    setConfirm(null)
-    from.value = to.value = pointer.index
-    emit('drag-change', true)
-    // Measure the unshifted strip once. Animated siblings must never move their own hit thresholds.
-    const start = horizontal.value ? 'left' : 'top'
-    const size = horizontal.value ? 'width' : 'height'
-    const origin = list.getBoundingClientRect()[start] - list[scroll]
-    pointer.slots = Array.from(list.children, tab => {
-      const rect = tab.getBoundingClientRect()
-      const edge = rect[start] - origin
-      return { start: edge, middle: edge + rect[size] / 2, end: edge + rect[size] }
-    })
-    const slot = pointer.slots[pointer.index]
-    pointer.grab = (horizontal.value ? pointer.x : pointer.y) - origin - slot.start
-    pointer.span = slot.end - slot.start + parseFloat(getComputedStyle(list).gap)
-    pointer.tab = list.children[pointer.index]
-  }
-  const rect = list.getBoundingClientRect()
-  pointer.inside = event.clientX >= rect.left && event.clientX <= rect.right
-    && event.clientY >= rect.top && event.clientY <= rect.bottom
-  pointer.point = event[axis] - (horizontal.value ? rect.left : rect.top)
-  pointer.limit = horizontal.value ? rect.width : rect.height
-  preview()
-}
-
-function preview() {
-  const list = scroller.value
-  const { slots, index, inside, point, limit, span, grab } = pointer
-  const scroll = horizontal.value ? 'scrollLeft' : 'scrollTop'
-  const coordinate = point + list[scroll]
-  // Count midpoints of the *other* tabs. This is an insertion index after removal in either direction.
-  let target = index
-  if (inside) {
-    while (target < slots.length - 1 && coordinate >= slots[target + 1].middle) target++
-    while (target > 0 && coordinate < slots[target - 1].middle) target--
-  }
-  if (to.value !== target) {
-    to.value = target
-    list.style.setProperty('--tab-shift', (target > index ? -span : span) + 'px')
-  }
-  const slot = slots[index]
-  const offset = Math.max(slots[0].start - slot.start, Math.min(coordinate - grab - slot.start, slots.at(-1).end - slot.end))
-  pointer.tab.style.setProperty('--tab-drag', (inside ? offset : 0) + 'px')
-  const edge = Math.min(FADE, limit / 3)
-  const speed = point < edge ? point - edge : Math.max(0, point - limit + edge)
-  if (!inside || !speed) {
-    cancelAnimationFrame(scrollFrame)
-    scrollFrame = 0
-  } else if (!scrollFrame) {
-    scrollFrame = requestAnimationFrame(() => {
-      scrollFrame = 0
-      const before = list[scroll]
-      list[scroll] += Math.sign(speed) * Math.ceil(Math.abs(speed) / 2)
-      if (before !== list[scroll]) preview()
-    })
-  }
-}
-
-function dropPointer(event) {
-  if (!pointer || event.pointerId !== pointer.id) return
-  if (from.value >= 0) movePointer(event)
-  const start = from.value, target = to.value
-  finishDrag()
-  if (start !== target) reorder(start, target)
-}
-
-function finishDrag() {
-  if (!pointer) return
-  const { button, id, tab } = pointer
-  pointer = null
-  window.removeEventListener('pointermove', movePointer)
-  window.removeEventListener('pointerup', dropPointer)
-  window.removeEventListener('pointercancel', cancelPointer)
-  window.removeEventListener('keydown', escapeDrag, true)
-  window.removeEventListener('blur', finishDrag)
-  window.removeEventListener('resize', finishDrag)
-  if (button.hasPointerCapture?.(id)) button.releasePointerCapture(id)
-  if (from.value < 0) return
-  cancelAnimationFrame(scrollFrame)
-  scrollFrame = 0
-  from.value = to.value = -1
-  scroller.value.style.removeProperty('--tab-shift')
-  tab.style.removeProperty('--tab-drag')
-  emit('drag-change', false)
-}
+const { from, to, press, cancelPointer, finishDrag, onSelect, onKeyDown } = useTabReorder(scroller, {
+  tabs: () => props.sessions,
+  disabled: () => props.disabled,
+  horizontal: () => horizontal.value,
+  select: session => emit('select', session),
+  reorder,
+  focus: focusSession,
+  dragChange(dragging) {
+    if (dragging) setConfirm(null)
+    emit('drag-change', dragging)
+  },
+})
 
 function reorder(start, target) {
   const ordered = props.sessions.slice()
@@ -296,29 +178,6 @@ function reorder(start, target) {
   ordered.splice(target, 0, moved)
   pendingOrder.value = ordered
   emit('reorder', ordered.map(session => session.id))
-}
-
-// ── keyboard (arrows move focus, Alt+arrows move the tab) ────────────────
-function onKeyDown(event, index) {
-  const session = props.sessions[index]
-  if (!session || props.disabled || pointer) return
-  if (event.key === 'Escape') {
-    cancelConfirm(session.id)
-    return
-  }
-  const forward = horizontal.value ? 'ArrowRight' : 'ArrowDown'
-  const backward = horizontal.value ? 'ArrowLeft' : 'ArrowUp'
-  if (event.key !== forward && event.key !== backward) return
-  event.preventDefault()
-  const delta = event.key === forward ? 1 : -1
-  const target = index + delta
-  if (target < 0 || target >= props.sessions.length) return
-  if (!event.altKey) {
-    focusSession(props.sessions[target].id)
-    return
-  }
-  reorder(index, target)
-  void nextTick(() => focusSession(session.id))
 }
 
 // ── overflow scrolling ───────────────────────────────────────────────────
@@ -343,15 +202,15 @@ function reveal(tab) {
   const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
   if (horizontal.value) {
     if (element.scrollWidth <= element.clientWidth) return
-    const left = Math.max(0, tab.offsetLeft - FADE)
-    const right = tab.offsetLeft + tab.offsetWidth + FADE
+    const left = Math.max(0, tab.offsetLeft - TAB_EDGE)
+    const right = tab.offsetLeft + tab.offsetWidth + TAB_EDGE
     if (left < element.scrollLeft) element.scrollTo({ left, behavior })
     else if (right > element.scrollLeft + element.clientWidth) element.scrollTo({ left: right - element.clientWidth, behavior })
     return
   }
   if (element.scrollHeight <= element.clientHeight) return
-  const top = Math.max(0, tab.offsetTop - FADE)
-  const bottom = tab.offsetTop + tab.offsetHeight + FADE
+  const top = Math.max(0, tab.offsetTop - TAB_EDGE)
+  const bottom = tab.offsetTop + tab.offsetHeight + TAB_EDGE
   if (top < element.scrollTop) element.scrollTo({ top, behavior })
   else if (bottom > element.scrollTop + element.clientHeight) element.scrollTo({ top: bottom - element.clientHeight, behavior })
 }
@@ -371,21 +230,15 @@ watch(() => props.sessions.map(session => session.id).join('|'), () => {
   if (confirmId.value !== null && !props.sessions.some(session => session.id === confirmId.value)) setConfirm(null)
   if (!dropped) revealActive()
 })
-watch(() => props.position, finishDrag)
 watch(() => props.activeSessionId, revealActive)
 watch(() => props.disabled, (disabled) => {
-  if (disabled) {
-    setConfirm(null)
-    finishDrag()
-  } else {
-    pendingOrder.value = null
-  }
+  if (disabled) setConfirm(null)
+  else pendingOrder.value = null
 })
 
 onMounted(revealActive)
 onBeforeUnmount(() => {
   if (confirmId.value !== null) emit('confirm-change', false)
-  finishDrag()
 })
 
 defineExpose({ reveal })

@@ -16,7 +16,7 @@ import {
   DOCUMENT_MIME, DOCUMENT_MISSING, LearningConflictError, LearningInputError, LearningNotFoundError, SESSION_MISSING,
   createConversation, createSession, deleteConversation, deleteSession, documentFile, editQuestion, listSessions, markdownAsset,
   newSessionInput, openSession, readSettings, relinkDocument, renameSession, saveMessages, savePosition, saveSettings,
-  reorderSessions, searchSessions, selectBranch, sessionTitle, setTotalPages, stopUnfinishedMessages, type DocumentSource,
+  reorderConversations, reorderSessions, searchSessions, selectBranch, sessionTitle, setTotalPages, stopUnfinishedMessages, type DocumentSource,
 } from './store';
 import { TRANSLATION_FAILURE, cachedTranslation, saveTranslation, translateBlocks, translationInput } from './translation';
 
@@ -171,6 +171,14 @@ export function registerLearningRoutes(app: Hono<AppBindings>, context: AppConte
     if (!data) return fail('请求格式错误', 400);
     const sessionId = c.req.param('sessionId');
     return guarded(() => ok({ conversation: createConversation(db, sessionId, data['id']) }));
+  });
+
+  app.put('/api/learning/sessions/:sessionId/conversations/order', async (c) => {
+    const data = await readJsonObject(c.req.raw);
+    return guarded(() => {
+      reorderConversations(db, c.req.param('sessionId'), data?.['ids']);
+      return ok();
+    });
   });
 
   /** 关闭一个对话：连同它的问答、模型上下文与这些问答发送过的截图一起删除；会话的最后一个对话不能关闭（409）。 */

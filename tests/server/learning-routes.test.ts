@@ -390,6 +390,30 @@ describe('learning storage routes', () => {
     expect((await newConversation(randomUUID())).status).toBe(404);
   });
 
+  it('persists an exact permutation of one session’s chats without moving their messages', async () => {
+    const { meta } = await upload();
+    const { meta: other } = await upload();
+    const id = String(meta.id), b = randomUUID(), c = randomUUID(), d = randomUUID();
+    await newConversation(id, b);
+    await newConversation(id, c);
+    expect((await putMessages(id, [message(meta, { conversationId: b })])).status).toBe(200);
+    const reorder = (ids: unknown, session = id) => server.app.request(`/api/learning/sessions/${session}/conversations/order`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids }),
+    });
+    expect((await reorder([b, c, id])).status).toBe(200);
+    expect((await reorder([id, id, b])).status).toBe(400);
+    expect((await reorder([id, b, 'bad'])).status).toBe(400);
+    expect((await reorder([id, b, other.id])).status).toBe(409);
+    expect((await reorder([id, b])).status).toBe(409);
+    expect((await reorder([], randomUUID())).status).toBe(404);
+    await newConversation(id, d);
+    expect((await reorder([id, b, c])).status).toBe(409);
+    const after = await opened(id);
+    expect(after.conversations.map(item => item.id)).toEqual([b, c, id, d]);
+    expect(after.messages).toMatchObject([{ conversationId: b, content: '本页讲什么？' }]);
+    expect((await opened(String(other.id))).conversations.map(item => item.id)).toEqual([other.id]);
+  });
+
   it('keeps every question in a conversation of its own session, and explanations in none', async () => {
     const { meta } = await upload();
     const { meta: other } = await upload();

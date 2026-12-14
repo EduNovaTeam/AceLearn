@@ -34,6 +34,7 @@ export const EXACT = {
   '布局偏好无效。': 'Invalid layout preferences.',
   '标签顺序无效。': 'Invalid tab order.',
   '会话列表已变化，请重新排序。': 'The session list has changed. Reorder the tabs again.',
+  '对话列表已变化，请重新排序。': 'The conversations have changed. Reorder the tabs again.',
   '页码无效。': 'Invalid page number.',
   '翻译内容无效。': 'Invalid translation content.',
   '翻译失败，请稍后重试。': 'Translation failed. Please try again later.',

@@ -292,6 +292,35 @@ export class LearningController {
     }
   }
 
+  /** 排序不切换对话，与增删共用写队列。失败时只恢复顺序，不覆盖在途更新的分支或新对话。 */
+  async reorderConversations(ids) {
+    if (this.locked || !this.snapshot.ready) return
+    await this.sequence(async () => {
+      const before = this.snapshot.conversations
+      const byId = new Map(before.map(item => [item.id, item]))
+      // 增删可能排在本次操作之前。已经关闭的标签不复活，后来新增的仍排在右侧。
+      const ordered = []
+      for (const id of ids) {
+        const item = byId.get(id)
+        if (item) {
+          ordered.push(item)
+          byId.delete(id)
+        }
+      }
+      ordered.push(...byId.values())
+      if (ordered.every((item, i) => item === before[i])) return
+      this.publish({ conversations: ordered })
+      try {
+        await this.store.reorderConversations(ordered.map(item => item.id))
+      } catch (cause) {
+        const rank = new Map(before.map((item, index) => [item.id, index]))
+        const conversations = this.snapshot.conversations.slice().sort((a, b) =>
+          (rank.get(a.id) ?? before.length) - (rank.get(b.id) ?? before.length))
+        this.publish({ conversations, error: cause instanceof Error && cause.message ? cause.message : t('chat.conversationReorderFailed') })
+      }
+    })
+  }
+
   /**
    * 关闭一个对话：先停止它正在生成的回答，再删除它的问答；打开的对话被关闭时改开它右边的（没有就左边的）。
    * 会话至少保留一个对话。

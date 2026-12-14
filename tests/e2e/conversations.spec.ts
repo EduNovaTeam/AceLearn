@@ -112,6 +112,39 @@ test('each tab is its own conversation: 「+」 opens one, the model sees only t
   await expect(tabs(page)).toHaveText(['第一个对话的问题']);
 });
 
+test('dragging a chat moves only that tab, Escape cancels, and the saved order survives reload', async ({ page }) => {
+  await uploadDocument(page, { name: '排序.md', mimeType: 'text/markdown', buffer: Buffer.from('# 排序') });
+  await ask(page, '第一题');
+  await page.getByTestId('chat-tab-new').click();
+  await ask(page, '第二题');
+  const first = tabs(page).first(), second = tabs(page).nth(1);
+  const from = (await first.getByRole('tab').boundingBox())!;
+  const to = (await second.boundingBox())!;
+  for (const cancel of [true, false]) {
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 0.7 * to.width, to.y + to.height / 2, { steps: 6 });
+    await expect(first).toHaveClass(/dragging/);
+    await expect(first.getByTestId('chat-tab-close')).toHaveCSS('opacity', '0');
+    await expect(second).toHaveClass(/displaced/);
+    if (cancel) await page.keyboard.press('Escape');
+    const saved = cancel ? null : page.waitForResponse(r => r.url().endsWith('/conversations/order') && r.request().method() === 'PUT');
+    await page.mouse.up();
+    if (saved) expect((await saved).ok()).toBe(true);
+    await expect(tabs(page)).toHaveText(cancel ? ['第一题', '第二题'] : ['第二题', '第一题']);
+    await expect(page.locator('.chat-tab.active')).toHaveText('第二题');
+    await expect(page.locator('[data-testid="message"].user')).toHaveText('第二题');
+  }
+  await page.reload();
+  await expect(tabs(page)).toHaveText(['第二题', '第一题']);
+  await expect(first).toHaveClass(/active/);
+  await second.getByRole('tab').press('Alt+ArrowLeft');
+  await expect(tabs(page)).toHaveText(['第一题', '第二题']);
+  await expect(second).toHaveClass(/active/);
+  await first.getByRole('tab').click();
+  await expect(page.locator('[data-testid="message"].user')).toHaveText('第一题');
+});
+
 test('tabs that do not fit scroll sideways behind fades while 「+」 stays at the right edge', async ({ page }) => {
   await uploadDocument(page, { name: '很多标签页.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Many tabs') });
   const plus = page.getByTestId('chat-tab-new');
@@ -146,6 +179,17 @@ test('tabs that do not fit scroll sideways behind fades while 「+」 stays at t
   await expect.poll(() => scroller.evaluate(element => element.scrollLeft)).toBe(0);
   await expect(scroller).toHaveClass(/fade-end/);
   await expect(scroller).not.toHaveClass(/fade-start/);
+  await pinned();
+
+  // Dragging over the right edge scrolls to a tab that was initially off-screen.
+  const first = (await tabs(page).first().getByRole('tab').boundingBox())!;
+  const id = await tabs(page).first().getAttribute('data-conversation-id');
+  await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(bar.x + bar.width - 3, bar.y + bar.height / 2, { steps: 5 });
+  await expect(scroller).not.toHaveClass(/fade-end/);
+  await page.mouse.up();
+  await expect(tabs(page).last()).toHaveAttribute('data-conversation-id', id!);
   await pinned();
 
   // Any tab can still be opened, and an unused tab closes at once.

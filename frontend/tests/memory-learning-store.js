@@ -161,6 +161,10 @@ export class MemoryLearningStore {
         if (!this.sessions.has(sessionId)) throw new Error(MISSING)
         this.conversations.set(sessionId, [...this.conversations.get(sessionId), { id, createdAt: Date.now() }])
       },
+      reorderConversations: async (ids) => {
+        const stored = new Map(this.conversations.get(sessionId).map(item => [item.id, item]))
+        this.conversations.set(sessionId, ids.map(id => stored.get(id)))
+      },
       deleteConversation: async (id) => {
         const conversations = this.conversations.get(sessionId) ?? []
         if (!conversations.some(item => item.id === id)) throw new Error(CONVERSATION_MISSING)
