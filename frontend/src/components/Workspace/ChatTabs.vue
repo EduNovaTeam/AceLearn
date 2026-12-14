@@ -245,7 +245,7 @@ onBeforeUnmount(() => observer?.disconnect())
   margin: 0 5px 0 -4px;
   padding: 0;
   border: none;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
   background: transparent;
   color: var(--nw-text-secondary);
   cursor: pointer;

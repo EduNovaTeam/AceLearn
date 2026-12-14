@@ -81,7 +81,7 @@
 .office-md .md-diagram-source {
   margin: 0;
   padding: 10px 12px;
-  border-radius: var(--nw-radius-md, 8px);
+  border-radius: var(--nw-radius, 8px);
   background: var(--nw-inline-code-bg);
   color: var(--nw-text-secondary);
   font-family: Consolas, 'Courier New', monospace;

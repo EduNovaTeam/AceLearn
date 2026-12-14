@@ -284,7 +284,7 @@ function formatTimestamp(value) {
 .search-row-tag {
   font-size: 11px;
   padding: 2px 7px;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-info-panel, #f0f2f5);
   color: var(--nw-text-secondary, #5a6470);
 }

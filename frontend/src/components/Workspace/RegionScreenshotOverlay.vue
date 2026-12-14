@@ -223,8 +223,8 @@ onBeforeUnmount(() => {
   top: 14px;
   left: 50%;
   padding: 5px 12px;
-  border: 1px solid var(--nw-border);
-  border-radius: var(--nw-radius-sm);
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-elevated);
   color: var(--nw-text-secondary);
   font-size: 12px;
@@ -244,7 +244,7 @@ onBeforeUnmount(() => {
   position: absolute;
   pointer-events: none;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--nw-radius);
   background: var(--nw-primary);
   color: var(--nw-primary-fg);
   font-size: 11px;
@@ -266,18 +266,18 @@ onBeforeUnmount(() => {
   --n-text-color: var(--nw-text-primary) !important;
   --n-text-color-hover: var(--nw-text-primary) !important;
   --n-text-color-pressed: var(--nw-text-primary) !important;
-  --n-border: 1px solid var(--nw-border) !important;
-  --n-border-hover: 1px solid var(--nw-border-strong) !important;
-  --n-border-pressed: 1px solid var(--nw-border-strong) !important;
-  --n-border-focus: 1px solid var(--nw-border-strong) !important;
-  border: 1px solid var(--nw-border) !important;
+  --n-border: 1px solid var(--nw-border-control) !important;
+  --n-border-hover: 1px solid var(--nw-border-hover) !important;
+  --n-border-pressed: 1px solid var(--nw-border-hover) !important;
+  --n-border-focus: 1px solid var(--nw-primary) !important;
+  border: 1px solid var(--nw-border-control) !important;
   box-shadow: var(--nw-shadow-raised);
 }
 .region-shot-cancel:hover,
 .region-shot-cancel:focus,
 .region-shot-cancel:focus-visible {
   background-color: var(--nw-hover-surface) !important;
-  border-color: var(--nw-border-strong) !important;
+  border-color: var(--nw-border-hover) !important;
   color: var(--nw-text-primary) !important;
 }
 .region-shot-cancel:active { background-color: var(--nw-bg-base) !important; }

@@ -139,9 +139,9 @@ async function onFileList(next) {
   color: var(--nw-text-tertiary);
 }
 .upload-card {
-  border-radius: var(--nw-radius-lg);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-elevated);
-  box-shadow: var(--nw-shadow-raised);
+  box-shadow: var(--nw-shadow-control);
 }
 .upload-dragger {
   display: flex;
@@ -149,11 +149,11 @@ async function onFileList(next) {
   align-items: center;
   gap: 8px;
   padding: 40px 24px 32px;
-  border-radius: var(--nw-radius-md);
+  border-radius: var(--nw-radius);
   background: transparent;
 }
 .upload-card:focus-within { outline: 2px solid var(--nw-primary); outline-offset: -2px; }
-.upload-card:hover { box-shadow: var(--nw-shadow-panel); }
+.upload-card:hover { border-color: var(--nw-border-hover); }
 .upload-icon { color: var(--nw-primary); }
 .upload-title { font-size: 16px; font-weight: 600; }
 .upload-hint { margin: 0; font-size: 13px; }

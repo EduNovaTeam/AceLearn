@@ -92,29 +92,36 @@ mark.search-hit {
   border-radius: 3px;
 }
 
-/* A quiet tint marks selection; only keyboard focus and dragging need a ring. */
+/* Paint inside the hit box so hover, selection and drag never change tab geometry. */
 .nw-tab {
-  border-radius: var(--nw-radius-sm);
+  border-radius: var(--nw-radius);
+  outline-offset: -1px;
   background: transparent;
   color: var(--nw-text-primary);
 }
 .nw-tab:where(:not(.disabled, [aria-disabled='true'])):hover {
   background: var(--nw-bg-hover);
+  outline: 1px solid var(--nw-border-control);
 }
-.nw-tab.active { background: var(--nw-bg-selected); }
-.nw-tab.active:where(:not(.disabled, [aria-disabled='true'])):hover {
+.nw-tab:is(.active, .is-current) {
+  background: var(--nw-bg-selected);
+  outline: 1px solid var(--nw-border-selected);
+  box-shadow: var(--nw-shadow-control);
+}
+.nw-tab:is(.active, .is-current):where(:not(.disabled, [aria-disabled='true']):hover) {
   background: var(--nw-bg-selected-hover);
 }
 .nw-tab:not(.disabled, [aria-disabled='true'], .dragging):active {
   background: var(--nw-bg-pressed);
+  box-shadow: none;
 }
 .nw-tab:focus-visible,
-.nw-tab:has(> [role="tab"]:focus-visible),
+.nw-tab:has(> :is([role="tab"], [role="menuitem"]):focus-visible),
 .nw-tab.dragging {
   outline: 2px solid var(--nw-primary);
   outline-offset: -2px;
 }
-.nw-tab > [role="tab"]:focus-visible { outline: none; }
+.nw-tab > :is([role="tab"], [role="menuitem"]):focus-visible { outline: none; }
 .nw-tab.dragging, .nw-tab.dragging:hover {
   background: var(--nw-bg-elevated);
   box-shadow: var(--nw-shadow-raised);
@@ -123,10 +130,10 @@ mark.search-hit {
 /* The frame belongs to the outer field, not the borderless textarea inside it. */
 .nw-field {
   background: var(--nw-bg-elevated);
-  border: 1px solid var(--nw-border-soft);
-  border-radius: var(--nw-radius-md);
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
 }
-.nw-field:hover { border-color: var(--nw-border); }
+.nw-field:hover { border-color: var(--nw-border-hover); }
 .nw-field:focus-within {
   border-color: var(--nw-primary);
   box-shadow: var(--nw-focus-shadow);
@@ -144,7 +151,7 @@ mark.search-hit {
    Every Naive UI hover popup reads as "thin frame, soft shadow"; tokens
    come from themeOverrides.Tooltip, the border is added here. */
 .n-popover.n-popover-shared {
-  border: 1px solid var(--nw-border, #E5E7EB);
+  border: 1px solid var(--nw-border-control);
   max-width: 280px;
   word-break: break-word;
   line-height: 1.5;

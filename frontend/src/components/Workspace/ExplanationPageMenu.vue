@@ -31,7 +31,7 @@
       <div
         v-for="item in pages"
         :key="item.page"
-        class="page-menu-row"
+        class="page-menu-row nw-tab"
         :class="[`is-${item.state}`, { 'is-current': item.page === current }]"
         role="none"
         data-testid="explanation-page-item"
@@ -135,8 +135,8 @@ function reveal(page) {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 6px;
-  border: 1px solid var(--nw-border);
-  border-radius: var(--nw-radius-md);
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-elevated);
   box-shadow: var(--nw-shadow-raised);
 }
@@ -146,12 +146,8 @@ function reveal(page) {
   gap: 4px;
   min-height: 32px;
   padding-right: 4px;
-  border-radius: var(--nw-radius-sm);
 }
 .page-menu-row + .page-menu-row { margin-top: 2px; }
-.page-menu-row:hover { background: var(--nw-bg-hover); }
-.page-menu-row.is-current { background: var(--nw-bg-selected); }
-.page-menu-row.is-current:hover { background: var(--nw-bg-selected-hover); }
 .page-menu-row.is-current .page-menu-label { font-weight: 600; }
 .page-menu-label {
   flex: 1 1 auto;
@@ -159,6 +155,7 @@ function reveal(page) {
   padding: 6px 10px;
   overflow: hidden;
   border: 0;
+  border-radius: inherit;
   background: transparent;
   color: var(--nw-text-primary);
   font: inherit;

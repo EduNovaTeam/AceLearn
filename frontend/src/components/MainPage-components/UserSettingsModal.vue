@@ -624,7 +624,7 @@
                 <div v-if="slot.fact_id && openSlotFactId === slot.fact_id" class="slot-evidence" @click.stop>
                   <div class="slot-manage">
                     <template v-if="slotEditingId === slot.fact_id">
-                      <textarea v-model="slotEditDraft" class="slot-edit-input" rows="2" />
+                      <textarea v-model="slotEditDraft" class="slot-edit-input nw-field" rows="2" />
                       <div class="slot-manage-actions">
                         <button class="slot-action slot-action-primary" type="button" :disabled="slotBusyId === slot.fact_id" @click="saveSlotValue(slot.fact_id)">
                           {{ t('common.save') }}
@@ -1285,8 +1285,8 @@ async function saveCompaction(value) {
 .model-card,
 .search-providers .search-key,
 .setting-row-item {
-  border: 1px solid var(--nw-border-soft);
-  border-radius: var(--nw-radius-md);
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-alt);
 }
 .model-card { padding: 12px 14px 10px; }
@@ -1310,8 +1310,8 @@ async function saveCompaction(value) {
 }
 .model-delete {
   flex: 0 0 auto;
-  border: 1px solid var(--nw-border, #e5e7eb);
-  border-radius: var(--nw-radius-xs);
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
   padding: 3px 9px;
   background: transparent;
   color: var(--nw-text-secondary, #5a6470);
@@ -1362,15 +1362,15 @@ async function saveCompaction(value) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--nw-border, #e5e7eb);
-  border-radius: var(--nw-radius-xs);
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
   background: transparent;
   color: var(--nw-text-secondary, #5a6470);
   cursor: pointer;
 }
 .key-toggle:hover {
   color: var(--nw-primary, #2f6bff);
-  border-color: var(--nw-primary, #2f6bff);
+  border-color: var(--nw-border-hover);
 }
 .model-capabilities {
   display: grid;
@@ -1408,7 +1408,7 @@ async function saveCompaction(value) {
   font: inherit;
   text-align: left;
   cursor: pointer;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
 }
 .settings-subheader-toggle:hover .setting-title,
 .settings-subheader-toggle:focus-visible .setting-title {
@@ -1482,7 +1482,7 @@ async function saveCompaction(value) {
   justify-content: center;
   width: 22px;
   height: 22px;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
   color: var(--nw-text-tertiary, #8a94a6);
   cursor: grab;
 }
@@ -1605,14 +1605,14 @@ async function saveCompaction(value) {
 }
 .slot-source {
   padding: 1px 6px;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-alt, rgba(246, 247, 249, 0.72));
-  border: 1px solid var(--nw-border-soft, #eef0f3);
+  border: 1px solid var(--nw-border-control);
 }
 .fact-paused-tag {
   padding: 1px 6px;
-  border-radius: var(--nw-radius-xs);
-  border: 1px solid var(--nw-border-soft, #eef0f3);
+  border-radius: var(--nw-radius);
+  border: 1px solid var(--nw-border-control);
   color: var(--nw-text-tertiary, #8a94a6);
   font-size: 11px;
   line-height: 1.4;
@@ -1649,7 +1649,7 @@ async function saveCompaction(value) {
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
   background: transparent;
   color: var(--nw-text-tertiary, #8a94a6);
   cursor: pointer;
@@ -1663,7 +1663,7 @@ async function saveCompaction(value) {
   flex: 0 0 auto;
   height: 28px;
   padding: 0 10px;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
   border: 1px solid var(--nw-callout-danger-border, #dc2626);
   background: var(--nw-callout-danger-border, #dc2626);
   color: #ffffff;
@@ -1678,7 +1678,7 @@ async function saveCompaction(value) {
 .slot-evidence {
   margin-top: 8px;
   padding: 8px 10px;
-  border-radius: var(--nw-radius-sm);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-alt);
   cursor: default;
 }
@@ -1695,8 +1695,8 @@ async function saveCompaction(value) {
 }
 .slot-action {
   padding: 3px 10px;
-  border: 1px solid var(--nw-border-soft, #eef0f3);
-  border-radius: var(--nw-radius-sm);
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-base, #ffffff);
   color: var(--nw-text-secondary, #5a6470);
   font-size: 12px;
@@ -1705,6 +1705,7 @@ async function saveCompaction(value) {
 }
 .slot-action:not(.slot-action-primary):hover:not(:disabled) {
   background: var(--nw-hover-surface);
+  border-color: var(--nw-border-hover);
   color: var(--nw-text-primary);
 }
 .slot-action-primary:hover:not(:disabled) { background: var(--nw-primary-hover); }
@@ -1714,18 +1715,12 @@ async function saveCompaction(value) {
   background: var(--nw-primary, #2f6bff);
   color: var(--nw-primary-fg, #fff);
 }
-.slot-edit-input:focus {
-  outline: 2px solid var(--nw-primary);
-  outline-offset: -2px;
-}
 .slot-edit-input {
   width: 100%;
   min-height: 52px;
   margin-bottom: 6px;
   padding: 6px 8px;
-  border: 1px solid var(--nw-border);
-  border-radius: var(--nw-radius-md);
-  background: var(--nw-bg-elevated);
+  outline: none;
   color: var(--nw-text-primary);
   font: inherit;
   font-size: 12.5px;
@@ -1752,16 +1747,16 @@ async function saveCompaction(value) {
   align-items: flex-start;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-base, #ffffff);
-  border: 1px solid var(--nw-border-soft, #eef0f3);
+  border: 1px solid var(--nw-border-control);
 }
 .ev-kind {
   flex: 0 0 auto;
   padding: 1px 6px;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-alt, rgba(246, 247, 249, 0.72));
-  border: 1px solid var(--nw-border-soft, #eef0f3);
+  border: 1px solid var(--nw-border-control);
   font-size: 11px;
   color: var(--nw-text-secondary, #5a6470);
   white-space: nowrap;

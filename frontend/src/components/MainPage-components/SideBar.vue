@@ -262,7 +262,7 @@ onBeforeUnmount(() => {
   width: 240px;
   flex: 0 0 240px;
   height: 100%;
-  border-right: 1px solid var(--nw-border, #E5E7EB);
+  border-right: 1px solid var(--nw-border-soft);
 }
 .sidebar.top {
   flex-direction: row;
@@ -271,7 +271,7 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 52px;
   padding: 0 8px;
-  border-bottom: 1px solid var(--nw-border, #E5E7EB);
+  border-bottom: 1px solid var(--nw-border-soft);
 }
 
 /* Out of the layout (the slot is 0 wide/0 high): the sidebar only ever shows
@@ -283,7 +283,6 @@ onBeforeUnmount(() => {
   z-index: 50;
   background: var(--nw-glass-bg);
   backdrop-filter: var(--nw-glass-filter);
-  border-color: var(--nw-border-soft);
   box-shadow: var(--nw-shadow-panel);
 }
 .sidebar.left.floating {
@@ -320,7 +319,7 @@ onBeforeUnmount(() => {
 .brand-logo {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--nw-radius);
   object-fit: contain;
   display: block;
 }
@@ -393,7 +392,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   padding: 4px 8px;
-  border-top: 1px solid var(--nw-border, #E5E7EB);
+  border-top: 1px solid var(--nw-border-soft);
 }
 .settings-action { flex: 1 1 auto; }
 
@@ -407,7 +406,6 @@ onBeforeUnmount(() => {
   width: 36px;
   height: 36px;
   padding: 0;
-  border-radius: 8px;
 }
 .sidebar.top .action-label { display: none; }
 .sidebar.top .icon-slot { flex: 0 0 auto; }

@@ -74,15 +74,15 @@ const pageLabel = usePageLabel()
   max-width: 100%;
   height: 30px;
   padding: 0 10px 0 8px;
-  border-radius: var(--nw-radius-sm);
-  border: 1px solid var(--nw-border);
+  border-radius: var(--nw-radius);
+  border: 1px solid var(--nw-border-control);
   background: var(--nw-bg-elevated);
   color: var(--nw-text-primary, #1f2329);
   font-size: 12.5px;
   transition: background 150ms;
 }
 .quote-chip.removable { padding-right: 6px; }
-.quote-chip:hover { background: var(--nw-hover-surface, #f6f7f9); }
+.quote-chip:hover { background: var(--nw-hover-surface); border-color: var(--nw-border-hover); }
 /* Naive UI buttons do not shrink (flex-shrink: 0): the label must give way so the × stays inside the chip. */
 .quote-chip-open { flex: 0 1 auto; min-width: 0; max-width: 100%; color: inherit; font-size: inherit; }
 .quote-chip-open :deep(.n-button__icon) { color: var(--nw-primary); }
@@ -93,7 +93,7 @@ const pageLabel = usePageLabel()
 @media (hover: none) { .quote-chip-remove { opacity: 1; } }
 .quote-chip-remove:hover { color: var(--nw-danger); }
 .quote-chip.pinned {
-  border-color: var(--nw-primary);
+  border-color: var(--nw-border-selected);
   background: var(--nw-bg-elevated);
   color: var(--nw-primary);
   font-weight: 600;

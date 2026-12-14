@@ -251,7 +251,7 @@ function onResizeKey(event) {
   width: 28px;
   height: 28px;
   padding: 0;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
   animation: side-rail-in 200ms 120ms ease both;
 }
 .side-rail-badge {

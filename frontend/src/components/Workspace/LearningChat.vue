@@ -393,7 +393,7 @@ onBeforeUnmount(() => {
   height: 32px;
   transform: translateX(-50%);
   background: var(--nw-glass-bg);
-  border: 1px solid var(--nw-border-soft);
+  border: 1px solid var(--nw-border-control);
   box-shadow: var(--nw-shadow-raised);
 }
 .jump-enter-active,

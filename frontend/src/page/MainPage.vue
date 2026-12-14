@@ -300,7 +300,7 @@ onBeforeUnmount(() => {
   width: min(560px, calc(100% - 48px));
   padding: 10px 14px;
   border: 1px solid var(--nw-border-warning, rgba(245, 158, 11, 0.5));
-  border-radius: 8px;
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-warning-panel, rgba(245, 158, 11, 0.12));
   color: var(--nw-text-primary, #1f2329);
   font-size: 13px;

@@ -213,7 +213,7 @@ onBeforeUnmount(stopRotation)
 .thinking-toggle:focus-visible {
   outline: 2px solid var(--nw-primary);
   outline-offset: 3px;
-  border-radius: var(--nw-radius-sm, 8px);
+  border-radius: var(--nw-radius, 8px);
 }
 .thinking-content-panel {
   margin: 6px 0 10px;
@@ -292,7 +292,7 @@ onBeforeUnmount(stopRotation)
   min-width: 0;
   gap: 7px;
   min-height: 26px;
-  border-radius: 6px;
+  border-radius: var(--nw-radius);
   color: var(--nw-text-secondary);
   font-size: 12px;
   line-height: 1.4;

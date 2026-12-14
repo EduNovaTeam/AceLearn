@@ -172,7 +172,6 @@ defineExpose({ focus })
   padding: 6px var(--composer-inline-right) 6px var(--composer-inline-left);
   width: 100%;
   background: var(--nw-glass-bg);
-  border-radius: var(--nw-radius-lg);
 }
 .composer:not(:focus-within) { box-shadow: var(--nw-shadow-control); }
 .composer.has-leading { --composer-inline-left: 8px; }

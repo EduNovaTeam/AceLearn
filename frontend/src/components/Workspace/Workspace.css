@@ -110,8 +110,8 @@
   display: flex;
   align-items: center;
   height: 34px;
-  border: 1px solid var(--nw-border-soft);
-  border-radius: var(--nw-radius-md);
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
   background: var(--nw-glass-bg);
   backdrop-filter: var(--nw-glass-filter);
   box-shadow: var(--nw-shadow-raised);
@@ -124,9 +124,9 @@
 .doc-page-bubble { bottom: 12px; gap: 4px; }
 .doc-zoom-reset { font-variant-numeric: tabular-nums; color: inherit; }
 .doc-zoom-bubble:has(:enabled:hover),
-.doc-page-bubble:has(:enabled:hover) { border-color: var(--nw-border-strong); }
+.doc-page-bubble:has(:enabled:hover) { border-color: var(--nw-border-hover); }
 .doc-zoom-bubble:has(:enabled:active),
-.doc-page-bubble:has(button:active) { box-shadow: var(--nw-shadow-control); }
+.doc-page-bubble:has(button:active) { box-shadow: none; }
 /* 页码按钮与输入框同宽（DocumentPreview 按总页数位数内联宽度），输入框去掉内边距、高度与按钮一致。 */
 .doc-page-current { justify-content: center; font-weight: 600; color: var(--nw-text-primary); }
 .doc-page-input { --n-height: 22px !important; --n-padding-left: 0 !important; --n-padding-right: 0 !important; font-weight: 600; }
@@ -147,7 +147,7 @@
   width: 100%;
   height: 100%;
   padding: 0;
-  border-radius: calc(var(--nw-radius-md) - 1px);
+  border-radius: calc(var(--nw-radius) - 1px);
 }
 .doc-translate-button:not(:hover):not(:focus-visible) { background: transparent; color: var(--nw-text-secondary); }
 .doc-translate-bubble.is-active .doc-translate-button:not(:hover):not(:focus-visible) { color: var(--nw-primary-fg); }
@@ -358,7 +358,7 @@
   background: var(--nw-code-bg);
   color: var(--nw-code-fg);
   padding: 12px 14px;
-  border-radius: var(--nw-radius-md);
+  border-radius: var(--nw-radius);
   overflow-x: auto;
   font-family: Consolas, 'Courier New', monospace;
   font-size: 13px;
@@ -367,8 +367,8 @@
 .markdown .code-block {
   position: relative;
   margin: 0.9em 0;
-  border: 1px solid color-mix(in srgb, var(--nw-border-soft) 70%, transparent);
-  border-radius: 18px;
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
   background: color-mix(in srgb, var(--nw-bg-alt) 78%, #ffffff 22%);
   overflow: hidden;
 }
@@ -391,7 +391,7 @@
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--nw-radius);
   background: transparent;
   color: color-mix(in srgb, var(--nw-text-primary) 88%, transparent);
   cursor: pointer;

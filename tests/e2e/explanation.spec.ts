@@ -93,6 +93,7 @@ test('the left panel follows the focused page; several pages are explained at on
   await expect(items.nth(1)).toHaveAttribute('data-state', 'busy');
   await expect(items.nth(2)).toHaveAttribute('data-state', 'busy');
   await expect(items.nth(2)).toHaveClass(/is-current/);
+  await expect(items.nth(2)).toHaveCSS('outline-width', '1px');
   // 第 1 页从列表生成：三页同时在讲。
   await items.nth(0).getByTestId('explanation-page-action').click();
   await expect(items.nth(0)).toHaveAttribute('data-state', 'busy');

@@ -61,8 +61,8 @@ const alert = computed(() => props.app.error || snapshot.value?.error || '')
   transform: translateX(-50%);
   max-width: calc(100% - 24px);
   padding: 8px 12px;
-  border: 1px solid var(--nw-border);
-  border-radius: var(--nw-radius-sm);
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-elevated);
   box-shadow: var(--nw-shadow-raised);
   color: var(--nw-text-secondary);

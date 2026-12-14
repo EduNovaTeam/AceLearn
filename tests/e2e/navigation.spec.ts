@@ -131,8 +131,9 @@ for (const position of ['left', 'top'] as const) {
     // The grabbed tab needs a ring of its own even when pointer input hides keyboard focus.
     await expect(row(0)).toHaveCSS('outline-width', '2px');
     await expect(row(0)).not.toHaveCSS('box-shadow', 'none');
-    await expect(row(2)).toHaveCSS('outline-style', 'none');
-    await expect(row(2)).toHaveCSS('box-shadow', 'none');
+    await expect(row(2)).toHaveCSS('outline-width', '1px');
+    const selectedShadow = await row(2).evaluate(el => getComputedStyle(el).boxShadow);
+    await expect(row(0)).not.toHaveCSS('box-shadow', selectedShadow);
     expect(await saved()).toEqual(names);
     await page.keyboard.press('Escape');
     await page.mouse.up();
@@ -179,9 +180,10 @@ for (const position of ['left', 'top'] as const) {
     await page.mouse.move(900, 500);
     await expect(close).toHaveCSS('opacity', '0');
     await expect(close).toHaveCSS('pointer-events', 'none');
-    await expect(row).toHaveCSS('outline-style', 'none');
+    await expect(row).toHaveCSS('outline-width', '1px');
     await expect(row).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
-    await expect(row).toHaveCSS('box-shadow', 'none');
+    const idleShadow = await row.evaluate(el => getComputedStyle(el).boxShadow);
+    expect(idleShadow).not.toBe('none');
     const room = await row.evaluate(tab => {
       const strip = tab.parentElement!.getBoundingClientRect(), face = tab.getBoundingClientRect();
       return Math.min(face.top - strip.top, strip.bottom - face.bottom);
@@ -194,6 +196,7 @@ for (const position of ['left', 'top'] as const) {
     await row.screenshot({ path: `test-results/tab-close-${position}-idle.png` });
     await row.hover();
     await expect(close).toHaveCSS('opacity', '1');
+    await expect(row).toHaveCSS('box-shadow', idleShadow);
     const after = (await row.boundingBox())!;
     const button = (await close.boundingBox())!;
     expect(after).toEqual(before);

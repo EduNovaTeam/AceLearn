@@ -70,7 +70,12 @@ test('each tab is its own conversation: 「+」 opens one, the model sees only t
   await page.getByTestId('chat-tab-new').click();
   await expect(tabs(page)).toHaveText(['第一个对话的问题', '新对话']);
   await expect(tabs(page).nth(1)).toHaveClass(/active/);
-  await expect(tabs(page).nth(1)).toHaveCSS('outline-style', 'none');
+  const current = tabs(page).nth(1);
+  await expect(current).toHaveCSS('outline-width', '1px');
+  const course = page.getByTestId('session-row').first();
+  for (const key of ['border-radius', 'outline-color', 'box-shadow']) {
+    await expect(current).toHaveCSS(key, await course.evaluate((el, property) => getComputedStyle(el).getPropertyValue(property), key));
+  }
   await expect(tabs(page).nth(1)).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
   await expect(tabs(page).first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.getByTestId('message')).toHaveCount(0);

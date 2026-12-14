@@ -85,9 +85,9 @@ export function buildTokens(core) {
     bgElevated: surface,
     bgHover: withAlpha(overlay, hoverAlpha),
     bgPressed: withAlpha(overlay, isDark ? 0.12 : 0.10),
-    bgSelected: withAlpha(primary, isDark ? 0.16 : 0.12),
-    bgSelectedHover: withAlpha(primary, isDark ? 0.21 : 0.17),
-    focusShadow: `0 0 0 2px ${withAlpha(primary, 0.16)}`,
+    bgSelected: withAlpha(primary, isDark ? 0.10 : 0.065),
+    bgSelectedHover: withAlpha(primary, isDark ? 0.14 : 0.095),
+    focusShadow: `0 0 0 2px ${withAlpha(primary, 0.14)}`,
     bgSecondary: bgAlt,
     bgInfoPanel,
 
@@ -98,16 +98,16 @@ export function buildTokens(core) {
     border,
     borderStrong,
     borderSoft,
+    // Keep control edges distinct from page dividers and from full-strength focus rings.
+    borderControl: withAlpha(text, isDark ? 0.21 : 0.16),
+    borderHover: withAlpha(text, isDark ? 0.32 : 0.27),
+    borderSelected: withAlpha(primary, isDark ? 0.68 : 0.55),
 
     // ── Layout / motion ─────────────────────────────────────────────────
-    radiusXs: '6px',
-    radiusSm: '8px',
-    radiusMd: '12px',
-    radiusLg: '16px',
-
-    shadowControl: `0 1px 3px ${withAlpha('#000000', isDark ? 0.20 : 0.06)}`,
-    shadowRaised: `0 2px 9px ${withAlpha('#000000', isDark ? 0.30 : 0.10)}`,
-    shadowPanel: `0 6px 24px ${withAlpha('#000000', isDark ? 0.36 : 0.12)}`,
+    radius: '8px',
+    shadowControl: `0 1px 2px ${withAlpha('#000000', isDark ? 0.16 : 0.055)}`,
+    shadowRaised: `0 2px 6px ${withAlpha('#000000', isDark ? 0.24 : 0.09)}`,
+    shadowPanel: `0 4px 16px ${withAlpha('#000000', isDark ? 0.28 : 0.10)}`,
 
     sidebarCollapsedWidth: '64px',
     sidebarExpandedWidth: '240px',
@@ -319,6 +319,11 @@ export function buildTokens(core) {
 }
 
 export function buildNaiveOverrides(tokens) {
+  const frame = {
+    border: `1px solid ${tokens.borderControl}`,
+    borderHover: `1px solid ${tokens.borderHover}`,
+    borderFocus: `1px solid ${tokens.primary}`,
+  }
   return {
     common: {
       primaryColor: tokens.primary,
@@ -331,9 +336,9 @@ export function buildNaiveOverrides(tokens) {
       textColor3: tokens.textTertiary,
       textColorDisabled: tokens.textTertiary,
       placeholderColor: tokens.textTertiary,
-      borderColor: tokens.border,
+      borderColor: tokens.borderControl,
       dividerColor: tokens.borderSoft,
-      borderRadius: tokens.radiusSm,
+      borderRadius: tokens.radius,
       bodyColor: tokens.bgBase,
       cardColor: tokens.bgElevated,
       modalColor: tokens.bgElevated,
@@ -345,10 +350,12 @@ export function buildNaiveOverrides(tokens) {
       boxShadow3: tokens.shadowPanel,
     },
     Button: {
-      borderRadiusTiny: tokens.radiusXs,
-      borderRadiusSmall: tokens.radiusSm,
-      borderRadiusMedium: tokens.radiusSm,
-      borderRadiusLarge: tokens.radiusSm,
+      ...frame,
+      borderPressed: frame.borderHover,
+      borderRadiusTiny: tokens.radius,
+      borderRadiusSmall: tokens.radius,
+      borderRadiusMedium: tokens.radius,
+      borderRadiusLarge: tokens.radius,
       color: tokens.bgElevated,
       colorHover: tokens.hoverSurface,
       colorPressed: tokens.bgAlt,
@@ -360,18 +367,16 @@ export function buildNaiveOverrides(tokens) {
       textColorDisabledPrimary: tokens.primaryFg,
     },
     Tag: {
-      borderRadius: tokens.radiusXs,
+      borderRadius: tokens.radius,
     },
     Input: {
-      borderRadius: tokens.radiusMd,
+      borderRadius: tokens.radius,
       color: tokens.bgElevated,
       colorFocus: tokens.bgElevated,
       textColor: tokens.textPrimary,
       placeholderColor: tokens.textTertiary,
       caretColor: tokens.primary,
-      border: `1px solid ${tokens.border}`,
-      borderHover: `1px solid ${tokens.primary}`,
-      borderFocus: `1px solid ${tokens.primary}`,
+      ...frame,
       boxShadowFocus: tokens.focusShadow,
     },
     InputNumber: {
@@ -381,7 +386,7 @@ export function buildNaiveOverrides(tokens) {
       color: tokens.bgElevated,
       textColor: tokens.textPrimary,
       boxShadow: tokens.shadowRaised,
-      borderRadius: tokens.radiusSm,
+      borderRadius: tokens.radius,
       padding: '8px 10px',
       fontSize: '12.5px',
     },
@@ -389,7 +394,7 @@ export function buildNaiveOverrides(tokens) {
       color: tokens.bgElevated,
       textColor: tokens.textPrimary,
       boxShadow: tokens.shadowRaised,
-      borderRadius: tokens.radiusSm,
+      borderRadius: tokens.radius,
     },
     // ── Dropdown menu (n-dropdown) — fixes sidebar user menu etc. ────────
     Dropdown: {
@@ -403,7 +408,7 @@ export function buildNaiveOverrides(tokens) {
       prefixColor: tokens.textTertiary,
       suffixColor: tokens.textTertiary,
       dividerColor: tokens.borderSoft,
-      borderRadius: tokens.radiusSm,
+      borderRadius: tokens.radius,
       boxShadow: tokens.shadowRaised,
     },
     // ── Card / Modal / Drawer / Dialog — defensive surface coverage ──────
@@ -413,9 +418,9 @@ export function buildNaiveOverrides(tokens) {
       colorPopover: tokens.bgElevated,
       textColor: tokens.textPrimary,
       titleTextColor: tokens.textPrimary,
-      borderColor: tokens.border,
+      borderColor: tokens.borderControl,
       actionColor: tokens.bgAlt,
-      borderRadius: tokens.radiusLg,
+      borderRadius: tokens.radius,
     },
     Modal: {
       color: tokens.bgElevated,
@@ -457,7 +462,7 @@ export function buildNaiveOverrides(tokens) {
       itemIconColorHover: tokens.textPrimary,
       itemIconColorActive: tokens.primary,
       borderColor: tokens.borderSoft,
-      borderRadius: tokens.radiusSm,
+      borderRadius: tokens.radius,
     },
     // ── Spin — explicit stroke = primary ─────────────────────────────────
     Spin: {
@@ -491,15 +496,13 @@ export function buildNaiveOverrides(tokens) {
     Select: {
       peers: {
         InternalSelection: {
-          borderRadius: tokens.radiusSm,
+          borderRadius: tokens.radius,
           color: tokens.bgElevated,
           colorActive: tokens.bgElevated,
           textColor: tokens.textPrimary,
           placeholderColor: tokens.textTertiary,
-          border: `1px solid ${tokens.border}`,
-          borderHover: `1px solid ${tokens.primary}`,
-          borderActive: `1px solid ${tokens.primary}`,
-          borderFocus: `1px solid ${tokens.primary}`,
+          ...frame,
+          borderActive: frame.borderFocus,
           boxShadowFocus: tokens.focusShadow,
           boxShadowActive: tokens.focusShadow,
         },
@@ -510,7 +513,7 @@ export function buildNaiveOverrides(tokens) {
           optionColorPending: tokens.bgHover,
           optionColorActive: tokens.bgSelected,
           optionColorActivePending: tokens.bgSelectedHover,
-          borderRadius: tokens.radiusSm,
+          borderRadius: tokens.radius,
         },
       },
     },
@@ -522,13 +525,13 @@ export function buildNaiveOverrides(tokens) {
       buttonTextColor: tokens.textPrimary,
       buttonTextColorActive: tokens.primaryFg,
       dotColorActive: tokens.primary,
-      borderColor: tokens.border,
+      borderColor: tokens.borderControl,
     },
     Checkbox: {
       color: tokens.bgBase,
       colorChecked: tokens.primary,
       textColor: tokens.textPrimary,
-      borderColor: tokens.border,
+      borderColor: tokens.borderControl,
     },
   }
 }

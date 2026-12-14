@@ -161,8 +161,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   background: var(--nw-glass-bg);
   backdrop-filter: var(--nw-glass-filter);
-  border: 1px solid var(--nw-border-soft);
-  border-radius: var(--nw-radius-lg);
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
   box-shadow: var(--nw-shadow-panel);
   overflow: hidden;
   min-width: 280px;
@@ -193,7 +193,7 @@ onBeforeUnmount(() => {
   flex: 0 0 28px;
   width: 28px;
   height: 28px;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
   border: none;
   background: transparent;
   color: var(--nw-text-secondary, #5a6470);
@@ -204,7 +204,7 @@ onBeforeUnmount(() => {
   transition: background-color 120ms ease, color 120ms ease;
 }
 .app-modal-close:hover {
-  background: var(--nw-bg-pressed);
+  background: var(--nw-bg-hover);
   color: var(--nw-text-primary, #1f2329);
 }
 

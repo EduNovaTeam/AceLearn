@@ -44,7 +44,8 @@ test('profile and memory chunks fold independently without affecting memory swit
   await expect(dialog).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
   await expect(dialog).toHaveCSS('backdrop-filter', /blur\([1-9]/);
   const selected = page.getByTestId('settings-tab-memory');
-  await expect(selected).toHaveCSS('outline-style', 'none');
+  await expect(selected).toHaveCSS('outline-width', '1px');
+  await expect(selected).toHaveCSS('border-radius', await dialog.evaluate(el => getComputedStyle(el).borderRadius));
   await expect(selected).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
   const profile = page.getByTestId('settings-profile-toggle');
   const chunks = page.getByTestId('settings-chunks-toggle');

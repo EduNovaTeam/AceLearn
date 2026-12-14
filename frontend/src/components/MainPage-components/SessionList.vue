@@ -427,7 +427,6 @@ defineExpose({ reveal })
   align-items: center;
   min-width: 0;
 }
-.position-left .session-tab { border-radius: var(--nw-radius-xs); }
 .position-top .session-tab { max-width: 200px; }
 .session-tab.disabled { opacity: 0.6; }
 .sorting .session-tab:not(.dragging) { transition: transform 140ms ease-out; }
@@ -494,7 +493,7 @@ defineExpose({ reveal })
   margin: 0;
   padding: 0;
   border: none;
-  border-radius: var(--nw-radius-xs);
+  border-radius: var(--nw-radius);
   background: var(--nw-bg-hover);
   color: var(--nw-text-primary, #1F2329);
   cursor: pointer;
