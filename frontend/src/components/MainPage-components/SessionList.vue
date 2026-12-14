@@ -21,13 +21,14 @@
 <template>
   <div
     ref="scroller"
-    class="session-list"
-    :class="[`position-${position}`, { sorting: from >= 0 }]"
+    class="session-list nw-tab-strip"
+    :class="[`position-${position}`, { sorting: from >= 0, 'fade-start': fades.start, 'fade-end': fades.end }]"
     role="tablist"
     :aria-orientation="position === 'top' ? 'horizontal' : 'vertical'"
     :aria-label="t('nav.tabsLabel')"
     :aria-description="t('nav.reorderHint')"
     data-testid="session-tabs"
+    @scroll.passive="measure"
     @wheel="onWheel"
   >
     <div
@@ -87,6 +88,7 @@
 <script setup>
 import { t } from '@/i18n/Index.js'
 import { TAB_EDGE, useTabReorder } from '@/composables/useTabReorder.js'
+import { useTabOverflow } from '@/composables/useTabOverflow.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import {
@@ -181,14 +183,8 @@ function reorder(start, target) {
 }
 
 // ── overflow scrolling ───────────────────────────────────────────────────
-/** A vertical wheel scrolls the top bar's tabs sideways while they overflow. */
-function onWheel(event) {
-  const element = scroller.value
-  if (!element || !horizontal.value) return
-  if (element.scrollWidth <= element.clientWidth || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return
-  event.preventDefault()
-  element.scrollLeft += event.deltaY
-}
+const { fades, measure, onWheel } = useTabOverflow(scroller, () => horizontal.value)
+
 function focusSession(id) {
   const element = scroller.value
   const tab = element?.querySelector(`[data-session-id="${id}"] .session-tab-main`)
@@ -230,7 +226,7 @@ watch(() => props.sessions.map(session => session.id).join('|'), () => {
   if (confirmId.value !== null && !props.sessions.some(session => session.id === confirmId.value)) setConfirm(null)
   if (!dropped) revealActive()
 })
-watch(() => props.activeSessionId, revealActive)
+watch([() => props.activeSessionId, horizontal], revealActive)
 watch(() => props.disabled, (disabled) => {
   if (disabled) setConfirm(null)
   else pendingOrder.value = null

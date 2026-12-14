@@ -12,7 +12,7 @@
     <span class="chat-tabs-divider" aria-hidden="true" />
     <div
       ref="scroller"
-      class="chat-tabs-scroller"
+      class="chat-tabs-scroller nw-tab-strip"
       :class="{ sorting: from >= 0, 'fade-start': fades.start, 'fade-end': fades.end }"
       role="tablist"
       :aria-label="t('chat.tabsLabel')"
@@ -87,11 +87,12 @@
 </template>
 
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import { AddOutline, CloseOutline, TrashOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
 import { TAB_EDGE, useTabReorder } from '@/composables/useTabReorder.js'
+import { useTabOverflow } from '@/composables/useTabOverflow.js'
 
 const props = defineProps({
   /** [{ id, title, used, generating }]: `used` = the conversation has questions (closing it deletes them). */
@@ -102,10 +103,9 @@ const props = defineProps({
 const emit = defineEmits(['select', 'create', 'close', 'reorder'])
 
 const scroller = ref(null)
-const fades = reactive({ start: false, end: false })
+const { fades, measure, onWheel } = useTabOverflow(scroller)
 /** Tab whose close button is waiting for the confirming second click. */
 const confirmingId = ref(null)
-let observer = null
 
 const { from, to, press, cancelPointer, finishDrag, onSelect, onKeyDown } = useTabReorder(scroller, {
   tabs: () => props.tabs,
@@ -126,21 +126,6 @@ const { from, to, press, cancelPointer, finishDrag, onSelect, onKeyDown } = useT
     reveal(id)
   },
 })
-
-function measure() {
-  const element = scroller.value
-  if (!element) return
-  fades.start = element.scrollLeft > 1
-  fades.end = element.scrollLeft + element.clientWidth < element.scrollWidth - 1
-}
-
-/** A vertical wheel scrolls the tabs sideways while they overflow. */
-function onWheel(event) {
-  const element = scroller.value
-  if (!element || element.scrollWidth <= element.clientWidth || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return
-  event.preventDefault()
-  element.scrollLeft += event.deltaY
-}
 
 /** Scrolls the open tab into view inside the bar only (scrollIntoView would also move the clipped column). */
 function reveal(id) {
@@ -167,23 +152,14 @@ function cancelClose(id) {
 }
 
 // Reordering an inactive tab must not scroll the strip back to the open tab.
-watch(() => props.tabs.map(tab => `${tab.id}:${tab.title}:${tab.generating}`).join('|'), () => {
-  finishDrag()
-  measure()
-}, { flush: 'post' })
+watch(() => props.tabs.map(tab => `${tab.id}:${tab.title}:${tab.generating}`).join('|'), finishDrag, { flush: 'post' })
 watch([() => props.activeId, () => props.tabs.find(tab => tab.id === props.activeId)?.title], ([id]) => {
   if (id) reveal(id)
 }, { flush: 'post' })
 
 onMounted(() => {
-  observer = new ResizeObserver(measure)
-  observer.observe(scroller.value)
-  void nextTick(() => {
-    measure()
-    if (props.activeId) reveal(props.activeId)
-  })
+  if (props.activeId) reveal(props.activeId)
 })
-onBeforeUnmount(() => observer?.disconnect())
 </script>
 
 <style scoped>
@@ -207,8 +183,6 @@ onBeforeUnmount(() => observer?.disconnect())
 }
 /* Shrinks to its tabs, so 「+」 follows the last tab; once the tabs overflow it scrolls and 「+」 stays at the edge. */
 .chat-tabs-scroller {
-  --fade-start: 0px;
-  --fade-end: 0px;
   position: relative;
   display: flex;
   flex: 0 1 auto;
@@ -219,11 +193,8 @@ onBeforeUnmount(() => observer?.disconnect())
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
-  mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent 100%);
 }
 .chat-tabs-scroller::-webkit-scrollbar { display: none; }
-.chat-tabs-scroller.fade-start { --fade-start: 24px; }
-.chat-tabs-scroller.fade-end { --fade-end: 24px; }
 .chat-tab {
   position: relative;
   display: flex;

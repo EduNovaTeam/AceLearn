@@ -92,6 +92,15 @@ mark.search-hit {
   border-radius: 3px;
 }
 
+/* Mask the viewport, not individual tabs or the fixed actions alongside it. */
+.nw-tab-strip:is(.fade-start, .fade-end) {
+  mask-image: linear-gradient(var(--tab-axis, to right), transparent, #000 var(--fade-start, 0px),
+    #000 calc(100% - var(--fade-end, 0px)), transparent);
+}
+.nw-tab-strip[aria-orientation='vertical'] { --tab-axis: to bottom; }
+.nw-tab-strip.fade-start { --fade-start: min(24px, 30%); }
+.nw-tab-strip.fade-end { --fade-end: min(24px, 30%); }
+
 /* Paint inside the hit box so hover, selection and drag never change tab geometry. */
 .nw-tab {
   border-radius: var(--nw-radius);

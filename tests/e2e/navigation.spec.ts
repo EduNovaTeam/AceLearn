@@ -96,6 +96,43 @@ test('closing the active unused tab selects its neighbour and closing the last r
   await expect(page.getByTestId('session-row')).toHaveCount(0);
 });
 
+test('courseware fades only on overflowing edges, vertically on the left and horizontally on top', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const strip = page.getByTestId('session-tabs');
+  for (let i = 0; i < 7; i++) {
+    if (i) await page.getByTestId('sidebar-new-chat').click();
+    await uploadDocument(page, {
+      name: `第 ${i + 1} 章 · 采样与信号重建的课程讲义.md`, mimeType: 'text/markdown', buffer: Buffer.from('# Sample'),
+    });
+  }
+  for (const top of [false, true]) {
+    await page.setViewportSize({ width: 1680, height: 830 });
+    if (top) {
+      await settings(page);
+      await page.getByTestId('settings-navigation-position').click();
+      await page.getByText('顶部栏', { exact: true }).click();
+      await page.keyboard.press('Escape');
+      await expect(strip).toHaveAttribute('aria-orientation', 'horizontal');
+    }
+    await expect(strip).toHaveCSS('mask-image', 'none');
+    await page.setViewportSize(top ? { width: 920, height: 680 } : { width: 1050, height: 385 });
+    for (const fraction of [0, 0.5, 1]) {
+      await strip.evaluate((el, { top, fraction }) => {
+        if (top) el.scrollLeft = fraction * (el.scrollWidth - el.clientWidth);
+        else el.scrollTop = fraction * (el.scrollHeight - el.clientHeight);
+      }, { top, fraction });
+      await expect.poll(() => strip.evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.maskImage.includes('linear-gradient'), style.maskImage.includes('to right'),
+          !!style.getPropertyValue('--fade-start'), !!style.getPropertyValue('--fade-end')];
+      })).toEqual([true, top, fraction > 0, fraction < 1]);
+      await expect(page.getByTestId('sidebar-settings')).toHaveCSS('mask-image', 'none');
+    }
+    await page.setViewportSize({ width: 1680, height: 830 });
+    await expect(strip).toHaveCSS('mask-image', 'none');
+  }
+});
+
 for (const position of ['left', 'top'] as const) {
   test(`${position} drag previews the final gap, reverses, cancels and saves without selecting a tab`, async ({ page }) => {
     const names = ['A.md', 'Longer courseware title.md', 'C.md'];
