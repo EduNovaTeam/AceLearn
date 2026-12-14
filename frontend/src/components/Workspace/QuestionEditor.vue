@@ -1,5 +1,5 @@
 <template>
-  <div class="question-editor glass-surface" data-testid="message-editor">
+  <div class="question-editor nw-field" data-testid="message-editor">
     <div v-if="draft.quotes.length || draft.screenshots.length || draftQuote" class="editor-attachments">
       <QuoteChip v-for="quote in draft.quotes" :key="quote.id" :quote="quote" removable :disabled="disabled"
         @open="emit('reveal-quote', quote)" @remove="emit('remove-quote', quote)" />
@@ -13,8 +13,8 @@
     <div class="editor-actions">
       <ComposerCaptureButton v-if="screenshotsEnabled" :disabled="disabled" :blocked="captureBlocked" :capturing="capturing"
         @capture="emit('capture')" />
-      <n-button round data-testid="message-edit-cancel" :disabled="disabled" @click="emit('cancel')">{{ t('messageActions.cancel') }}</n-button>
-      <n-button round type="primary" data-testid="message-edit-send" :disabled="!canSend" @click="submit">{{ t('messageActions.send') }}</n-button>
+      <n-button data-testid="message-edit-cancel" :disabled="disabled" @click="emit('cancel')">{{ t('messageActions.cancel') }}</n-button>
+      <n-button type="primary" data-testid="message-edit-send" :disabled="!canSend" @click="submit">{{ t('messageActions.send') }}</n-button>
     </div>
   </div>
 </template>
@@ -55,12 +55,8 @@ onMounted(() => input.value?.focus())
   width: 100%;
   min-width: 0;
   padding: 12px 14px;
-  border: 1px solid var(--nw-border);
-  border-radius: 24px;
-  background: var(--nw-glass-bg, var(--nw-composer-bg));
   color: var(--nw-text-primary);
 }
-.question-editor:focus-within { border-color: var(--nw-primary); }
 .editor-attachments { display: flex; flex-wrap: nowrap; align-items: flex-end; gap: 8px; min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding-bottom: 8px; }
 .editor-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 8px; }
 .editor-actions > :deep(.n-button) { max-width: 100%; min-height: 34px; height: auto; padding-block: 6px; }

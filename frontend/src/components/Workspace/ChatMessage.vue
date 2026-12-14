@@ -168,7 +168,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
 }
 .bubble {
   padding: 10px 14px;
-  border-radius: 16px;
+  border-radius: var(--nw-radius-md);
   font-size: 14px;
   line-height: 1.6;
   color: var(--nw-text-primary);

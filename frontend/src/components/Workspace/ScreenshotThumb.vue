@@ -49,16 +49,16 @@ const emit = defineEmits(['remove'])
   align-items: center;
   gap: 2px;
   flex: 0 0 auto;
-  border-radius: 9px;
+  border-radius: var(--nw-radius-sm);
   border: 1px solid var(--nw-border);
-  background: var(--nw-bg-info-panel);
+  background: var(--nw-bg-elevated);
   overflow: hidden;
 }
 .shot-image { display: block; cursor: zoom-in; }
 .shot-image :deep(img) { display: block; width: 120px; height: 80px; }
 .shot.pending { height: 30px; padding: 2px 6px 2px 2px; }
-.shot.pending .shot-image :deep(img) { width: 40px; height: 24px; border-radius: 6px; }
-.shot.large { position: relative; border-radius: 12px; }
+.shot.pending .shot-image :deep(img) { width: 40px; height: 24px; border-radius: var(--nw-radius-xs); }
+.shot.large { position: relative; border-radius: var(--nw-radius-md); }
 .shot.large .shot-image :deep(img) { width: 80px; height: 80px; }
 .shot.large .shot-remove { position: absolute; top: 2px; right: 2px; border-radius: 50%; background: var(--nw-bg-base); }
 .shot-remove { color: var(--nw-text-tertiary); opacity: 0; transition: opacity 120ms; }

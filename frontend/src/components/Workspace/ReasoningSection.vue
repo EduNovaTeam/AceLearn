@@ -268,7 +268,6 @@ onBeforeUnmount(stopRotation)
 .tool-call-status {
   flex: 0 0 auto;
   padding: 0 6px;
-  border-radius: 999px;
   font-size: 11px;
 }
 .tool-call-status.running { color: var(--nw-warning); }

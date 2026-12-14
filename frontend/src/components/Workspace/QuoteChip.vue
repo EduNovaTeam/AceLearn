@@ -65,7 +65,6 @@ const pageLabel = usePageLabel()
 </script>
 
 <style scoped>
-/* Attachment-card language (9px radius, info-panel fill), one line high. */
 .quote-chip {
   display: inline-flex;
   align-items: center;
@@ -75,9 +74,9 @@ const pageLabel = usePageLabel()
   max-width: 100%;
   height: 30px;
   padding: 0 10px 0 8px;
-  border-radius: 9px;
-  border: 1px solid var(--nw-border, #e5e7eb);
-  background: var(--nw-bg-info-panel, #f0f2f5);
+  border-radius: var(--nw-radius-sm);
+  border: 1px solid var(--nw-border);
+  background: var(--nw-bg-elevated);
   color: var(--nw-text-primary, #1f2329);
   font-size: 12.5px;
   transition: background 150ms;
@@ -94,8 +93,8 @@ const pageLabel = usePageLabel()
 @media (hover: none) { .quote-chip-remove { opacity: 1; } }
 .quote-chip-remove:hover { color: var(--nw-danger); }
 .quote-chip.pinned {
-  border-color: color-mix(in srgb, var(--nw-primary) 35%, var(--nw-border));
-  background: var(--nw-glass-active-bg, rgba(47, 107, 255, 0.12));
+  border-color: var(--nw-primary);
+  background: var(--nw-bg-elevated);
   color: var(--nw-primary);
   font-weight: 600;
 }

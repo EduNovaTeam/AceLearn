@@ -1,6 +1,6 @@
 <!--
   Learning chat: an optional header row (the conversation tabs), then a scrolling message
-  feed (max 820px column) with the frosted composer dock overlaid at the bottom. Pending
+  feed (max 820px column) with the composer dock overlaid at the bottom. Pending
   quotes and screenshots sit above the composer as attachment chips; the screenshot button
   (desktop app only) sits on the composer's left. Only questions appear here; page
   explanations live in the explanation panel, and the `actions` slot renders under each answer.
@@ -60,7 +60,7 @@
             v-if="showJump"
             circle
             size="small"
-            class="jump-bottom glass-surface"
+            class="jump-bottom"
             data-testid="jump-to-bottom"
             :aria-label="t('chat.jumpToBottom')"
             :title="t('chat.jumpToBottom')"
@@ -322,16 +322,13 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   position: relative;
-  background: linear-gradient(180deg, transparent 0%, var(--nw-bg-base) 38%, var(--nw-bg-base) 100%);
-  -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
-  backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  background: var(--nw-bg-base);
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
-/* Under the tab bar the conversation is the colour of the open tab, so the tab runs down into it. */
-.chat-area.has-header .history { background: var(--nw-bg-base); }
 .history {
+  background: var(--nw-bg-base);
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
@@ -372,21 +369,14 @@ onBeforeUnmount(() => {
   color: var(--nw-text-tertiary);
   white-space: pre-line;
 }
-/* Composer dock: frosted gradient over the thread, opaque at the bottom. */
+/* Opaque up to the first attachment so a scrolled answer cannot show through. */
 .composer-dock {
   position: absolute;
   bottom: 0;
   left: 0;
   right: 0;
   padding: 8px 16px 14px;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--nw-bg-base) 50%, transparent) 0%,
-    color-mix(in srgb, var(--nw-bg-base) 85%, transparent) 40%,
-    var(--nw-bg-base) 75%
-  );
-  -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
-  backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  background: var(--nw-bg-base);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -401,11 +391,9 @@ onBeforeUnmount(() => {
   width: 32px;
   height: 32px;
   transform: translateX(-50%);
-  background: var(--nw-glass-bg, var(--nw-bg-elevated));
-  -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
-  backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  background: var(--nw-bg-elevated);
   border: 1px solid var(--nw-border);
-  box-shadow: 0 4px 14px var(--nw-shadow, rgba(15, 23, 42, 0.12));
+  box-shadow: var(--nw-shadow-raised);
 }
 .jump-enter-active,
 .jump-leave-active { transition: opacity 160ms ease, transform 160ms ease; }

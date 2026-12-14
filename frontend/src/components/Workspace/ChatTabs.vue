@@ -1,8 +1,7 @@
 <!--
   Tab bar at the top of the chat column, on the row of the column's collapse button (a 1px divider
   separates them): one tab per conversation of the session, titled by its first question, then 「+」
-  for a new conversation. Browser-style: the tabs stand on the bar's bottom line and the open tab is
-  the colour of the conversation below, running down into it without a line between them. Tabs that do
+  for a new conversation. Each tab has a separate face, centred in the header. Tabs that do
   not fit scroll sideways (wheel or trackpad) and fade out on the side that has more; 「+」 sits right
   after the last tab and stays pinned at the right edge once the tabs overflow. Closing a tab that has
   questions takes a second click (its questions are deleted); the last tab cannot be closed. A dot
@@ -24,8 +23,8 @@
       <div
         v-for="tab in tabs"
         :key="tab.id"
-        class="chat-tab"
-        :class="{ active: tab.id === activeId, confirming: confirmingId === tab.id }"
+        class="chat-tab nw-tab"
+        :class="{ active: tab.id === activeId, disabled, confirming: confirmingId === tab.id }"
         data-testid="chat-tab"
         :data-conversation-id="tab.id"
         @mouseleave="cancelClose(tab.id)"
@@ -158,27 +157,15 @@ onBeforeUnmount(() => observer?.disconnect())
 </script>
 
 <style scoped>
-/* Same height as the explanation column's header; the collapse button (10px + 28px) sits in the left gap.
-   The bottom line is drawn under the tabs, so the open tab covers it and runs into the conversation. */
+/* Share the 48px heading row with the collapse button and leave room for the tab shadows. */
 .chat-tabs {
-  position: relative;
   display: flex;
   flex: 0 0 48px;
-  align-items: flex-end;
+  align-items: center;
   gap: 4px;
-  height: 48px;
   min-width: 0;
   padding: 0 10px 0 46px;
-  background: color-mix(in srgb, var(--nw-text-primary) 5%, var(--nw-bg-base));
-}
-.chat-tabs::after {
-  content: '';
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 1px;
-  background: var(--nw-border-soft);
+  border-bottom: 1px solid var(--nw-border-soft);
 }
 .chat-tabs-divider {
   flex: 0 0 auto;
@@ -193,11 +180,11 @@ onBeforeUnmount(() => observer?.disconnect())
   --fade-start: 0px;
   --fade-end: 0px;
   position: relative;
-  z-index: 1;
   display: flex;
   flex: 0 1 auto;
-  align-items: flex-end;
-  gap: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 4px;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -213,32 +200,9 @@ onBeforeUnmount(() => observer?.disconnect())
   flex: 0 0 auto;
   align-items: center;
   max-width: 168px;
-  height: 36px;
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: 10px 10px 0 0;
-  color: var(--nw-text-secondary);
-  transition: background 150ms, color 150ms;
+  height: 34px;
 }
-/* Thin separators between neighbouring background tabs, as in a browser. */
-.chat-tab:not(.active) + .chat-tab:not(.active)::before {
-  content: '';
-  position: absolute;
-  top: 10px;
-  bottom: 10px;
-  left: -1px;
-  width: 1px;
-  background: var(--nw-border);
-}
-.chat-tab:not(.active):hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); color: var(--nw-text-primary); }
-.chat-tab:hover::before,
-.chat-tab:hover + .chat-tab::before { opacity: 0; }
-.chat-tab.active {
-  z-index: 1;
-  border-color: var(--nw-border-soft);
-  background: var(--nw-bg-base);
-  color: var(--nw-text-primary);
-}
+.chat-tab:not(.active):not(:hover) { color: var(--nw-text-secondary); }
 .chat-tab-main {
   display: flex;
   align-items: center;
@@ -255,8 +219,6 @@ onBeforeUnmount(() => observer?.disconnect())
   cursor: pointer;
 }
 .chat-tab.active .chat-tab-main { font-weight: 600; }
-.chat-tab-main:focus-visible,
-.chat-tab-close:focus-visible { outline: 2px solid var(--nw-primary); outline-offset: -2px; }
 .chat-tab-title {
   min-width: 0;
   overflow: hidden;
@@ -283,16 +245,16 @@ onBeforeUnmount(() => observer?.disconnect())
   margin: 0 5px 0 -4px;
   padding: 0;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--nw-radius-xs);
   background: transparent;
-  color: var(--nw-text-tertiary);
+  color: var(--nw-text-secondary);
   cursor: pointer;
 }
 .chat-tab:hover .chat-tab-close,
 .chat-tab.active .chat-tab-close,
 .chat-tab:focus-within .chat-tab-close,
 .chat-tab.confirming .chat-tab-close { opacity: 1; }
-.chat-tab-close:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.08)); color: var(--nw-text-primary); }
+.chat-tab-close:hover { background: var(--nw-bg-hover); color: var(--nw-text-primary); }
 .chat-tab.confirming .chat-tab-close { color: var(--nw-danger); }
 .chat-tab-new {
   flex: 0 0 auto;
@@ -300,7 +262,6 @@ onBeforeUnmount(() => observer?.disconnect())
 }
 @keyframes chat-tab-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) {
-  .chat-tab,
   .chat-tab-busy { transition: none; animation: none; }
 }
 </style>

@@ -1,12 +1,12 @@
 <!--
-  Capsule chat input on Naive UI controls: one pill row [leading][textarea][send] that switches to the stacked
+  Chat input on Naive UI controls: one row [leading][textarea][send] that switches to the stacked
   two-row layout when the text wraps or the panel is narrow (text on top, leading and send below). Enter sends,
   Shift+Enter inserts a newline, IME composition never sends; while an answer streams the send button becomes the
   stop button. No file attachments (no add button, no file drop): quotes come from the preview and the explanation,
   and the `leading` slot holds the screenshot button.
 -->
 <template>
-  <div ref="composerRef" class="composer glass-surface" :class="{ stacked: isStacked, 'has-leading': !!$slots.leading }">
+  <div ref="composerRef" class="composer nw-field" :class="{ stacked: isStacked, 'has-leading': !!$slots.leading }">
     <div v-if="$slots.leading" class="leading">
       <slot name="leading" />
     </div>
@@ -162,7 +162,6 @@ defineExpose({ focus })
 </script>
 
 <style scoped>
-/* Chat composer capsule (glass pill, 999px radius; stacked = 18px two-row grid). */
 .composer {
   --composer-inline-left: 16px;
   --composer-inline-right: 8px;
@@ -170,24 +169,15 @@ defineExpose({ focus })
   align-items: center;
   gap: 8px;
   position: relative;
-  background: var(--nw-glass-bg, var(--nw-composer-bg));
-  -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
-  backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
-  border: 1px solid var(--nw-border);
-  border-radius: 999px;
   padding: 6px var(--composer-inline-right) 6px var(--composer-inline-left);
   width: 100%;
-  box-shadow: var(--nw-composer-shadow);
-  transition: border-radius 200ms ease, padding 200ms ease;
 }
-.composer:focus-within { border-color: var(--nw-primary); }
 .composer.has-leading { --composer-inline-left: 8px; }
 .composer.stacked {
   display: grid;
   grid-template-columns: auto 1fr auto;
   grid-template-rows: auto auto;
   align-items: center;
-  border-radius: 18px;
   padding: 10px 12px;
   row-gap: 6px;
   column-gap: 8px;
