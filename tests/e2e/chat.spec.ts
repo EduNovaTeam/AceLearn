@@ -267,7 +267,8 @@ test('a new answer is brought to the top of the feed from its start and stays th
   expect(Math.abs(await answerTop(1))).toBeLessThan(16);
   // One backdrop covers both the input and the pending attachments as answers scroll underneath.
   const dock = page.locator('.composer-dock');
-  await expect(dock).toHaveCSS('background-image', /linear-gradient\(.*rgba\(/);
+  // Chrome may serialize a translucent color-mix() stop as color(srgb … / alpha) or rgba(…).
+  await expect(dock).toHaveCSS('background-image', /^linear-gradient\((?:color\(srgb [^)]* \/ |rgba\([^)]*, )0\.\d+\)/);
   await expect(dock).toHaveCSS('backdrop-filter', /blur\([1-9]/);
   await expect(dock.locator('.composer')).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
 
