@@ -1,5 +1,5 @@
 /**
- * POST /api/chat：讲解（单次直连）与提问（AI SDK 工具循环，最多两次模型请求）。
+ * POST /api/chat：讲解（单次直连）与提问（AI SDK 工具循环，最后一轮只回答）。
  * 客户端断开时通过 request.signal / 响应 close 中止上游请求。
  */
 import {
@@ -173,8 +173,10 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     });
 
     const memoryEnabled = settings.capabilities.memory;
-    // 联网搜索只在提问、本轮模型支持工具调用，且总开关与所选服务的 API Key 都就绪时作为工具提供。
-    const searchOffered = payload.kind === 'question' && model.toolCalls && searchAvailable(settings.search);
+    // 本次提问沿用同一份预算。只有一轮时走无工具路径，直接附带邻页文字。
+    const { maxAgentRounds } = settings.chat;
+    const toolCalls = model.toolCalls && maxAgentRounds > 1;
+    const searchOffered = payload.kind === 'question' && toolCalls && searchAvailable(settings.search);
     // Only questions are learning events; 「讲解本页」 clicks say nothing about the learner.
     if (memoryEnabled && payload.kind === 'question') {
       try {
@@ -208,7 +210,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
       language,
       capabilities: {
         imageInput: model.imageInput,
-        toolCalls: model.toolCalls,
+        toolCalls,
         contextCompaction: settings.capabilities.contextCompaction,
         memory: memoryEnabled,
         personalization: settings.capabilities.personalization,
@@ -237,7 +239,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     const activeModel = createLanguageModel(model);
     // 界面圆环用：最后一次模型请求的上下文占用，不是累计用量（累计用量仍由 settleAnswer 校准）。
     const budgets = createContextBudgetReporter(model.contextWindowTokens);
-    const pageImages = payload.kind === 'question' && model.imageInput && model.toolCalls && payload.supportsPageImages
+    const pageImages = payload.kind === 'question' && model.imageInput && toolCalls && payload.supportsPageImages
       && (settings.chat.imagesBefore > 0 || settings.chat.imagesAfter > 0)
       ? pageImageRegistry.createTurn(payload.requestId, signal) : undefined;
 
@@ -320,7 +322,6 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
       budgetTokens: readPagesBudget(prepared),
       images: pageImages ? { before: settings.chat.imagesBefore, after: settings.chat.imagesAfter, turn: pageImages } : undefined,
     };
-    const toolCalls = model.toolCalls;
     const memoryTools = createMemoryTools({ db, callId: payload.requestId, chatSessionId: payload.sessionId });
     const tools = toolCalls
       ? {
@@ -354,11 +355,12 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
         prepareStep: ({ messages: stepMessages, stepNumber }) => {
           const nextMessages = stepNumber > 0 && pageImages ? pageImages.withImages(stepMessages) : stepMessages;
           budgets.prompt(system, nextMessages);
-          // 图片是真实 user 多模态块，不依赖兼容 provider 的工具内容序列化。
-          return tools && stepNumber > 0 ? { activeTools: [], messages: nextMessages } : {};
+          // 中间轮仍可读页和调用其他工具；最后一轮只用已有结果回答。
+          if (stepNumber + 1 >= maxAgentRounds) return { activeTools: [], messages: nextMessages };
+          return { messages: nextMessages };
         },
         onStepEnd: step => budgets.step(step.usage, step.content.filter(part => part.type !== 'tool-result'), step.request.body),
-        ...(tools ? { tools, stopWhen: isStepCount(2) } : {}),
+        ...(tools ? { tools, stopWhen: isStepCount(maxAgentRounds) } : {}),
         ...modelRequestOptions(model),
       });
     } catch (cause) {

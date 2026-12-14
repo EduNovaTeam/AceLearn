@@ -25,6 +25,7 @@ export const CHAT_LIMITS = {
   contextPages: { min: 0, max: 20 },
   screenshots: { min: 1, max: 10 },
   quotes: { min: 1, max: 20 },
+  agentRounds: { min: 1, max: 10 },
 } as const;
 
 export interface ChatSettings {
@@ -39,9 +40,11 @@ export interface ChatSettings {
   maxScreenshots: number;
   /** 每个问题最多附带的引用条数。 */
   maxQuotes: number;
+  /** 每次提问的模型调用轮数，包含最后一轮直接回答。 */
+  maxAgentRounds: number;
 }
 
-export const DEFAULT_CHAT_SETTINGS: ChatSettings = { pagesBefore: 5, pagesAfter: 5, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 4 };
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = { pagesBefore: 5, pagesAfter: 5, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 4, maxAgentRounds: 2 };
 
 /**
  * 「设置 → 阅读」：学习区显示哪些栏、Markdown 文档按几级标题划分（frontend/src/lib/learning/reading-settings.js 与之一致），
@@ -213,6 +216,7 @@ const patchSchema = z.object({
     imagesAfter: z.number().int().nonnegative(),
     maxScreenshots: chatNumber(CHAT_LIMITS.screenshots, '每个问题的截图上限必须是 1 到 10 之间的整数。'),
     maxQuotes: chatNumber(CHAT_LIMITS.quotes, '每个问题的引用上限必须是 1 到 20 之间的整数。'),
+    maxAgentRounds: chatNumber(CHAT_LIMITS.agentRounds, 'Agent 最大调用轮数必须是 1 到 10 之间的整数。'),
   }).partial().strict().optional(),
   reading: z.object({
     showExplanation: z.boolean('显示讲解栏必须是布尔值。'),
@@ -308,6 +312,7 @@ function normalizeChat(raw: Record<string, unknown>): ChatSettings {
     imagesAfter: imageRange(raw['imagesAfter'], pagesAfter),
     maxScreenshots: chatValue(raw, 'maxScreenshots', CHAT_LIMITS.screenshots),
     maxQuotes: chatValue(raw, 'maxQuotes', CHAT_LIMITS.quotes),
+    maxAgentRounds: chatValue(raw, 'maxAgentRounds', CHAT_LIMITS.agentRounds),
   };
 }
 

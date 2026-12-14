@@ -254,6 +254,7 @@ describe('UserSettingsModal', () => {
       .map(input => [input.attributes('data-testid'), input]))
     expect(Object.keys(numbers)).toEqual([
       'settings-chat-pagesBefore', 'settings-chat-pagesAfter', 'settings-chat-imagesBefore', 'settings-chat-imagesAfter', 'settings-chat-maxScreenshots', 'settings-chat-maxQuotes',
+      'settings-chat-maxAgentRounds',
     ])
     expect(numbers['settings-chat-pagesBefore'].props()).toMatchObject({ value: 2, min: 0, max: 20 })
     expect(numbers['settings-chat-pagesAfter'].props('value')).toBe(7)
@@ -261,6 +262,7 @@ describe('UserSettingsModal', () => {
     expect(numbers['settings-chat-imagesAfter'].props()).toMatchObject({ value: 0, min: 0, max: 7 })
     expect(numbers['settings-chat-maxScreenshots'].props()).toMatchObject({ value: 3, min: 1, max: 10 })
     expect(numbers['settings-chat-maxQuotes'].props()).toMatchObject({ value: 4, min: 1, max: 20 })
+    expect(numbers['settings-chat-maxAgentRounds'].props()).toMatchObject({ value: 2, min: 1, max: 10 })
 
     numbers['settings-chat-maxQuotes'].vm.$emit('update:value', 6)
     await flushPromises()

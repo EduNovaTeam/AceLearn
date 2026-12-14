@@ -882,11 +882,12 @@ const reasoningOptions = computed(() => [
   { value: 'high', label: t('settings.model.reasoning.high') },
 ])
 
-// ── 对话 (courseware context range, screenshot and quote limits; saved on change) ──
+// ── 对话 (saved on change) ──
 const chat = computed(() => chatSettings(settings.value))
 const chatLimitFields = [
   { key: 'maxScreenshots', range: CHAT_LIMITS.screenshots },
   { key: 'maxQuotes', range: CHAT_LIMITS.quotes },
+  { key: 'maxAgentRounds', range: CHAT_LIMITS.agentRounds },
 ]
 
 async function saveChat(key, value) {

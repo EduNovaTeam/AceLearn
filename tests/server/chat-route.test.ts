@@ -320,7 +320,7 @@ describe('POST /api/chat', () => {
     await vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({ role: 'assistant', status: 'stopped' }));
   });
 
-  it('answers questions through at most two model requests and the second request offers no tools', async () => {
+  it('defaults to two model rounds and offers no tools in the last one', async () => {
     stub = await startModelStub((_body, index, res) => {
       if (index === 0) {
         writeSse(res, [
@@ -357,6 +357,41 @@ describe('POST /api/chat', () => {
       { role: 'user', status: 'done', text: '本页是什么？', kind: 'question', page: 2, requestId: 'req' },
       { role: 'assistant', status: 'done', text: '答案', kind: 'question', page: 2, requestId: 'req' },
     ]));
+  });
+
+  it.each([3, 10])('offers tools through the penultimate round and answers by round %i', async maxAgentRounds => {
+    stub = await startModelStub((body, index, res) => {
+      if (body.tools && index < maxAgentRounds) {
+        writeSse(res, [toolCallChunk('read_pages', { pages: [index === 0 ? 1 : 3] }, 0, `page_${index}`), chunk({}, 'tool_calls'), DONE]);
+      } else {
+        writeSse(res, [textChunk('结合两页作答'), chunk({}, 'stop'), DONE]);
+      }
+    });
+    await configure(stub.url);
+    server.settings.patch({ chat: { maxAgentRounds } });
+    expect(await (await chat(payload())).text()).toContain('结合两页作答');
+    expect(stub.requests).toHaveLength(maxAgentRounds);
+    for (let i = 0; i < maxAgentRounds - 1; i++) {
+      expect(requestBody(i).tools?.map(tool => tool.function.name)).toEqual(['read_pages']);
+    }
+    const last = requestBody(maxAgentRounds - 1);
+    expect(last.tools).toBeUndefined();
+    const results = last.messages?.filter(message => message.role === 'tool');
+    expect(JSON.stringify(results)).toContain('第一页');
+    expect(JSON.stringify(results)).toContain('第三页');
+  });
+
+  it('applies the next question’s limit without restarting and stops early when no tool is needed', async () => {
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('直接作答'), chunk({}, 'stop'), DONE]));
+    await configure(stub.url);
+    server.settings.patch({ chat: { maxAgentRounds: 1 } });
+    expect(await (await chat(payload())).text()).toContain('直接作答');
+    expect(requestBody(0).tools).toBeUndefined();
+    expect(JSON.stringify(requestBody(0).messages)).toContain('第一页');
+    server.settings.patch({ chat: { maxAgentRounds: 5 } });
+    expect(await (await chat(payload({ requestId: 'next-question' }))).text()).toContain('直接作答');
+    expect(requestBody(1).tools?.map(tool => tool.function.name)).toEqual(['read_pages']);
+    expect(stub.requests).toHaveLength(2);
   });
 
   it('limits read_pages to the courseware range from 「设置 → 对话」', async () => {

@@ -78,6 +78,7 @@ export const EXACT = {
   '聚焦页之后的页数必须是 0 到 20 之间的整数。': 'Pages after the focused page must be a whole number from 0 to 20.',
   '每个问题的截图上限必须是 1 到 10 之间的整数。': 'The screenshot limit per question must be a whole number from 1 to 10.',
   '每个问题的引用上限必须是 1 到 20 之间的整数。': 'The quote limit per question must be a whole number from 1 to 20.',
+  'Agent 最大调用轮数必须是 1 到 10 之间的整数。': 'The Agent round limit must be a whole number from 1 to 10.',
   '画像条目不存在。': 'Profile entry not found.',
   '不支持的画像条目状态。': 'Unsupported profile entry status.',
   '没有可更新的内容。': 'Nothing to update.',

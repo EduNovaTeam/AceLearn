@@ -87,7 +87,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - The chat column has tabs at the top: each tab is a separate conversation, named after its first question. **+** opens a new one; when the tabs do not fit they scroll sideways. Drag a tab or press Alt + Left/Right on a focused tab to reorder conversations. Each courseware session remembers its own order. The model sees only the open tab's questions (explanations are shared by all tabs), and different tabs can answer at the same time. Closing a tab with questions takes a second click and deletes them
 - Select text in the preview or in an explanation and click **Quote**; the quotes are sent with the question (4 by default, see **Settings → Chat**)
 - The screenshot button on the left of the input box dims the learning area: drag to frame any part of it (the preview, an explanation, the chat) and confirm; the screenshots go with the question as images (3 per question by default, see **Settings → Chat**). The button is disabled when the question model does not accept images
-- When the model needs more context it can read the text of the pages before and after the current one through a tool call (5 on each side by default, see **Settings → Chat**), with at most two model requests per question
+- When the model needs more context it can read the text of the pages before and after the current one through a tool call (5 on each side by default, see **Settings → Chat**), with an adjustable limit of 2 Agent rounds per question by default
 - With a thinking model, the reasoning is saved with the answer and shown collapsed above it as **Reasoning**. While the model calls a tool (reading nearby pages, searching the web, learning memory) the row shows what it is doing (for example **Reading page 1, page 3** or **Web search: … · Bocha · 5 results**), and expanding it lists each call in order between the reasoning passages, with clickable web-search results
 - Long conversations are compacted: older turns are summarized once the history exceeds its budget, and the latest turns stay verbatim
 - Copy the original text of a question or answer. Editing opens a full-width input with the original quotes and screenshots in the same order as the sent message; the attachment row scrolls horizontally when it does not fit. Add new ones or hover to remove them, then cancel or resend. The fixed page reference stays in place and cannot be removed. The original question and its continuation remain on the old branch; use `< n/m >` below the question to switch. Switching does not call a model, and subsequent questions use only the selected branch.
@@ -232,7 +232,7 @@ Under **Feature models**, each feature can pick a model from a dropdown. Every f
 
 ### Chat
 
-**Settings → Chat** controls what goes along with each question:
+**Settings → Chat** controls the context and limits for each question:
 
 | Setting | Default | Range |
 | --- | --- | --- |
@@ -240,6 +240,9 @@ Under **Feature models**, each feature can pick a model from a dropdown. Every f
 | Courseware image range (pages before / after the focused page) | 0 / 0 | 0 to the corresponding courseware-context limit |
 | Screenshots per question | 3 | 1–10 |
 | Quotes per question | 4 | 1–20 |
+| Maximum Agent rounds | 2 | 1–10 |
+
+Each model call counts as one round and can request multiple tools. The last round is reserved for the answer, but the model can finish earlier. At 1, nearby page text is included directly and no tools are offered. Changes apply to the next question, not to **Explain this page** or continuations of truncated answers.
 
 **Explain this page** always uses 5 pages on each side. Screenshots are sent as images; some model APIs limit the number of images per request.
 

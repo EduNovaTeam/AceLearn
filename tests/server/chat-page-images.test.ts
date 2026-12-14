@@ -118,6 +118,33 @@ describe('lazy images on the actual OpenAI-compatible wire', () => {
     }
   });
 
+  it('forwards page images on intermediate and final rounds without recapturing or duplicating them', async () => {
+    vi.stubEnv('AGENT_READ_PAGES_TOKEN_BUDGET', '50000');
+    stub = await startModelStub((_body, index, res) => {
+      writeSse(res, index < 2
+        ? [toolCallChunk('read_pages', { pages: index ? [1, 3] : [1] }, 0, `read_${index}`), chunk({}, 'tool_calls'), DONE]
+        : [textChunk('Complete'), chunk({}, 'stop'), DONE]);
+    });
+    server.settings.patch({
+      models: [{ ...DEFAULT_MODEL, baseUrl: stub.url, apiKey: 'test', model: 'test', imageInput: true }],
+      chat: { imagesBefore: 1, imagesAfter: 1, maxAgentRounds: 3 },
+    });
+    const pages: number[] = [];
+    await consume(await request(), async frame => {
+      if (frame.type !== 'data-page-image-request') return;
+      const { id, pageNumber } = frame.data!;
+      pages.push(pageNumber);
+      const response = await server.app.request(`/api/chat/page-images/${id}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+        body: JSON.stringify({ image: pageNumber === 1 ? png : jpeg }),
+      });
+      expect(response.status).toBe(200);
+    });
+    expect(pages).toEqual([1, 3]);
+    expect(images(1)).toEqual([png, png]);
+    expect(images(2)).toEqual([png, png, jpeg]);
+  });
+
   it.each([
     { name: 'no vision', vision: false, capability: true, before: 1, after: 1 },
     { name: 'legacy renderer', vision: true, capability: undefined, before: 1, after: 1 },

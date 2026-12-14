@@ -7,7 +7,7 @@ type ProviderRequest = {
   tools?: { function?: { name?: string; description?: string } }[];
 };
 
-const DEFAULT_CHAT = { pagesBefore: 5, pagesAfter: 5, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 4 };
+const DEFAULT_CHAT = { pagesBefore: 5, pagesAfter: 5, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 4, maxAgentRounds: 2 };
 
 async function providerRequests(page: Page): Promise<ProviderRequest[]> {
   return (await (await page.request.get('http://127.0.0.1:4010/state')).json()).requests;
@@ -223,12 +223,13 @@ test('「设置 → 对话」 sets the courseware range sent with a question, an
   }
   await expect(field('maxScreenshots')).toHaveValue('3');
   await expect(field('maxQuotes')).toHaveValue('4');
+  await expect(field('maxAgentRounds')).toHaveValue('2');
 
-  for (const [key, value] of [['pagesBefore', '0'], ['pagesAfter', '1'], ['maxScreenshots', '6'], ['maxQuotes', '10']]) {
+  for (const [key, value] of [['pagesBefore', '0'], ['pagesAfter', '1'], ['maxScreenshots', '6'], ['maxQuotes', '10'], ['maxAgentRounds', '3']]) {
     await field(key).fill(value);
     await field(key).blur();
   }
-  await expect.poll(() => chatSettings(page)).toEqual({ pagesBefore: 0, pagesAfter: 1, imagesBefore: 0, imagesAfter: 1, maxScreenshots: 6, maxQuotes: 10 });
+  await expect.poll(() => chatSettings(page)).toEqual({ pagesBefore: 0, pagesAfter: 1, imagesBefore: 0, imagesAfter: 1, maxScreenshots: 6, maxQuotes: 10, maxAgentRounds: 3 });
   await expect(field('imagesBefore')).toHaveValue('0');
   await expect(field('imagesAfter')).toHaveValue('1');
   await page.keyboard.press('Escape');
@@ -246,6 +247,7 @@ test('「设置 → 对话」 sets the courseware range sent with a question, an
   await expect(field('imagesBefore')).toHaveValue('0');
   await expect(field('imagesAfter')).toHaveValue('1');
   await expect(field('maxQuotes')).toHaveValue('10');
+  await expect(field('maxAgentRounds')).toHaveValue('3');
 });
 
 for (const imagesAfter of [0, 2]) {

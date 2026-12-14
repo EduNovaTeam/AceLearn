@@ -107,6 +107,8 @@ const messages = {
     'settings.chat.maxScreenshotsHelp': '对话输入框左侧「截图」每个问题最多可附的张数；截图随问题作为图片发给模型，部分模型接口限制单次图片数量',
     'settings.chat.maxQuotes': '每个问题最多引用',
     'settings.chat.maxQuotesHelp': '从预览或讲解中选中文字引用到问题里的最多条数，超出时替换最早的一条',
+    'settings.chat.maxAgentRounds': 'Agent 最大调用轮数',
+    'settings.chat.maxAgentRoundsHelp': '每次提问最多调用模型的轮数（1～10，默认 2）。最后一轮只回答，不调用工具；设为 1 时直接回答。',
 
     'settings.tabs.reading': '阅读',
     'settings.reading.showExplanation': '显示讲解栏',
@@ -325,6 +327,8 @@ const messages = {
     'settings.chat.maxScreenshotsHelp': 'How many screenshots the composer’s screenshot button can attach to one question; they are sent to the model as images, and some APIs limit the images per request',
     'settings.chat.maxQuotes': 'Quotes per question',
     'settings.chat.maxQuotesHelp': 'How many selections from the preview or the explanation one question can quote; adding more replaces the oldest',
+    'settings.chat.maxAgentRounds': 'Maximum Agent rounds',
+    'settings.chat.maxAgentRoundsHelp': 'Model calls per question (1–10, default 2). The last round is for the answer only. Set to 1 to answer without tools.',
 
     'settings.tabs.reading': 'Reading',
     'settings.reading.showExplanation': 'Show the explanation column',

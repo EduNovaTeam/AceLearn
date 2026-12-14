@@ -106,7 +106,7 @@ export class PageImageTurn {
     return promise;
   }
 
-  /** The compatible provider serializes tool results as text; real images must be user image parts. */
+  /** The SDK retains the messages from each step. Only append newly captured user image parts. */
   withImages(messages: ModelMessage[]): ModelMessage[] {
     if (!this.images.size) return messages;
     const content: Array<{ type: 'text'; text: string } | { type: 'file'; data: string; mediaType: string }> = [];
@@ -114,6 +114,7 @@ export class PageImageTurn {
       content.push({ type: 'text', text: `read_pages — page ${page}` },
         { type: 'file', data: image, mediaType: image.startsWith('data:image/jpeg;') ? 'image/jpeg' : 'image/png' });
     }
+    this.images.clear();
     return [...messages, { role: 'user', content }];
   }
 

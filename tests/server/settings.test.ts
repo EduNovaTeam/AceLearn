@@ -45,7 +45,7 @@ describe('app settings v2', () => {
         memoryExtract: 'default', memoryConsolidate: 'default', translate: 'default',
       },
       capabilities: { contextCompaction: true, memory: true, personalization: true },
-      chat: { pagesBefore: 5, pagesAfter: 5, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 4 },
+      chat: { pagesBefore: 5, pagesAfter: 5, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 4, maxAgentRounds: 2 },
       reading: {
         showExplanation: true, showChat: true, markdownHeadingDepth: 3, restoreLastSession: false, themedDocuments: false,
         filterFormula: true,
@@ -131,12 +131,13 @@ describe('app settings v2', () => {
     expect(FRONTEND_CHAT_DEFAULTS).toEqual(DEFAULT_CHAT_SETTINGS);
     const patched = await put({ chat: { pagesBefore: 0, pagesAfter: 20, maxScreenshots: 10 } });
     expect(patched.status).toBe(200);
-    const stored = { pagesBefore: 0, pagesAfter: 20, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 10, maxQuotes: 4 };
+    const stored = { pagesBefore: 0, pagesAfter: 20, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 10, maxQuotes: 4, maxAgentRounds: 2 };
     expect((await patched.json() as SettingsResponse).settings.chat).toEqual(stored);
 
     for (const chat of [
       { pagesBefore: -1 }, { pagesAfter: 21 }, { maxScreenshots: 0 }, { maxScreenshots: 11 },
       { maxQuotes: 21 }, { maxQuotes: 2.5 }, { maxQuotes: '3' }, { other: 1 },
+      { maxAgentRounds: 0 }, { maxAgentRounds: 11 }, { maxAgentRounds: 1.5 }, { maxAgentRounds: '2' },
     ]) {
       expect((await put({ chat })).status).toBe(400);
     }
@@ -149,7 +150,8 @@ describe('app settings v2', () => {
   it('repairs stored chat settings that are missing or out of range with the defaults', () => {
     expect(normalizeSettings({}).chat).toEqual(DEFAULT_CHAT_SETTINGS);
     expect(normalizeSettings({ chat: { pagesBefore: 50, pagesAfter: 3, maxScreenshots: 'x', maxQuotes: 20 } }).chat)
-      .toEqual({ pagesBefore: 5, pagesAfter: 3, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 20 });
+      .toEqual({ pagesBefore: 5, pagesAfter: 3, imagesBefore: 0, imagesAfter: 0, maxScreenshots: 3, maxQuotes: 20, maxAgentRounds: 2 });
+    expect(normalizeSettings({ chat: { maxAgentRounds: 0 } }).chat.maxAgentRounds).toBe(2);
   });
 
   it('clamps image ranges to merged text ranges and clamps again when text ranges shrink', async () => {
