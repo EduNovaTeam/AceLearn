@@ -223,13 +223,14 @@ onBeforeUnmount(() => {
   top: 14px;
   left: 50%;
   padding: 5px 12px;
-  border-radius: 999px;
+  border: 1px solid var(--nw-border);
+  border-radius: var(--nw-radius-sm);
   background: var(--nw-bg-elevated);
   color: var(--nw-text-secondary);
   font-size: 12px;
   white-space: nowrap;
   transform: translateX(-50%);
-  box-shadow: var(--nw-canvas-shadow);
+  box-shadow: var(--nw-shadow-raised);
   pointer-events: none;
 }
 .region-shot-box {
@@ -245,7 +246,7 @@ onBeforeUnmount(() => {
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--nw-primary);
-  color: #fff;
+  color: var(--nw-primary-fg);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -270,7 +271,7 @@ onBeforeUnmount(() => {
   --n-border-pressed: 1px solid var(--nw-border-strong) !important;
   --n-border-focus: 1px solid var(--nw-border-strong) !important;
   border: 1px solid var(--nw-border) !important;
-  box-shadow: var(--nw-canvas-shadow);
+  box-shadow: var(--nw-shadow-raised);
 }
 .region-shot-cancel:hover,
 .region-shot-cancel:focus,

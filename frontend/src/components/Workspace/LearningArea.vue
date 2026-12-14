@@ -119,7 +119,7 @@
       @pointerdown.prevent
       @mousedown.prevent
     >
-      <n-button size="small" type="primary" round data-testid="quote-selection" @click="selection.confirm">
+      <n-button size="small" type="primary" data-testid="quote-selection" @click="selection.confirm">
         <template #icon><n-icon :component="ChatbubbleEllipsesOutline" /></template>
         {{ t('chat.quoteSelection') }}
       </n-button>
@@ -566,7 +566,7 @@ onBeforeUnmount(() => {
   z-index: 40;
   animation: quote-action-in 120ms ease-out both;
 }
-.quote-action .n-button { box-shadow: 0 6px 16px var(--nw-shadow, rgba(15, 23, 42, 0.16)); }
+.quote-action .n-button { box-shadow: var(--nw-shadow-raised); }
 @keyframes quote-action-in { from { opacity: 0; transform: translateX(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .quote-action { animation: none; }

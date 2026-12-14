@@ -158,8 +158,8 @@ function onResizeKey(event) {
   background: var(--nw-bg-base);
   transition: width 260ms cubic-bezier(.4, 0, .2, 1);
 }
-.side-left { border-right: 1px solid var(--nw-border); }
-.side-right { border-left: 1px solid var(--nw-border); }
+.side-left { border-right: 1px solid var(--nw-border-soft); }
+.side-right { border-left: 1px solid var(--nw-border-soft); }
 .side-slot.resizing { transition: none; user-select: none; }
 .side-slot.retracted { border-width: 0; }
 .side-clip { position: absolute; inset: 0; overflow: hidden; }
@@ -234,6 +234,7 @@ function onResizeKey(event) {
 .panel-resize-zone:focus-visible .panel-resize-handle,
 .side-slot.resizing .panel-resize-handle { opacity: 1; }
 .panel-resize-zone:focus-visible { outline: none; }
+.panel-resize-zone:focus-visible .panel-resize-handle { background: var(--nw-primary); }
 /* The collapsed strip: the expand button at the top, where the collapse button was. */
 .side-collapsed-rail {
   position: absolute;
@@ -250,7 +251,7 @@ function onResizeKey(event) {
   width: 28px;
   height: 28px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: var(--nw-radius-xs);
   animation: side-rail-in 200ms 120ms ease both;
 }
 .side-rail-badge {

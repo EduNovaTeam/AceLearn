@@ -46,6 +46,12 @@ test('the session shows explanation, preview and chat as split columns; pages fi
   await expect(page.locator('.doc-preview-pane')).not.toContainText('预览.pdf');
   await expect(page.getByTestId('document-zoom')).toHaveText('100%');
   await expect(page.getByTestId('page-explanation')).toHaveAttribute('data-page', '1');
+  // Scrolling a rendered page beneath a control should never change its face.
+  for (const control of [page.locator('.doc-zoom-bubble'), page.getByTestId('page-indicator'), page.getByTestId('translate-control')]) {
+    await expect(control).toHaveCSS('background-color', /^rgb\(/);
+    await expect(control).toHaveCSS('backdrop-filter', 'none');
+    await expect(control).not.toHaveCSS('box-shadow', 'none');
+  }
 
   await expect(page.locator('.pdf-page')).toHaveCount(3);
   const state = await previewState(page);

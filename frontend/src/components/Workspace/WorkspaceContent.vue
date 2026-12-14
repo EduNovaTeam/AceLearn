@@ -62,8 +62,9 @@ const alert = computed(() => props.app.error || snapshot.value?.error || '')
   max-width: calc(100% - 24px);
   padding: 8px 12px;
   border: 1px solid var(--nw-border);
-  border-radius: 8px;
-  background: var(--nw-bg-base);
+  border-radius: var(--nw-radius-sm);
+  background: var(--nw-bg-elevated);
+  box-shadow: var(--nw-shadow-raised);
   color: var(--nw-text-secondary);
   font-size: 12px;
   pointer-events: none;

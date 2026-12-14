@@ -120,7 +120,6 @@
           <n-button
             size="small"
             type="primary"
-            round
             data-testid="explain-page"
             :disabled="disabled"
             @click="explain(explainSlot.page)"
@@ -133,7 +132,7 @@
       <p v-if="loadError" class="doc-preview-loading" role="alert">{{ loadError }}</p>
       <div v-else-if="!ready" class="doc-preview-loading" role="status"><n-spin :size="28" /></div>
     </div>
-    <div class="doc-zoom-bubble glass-surface" data-preview-control>
+    <div class="doc-zoom-bubble" data-preview-control>
       <n-button
         text
         size="small"
@@ -146,7 +145,7 @@
     </div>
     <div
       v-if="ready && pages.length && !markdown"
-      class="doc-page-bubble glass-surface"
+      class="doc-page-bubble"
       data-preview-control
       data-testid="page-indicator"
       :aria-label="t('preview.pageIndicator')"

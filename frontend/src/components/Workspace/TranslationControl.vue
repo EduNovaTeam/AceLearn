@@ -8,7 +8,7 @@
 -->
 <template>
   <div
-    class="doc-translate-bubble glass-surface"
+    class="doc-translate-bubble"
     :class="{ 'is-active': enabled, 'is-busy': busy && enabled, 'is-disabled': available !== true }"
     data-preview-control
     data-testid="translate-control"
@@ -16,7 +16,7 @@
     <n-tooltip v-if="available === false" placement="top-end">
       <template #trigger>
         <span class="doc-translate-trigger" data-testid="translate-unavailable">
-          <n-button circle type="primary" :bordered="false" disabled class="doc-translate-button" data-testid="translate-toggle" :aria-label="t('translation.toggleOn')">
+          <n-button type="primary" :bordered="false" disabled class="doc-translate-button" data-testid="translate-toggle" :aria-label="t('translation.toggleOn')">
             <template #icon><n-icon :component="LanguageOutline" /></template>
           </n-button>
         </span>
@@ -34,7 +34,6 @@
     >
       <template #trigger>
         <n-button
-          circle
           type="primary"
           :bordered="false"
           class="doc-translate-button"

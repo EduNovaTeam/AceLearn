@@ -63,7 +63,7 @@
       </template>
       <div v-else class="page-explanation-empty" data-testid="explanation-empty">
         <p class="page-explanation-empty-text">{{ t(section ? 'explanation.sectionNone' : 'explanation.none') }}</p>
-        <n-button type="primary" round data-testid="explanation-start" :disabled="disabled" @click="emit('explain', page)">
+        <n-button type="primary" data-testid="explanation-start" :disabled="disabled" @click="emit('explain', page)">
           <template #icon><n-icon :component="SparklesOutline" /></template>
           {{ t(section ? 'explanation.sectionStart' : 'explanation.start') }}
         </n-button>

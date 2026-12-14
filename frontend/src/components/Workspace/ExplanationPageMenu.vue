@@ -16,8 +16,8 @@
     <template #trigger>
       <button
         type="button"
-        class="page-menu-trigger"
-        :class="{ open }"
+        class="page-menu-trigger nw-tab"
+        :class="{ open, active: open }"
         data-testid="explanation-pages"
         aria-haspopup="menu"
         :aria-expanded="open"
@@ -122,14 +122,10 @@ function reveal(page) {
   margin: 0 0 0 -6px;
   padding: 4px 6px;
   border: 0;
-  border-radius: 8px;
-  background: transparent;
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
-.page-menu-trigger:hover,
-.page-menu-trigger.open { background: var(--nw-bg-alt); }
 .page-menu-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .page-menu-arrow { flex: 0 0 auto; color: var(--nw-text-secondary); transition: transform 160ms ease; }
 .page-menu-trigger.open .page-menu-arrow { transform: rotate(180deg); }
@@ -139,10 +135,10 @@ function reveal(page) {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 6px;
-  border: 1px solid var(--nw-border-soft);
-  border-radius: var(--nw-radius-md, 12px);
+  border: 1px solid var(--nw-border);
+  border-radius: var(--nw-radius-md);
   background: var(--nw-bg-elevated);
-  box-shadow: 0 12px 32px var(--nw-shadow, rgba(15, 23, 42, 0.16));
+  box-shadow: var(--nw-shadow-raised);
 }
 .page-menu-row {
   display: flex;
@@ -150,10 +146,15 @@ function reveal(page) {
   gap: 4px;
   min-height: 32px;
   padding-right: 4px;
-  border-radius: 8px;
+  border-radius: var(--nw-radius-sm);
 }
-.page-menu-row:hover { background: var(--nw-bg-alt); }
-.page-menu-row.is-current { background: color-mix(in srgb, var(--nw-primary, #2563eb) 10%, transparent); }
+.page-menu-row + .page-menu-row { margin-top: 2px; }
+.page-menu-row:hover { background: var(--nw-bg-hover); }
+.page-menu-row.is-current {
+  outline: 1px solid var(--nw-primary);
+  outline-offset: -1px;
+  box-shadow: var(--nw-shadow-control);
+}
 .page-menu-label {
   flex: 1 1 auto;
   min-width: 0;

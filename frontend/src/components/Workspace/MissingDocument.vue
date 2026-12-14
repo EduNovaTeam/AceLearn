@@ -13,7 +13,7 @@
       <p v-if="document.filePath" class="doc-missing-path" data-testid="document-missing-path">
         {{ t('preview.missingPath', { path: document.filePath }) }}
       </p>
-      <n-button type="primary" round data-testid="document-relink" :disabled="disabled" @click="input?.click()">
+      <n-button type="primary" data-testid="document-relink" :disabled="disabled" @click="input?.click()">
         <template #icon><n-icon :component="FolderOpenOutline" /></template>
         {{ t('preview.relink') }}
       </n-button>
