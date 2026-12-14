@@ -11,6 +11,34 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/');
 });
 
+test('settings fit the modal body; only overflowing panes scroll, including in short windows', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 740 });
+  await page.getByTestId('sidebar-settings').click();
+  await page.getByTestId('settings-tab-reading').click();
+  const modal = page.getByRole('dialog');
+  const body = modal.locator('.app-modal-body');
+  const detail = body.locator('.settings-detail');
+  const tags = body.locator('.settings-tags');
+  const overflow = (el: HTMLElement) => el.scrollHeight - el.clientHeight;
+  await expect(page.getByTestId('settings-reading-filterFormula')).toBeVisible();
+  for (const pane of [body, tags, detail]) expect(await pane.evaluate(overflow)).toBe(0);
+
+  await page.getByTestId('settings-tab-model').click();
+  await expect.poll(() => detail.evaluate(overflow)).toBeGreaterThan(0);
+  expect(await body.evaluate(overflow)).toBe(0);
+  await page.setViewportSize({ width: 900, height: 430 });
+  await expect.poll(() => tags.evaluate(overflow)).toBeGreaterThan(0);
+  const title = modal.locator('.app-modal-header');
+  const top = (await title.boundingBox())!.y;
+  await detail.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  expect(await detail.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await body.evaluate(overflow)).toBe(0);
+  expect(await body.evaluate(el => el.scrollTop)).toBe(0);
+  expect((await title.boundingBox())!.y).toBeCloseTo(top);
+  await page.getByTestId('settings-tab-memory').click();
+  await expect(page.getByTestId('settings-profile-toggle')).toBeInViewport();
+});
+
 test('formula filter persists and turning it on restores a previously translated formula', async ({ page }) => {
   await uploadDocument(page, { name: 'formulas.md', mimeType: 'text/markdown', buffer: Buffer.from(
     '# Formula protection\n\nx²+y²=1\n\nSet $r^2$ as radius.\n\nPrice $100 for this book.\n',

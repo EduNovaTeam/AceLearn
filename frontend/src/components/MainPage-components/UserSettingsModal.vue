@@ -3,7 +3,8 @@
     :show="show"
     :title="t('settings.title')"
     width="min(760px, 94vw)"
-    max-height="82vh"
+    height="min(640px, 82vh)"
+    max-height="100%"
     body-padding="0"
     @update:show="(v) => emit('update:show', v)"
     @close="emit('close')"
@@ -24,7 +25,7 @@
         </button>
       </aside>
 
-      <section class="settings-detail">
+      <section :key="activeTab" class="settings-detail">
         <div v-if="!settings" class="state-row" role="status">
           {{ loadError ? t('settings.loadFailed') : t('common.loading') }}
         </div>
@@ -1178,10 +1179,11 @@ async function saveCompaction(value) {
 .settings-shell {
   display: grid;
   grid-template-columns: 168px minmax(0, 1fr);
-  height: calc(max(430px, min(640px, 82vh) - 57px));
-  min-height: 430px;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
 }
 .settings-tags {
+  overflow-y: auto;
   border-right: 1px solid var(--nw-border-soft, #eef0f3);
   padding: 12px 8px;
   display: flex;
@@ -1190,7 +1192,7 @@ async function saveCompaction(value) {
   background: color-mix(in srgb, var(--nw-bg-alt) 48%, transparent);
 }
 .settings-tag {
-  height: 36px;
+  flex: 0 0 36px;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1204,7 +1206,6 @@ async function saveCompaction(value) {
 .settings-tag.active { font-weight: 600; }
 .settings-detail {
   min-width: 0;
-  height: 100%;
   overflow: auto;
   padding: 12px 0;
 }
