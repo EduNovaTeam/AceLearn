@@ -22,7 +22,7 @@
 <template>
   <aside
     ref="root"
-    class="sidebar glass-surface"
+    class="sidebar"
     data-testid="app-sidebar"
     :data-position="position"
     :class="[position, { pinned, floating: !pinned, expanded, hidden: !expanded }]"
@@ -44,7 +44,7 @@
 
     <div class="primary-actions">
       <button
-        class="action"
+        class="action nw-tab"
         type="button"
         data-testid="sidebar-new-chat"
         :aria-label="t('nav.newSession')"
@@ -56,7 +56,7 @@
         <span class="action-label">{{ t('nav.newSession') }}</span>
       </button>
       <button
-        class="action"
+        class="action nw-tab"
         type="button"
         data-testid="sidebar-search"
         :aria-label="t('nav.search')"
@@ -87,7 +87,7 @@
 
     <div class="trailing">
       <button
-        class="action settings-action"
+        class="action nw-tab settings-action"
         type="button"
         data-testid="sidebar-settings"
         :aria-label="t('nav.settings')"
@@ -281,21 +281,16 @@ onBeforeUnmount(() => {
   top: 0;
   left: 0;
   z-index: 50;
-  background: var(--nw-glass-bg, rgba(255, 255, 255, 0.62));
-  -webkit-backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
-  backdrop-filter: blur(var(--nw-glass-blur, 10px)) saturate(1.6);
+  background: var(--nw-bg-elevated);
+  box-shadow: var(--nw-shadow-panel);
 }
 .sidebar.left.floating {
   width: 240px;
   height: 100%;
-  box-shadow: 4px 0 16px rgba(0, 0, 0, 0.08);
-  border-right-color: var(--nw-glass-border, rgba(255, 255, 255, 0.72));
 }
 .sidebar.top.floating {
   width: 100vw;
   height: 52px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
-  border-bottom-color: var(--nw-glass-border, rgba(255, 255, 255, 0.72));
 }
 .sidebar.left.hidden { transform: translateX(-100%); opacity: 0; pointer-events: none; }
 .sidebar.top.hidden { transform: translateY(-100%); opacity: 0; pointer-events: none; }
@@ -335,12 +330,6 @@ onBeforeUnmount(() => {
   font-size: 15px;
   font-weight: 600;
 }
-.action:focus-visible,
-.sidebar :deep(.session-tab-main:focus-visible),
-.sidebar :deep(.session-close:focus-visible) {
-  outline: 2px solid var(--nw-primary, #2F6BFF);
-  outline-offset: -2px;
-}
 
 /* ── new session + search ─────────────────────────────────────────────── */
 .primary-actions {
@@ -357,18 +346,13 @@ onBeforeUnmount(() => {
   height: 40px;
   padding: 0 10px;
   border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
   font: inherit;
   font-size: 14px;
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
 }
-.action:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); }
 .action[aria-disabled='true'] { cursor: not-allowed; opacity: 0.6; }
-.action[aria-disabled='true']:hover { background: transparent; }
 .icon-slot {
   display: inline-flex;
   flex: 0 0 24px;
@@ -398,7 +382,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
 }
-.sidebar.top .sessions { overflow: hidden; }
+.sidebar.top .sessions { height: 100%; overflow: hidden; }
 
 /* ── switch + settings (the end of the sidebar) ───────────────────────── */
 .trailing {

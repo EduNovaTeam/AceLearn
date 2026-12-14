@@ -125,10 +125,15 @@ for (const position of ['left', 'top'] as const) {
     await expect(row(2)).not.toHaveClass(/displaced/);
     await expect(row(1)).toHaveClass(/displaced/);
     await expect(row(0).getByTestId('session-close')).toHaveCSS('opacity', '0');
+    // The grabbed tab needs a ring of its own even when pointer input hides keyboard focus.
+    await expect(row(0)).toHaveCSS('outline-width', '2px');
+    await expect(row(0)).not.toHaveCSS('box-shadow', 'none');
+    await expect(row(2)).toHaveCSS('outline-width', '1px');
     expect(await saved()).toEqual(names);
     await page.keyboard.press('Escape');
     await page.mouse.up();
     await expect(page.locator('.session-tab.displaced')).toHaveCount(0);
+    await expect(row(0)).toHaveCSS('box-shadow', 'none');
     expect(await saved()).toEqual(names);
     await move(start);
     await page.mouse.down();
@@ -170,6 +175,12 @@ for (const position of ['left', 'top'] as const) {
     await page.mouse.move(900, 500);
     await expect(close).toHaveCSS('opacity', '0');
     await expect(close).toHaveCSS('pointer-events', 'none');
+    await expect(row).toHaveCSS('outline-width', '1px');
+    const room = await row.evaluate(tab => {
+      const strip = tab.parentElement!.getBoundingClientRect(), face = tab.getBoundingClientRect();
+      return Math.min(face.top - strip.top, strip.bottom - face.bottom);
+    });
+    expect(room).toBeGreaterThanOrEqual(4);
     const before = (await row.boundingBox())!;
     const titleBefore = await title.boundingBox();
     const idleMask = await title.evaluate(element => getComputedStyle(element).maskImage);

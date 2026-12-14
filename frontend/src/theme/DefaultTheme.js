@@ -48,7 +48,8 @@ export function buildTokens(core) {
   // labels read as background noise. Also produces softer borders.
   const textTertiary = mix(textMuted, bg, isDark ? 0.35 : 0.4)
   const borderStrong = mix(text, bg, isDark ? 0.7 : 0.65)
-  const borderSoft = mix(border === core.border ? border : surface, bg, 0.5)
+  // Many palettes use translucent borders. Mixing their RGB alone makes dividers opaque.
+  const borderSoft = withAlpha(text, isDark ? 0.14 : 0.10)
   const bgInfoPanel = mix(surface2, bg, 0.55)
   const bgAlt = mix(surface, bg, 0.5)
 
@@ -99,9 +100,18 @@ export function buildTokens(core) {
     borderSoft,
 
     // ── Layout / motion ─────────────────────────────────────────────────
+    radiusXs: '6px',
     radiusSm: '8px',
-    radiusMd: '14px',
-    radiusLg: '18px',
+    radiusMd: '10px',
+    radiusLg: '12px',
+
+    // Short shadows keep the face distinct from the page, also on dark palettes.
+    shadowControl: `0 1px 3px ${withAlpha('#000000', isDark ? 0.30 : 0.10)}`,
+    shadowRaised: `0 2px 8px ${withAlpha('#000000', isDark ? 0.42 : 0.16)}`,
+    shadowPanel: `0 5px 18px ${withAlpha('#000000', isDark ? 0.46 : 0.16)}`,
+    bgPressed: glassHoverBgStrong,
+    bgSelected: glassActiveBg,
+    bgSelectedHover: glassActiveBgHover,
 
     sidebarCollapsedWidth: '64px',
     sidebarExpandedWidth: '240px',
@@ -111,7 +121,7 @@ export function buildTokens(core) {
 
     // ── Chat / canvas / preview surfaces ────────────────────────────────
     bubbleUser: tint(primary, 0.10),
-    bubbleUserBorder: withAlpha(primary, isDark ? 0.32 : 0.22),
+    bubbleUserBorder: withAlpha(primary, isDark ? 0.22 : 0.14),
     bubbleAssistant: surface,
     composerBg: surface,
     composerShadow: `0 12px 36px ${withAlpha(text, 0.08)}`,
@@ -225,7 +235,7 @@ export function buildTokens(core) {
     scrollbarThumbHover: withAlpha(text, isDark ? 0.40 : 0.32),
 
     // ── Modal / glass ───────────────────────────────────────────────────
-    modalMaskBg: withAlpha(text, 0.32),
+    modalMaskBg: withAlpha('#000000', isDark ? 0.38 : 0.12),
     overlayBg: withAlpha(text, 0.32),
     modalBlur: '6px',
 
@@ -323,7 +333,8 @@ export function buildTokens(core) {
 }
 
 export function buildNaiveOverrides(tokens) {
-  const softShadow = `0 4px 16px ${withAlpha(tokens.textPrimary, 0.10)}`
+  // Input and selection already paint a 1px focus border. The second pixel costs no layout space.
+  const focusShadow = `0 0 0 1px ${tokens.primary}, ${tokens.shadowControl}`
   return {
     common: {
       primaryColor: tokens.primary,
@@ -338,21 +349,39 @@ export function buildNaiveOverrides(tokens) {
       placeholderColor: tokens.textTertiary,
       borderColor: tokens.border,
       dividerColor: tokens.borderSoft,
-      borderRadius: tokens.radiusMd,
+      borderRadius: tokens.radiusSm,
       bodyColor: tokens.bgBase,
-      cardColor: tokens.bgBase,
-      modalColor: tokens.bgBase,
-      popoverColor: tokens.bgBase,
+      cardColor: tokens.bgElevated,
+      modalColor: tokens.bgElevated,
+      popoverColor: tokens.bgElevated,
       tableColor: tokens.bgBase,
-      hoverColor: tokens.glassHoverBg,
+      hoverColor: tokens.bgHover,
+      boxShadow1: tokens.shadowControl,
+      boxShadow2: tokens.shadowRaised,
+      boxShadow3: tokens.shadowPanel,
     },
     Button: {
-      borderRadiusMedium: tokens.radiusMd,
+      borderRadiusTiny: tokens.radiusXs,
+      borderRadiusSmall: tokens.radiusSm,
+      borderRadiusMedium: tokens.radiusSm,
+      borderRadiusLarge: tokens.radiusSm,
+      color: tokens.bgElevated,
+      colorHover: tokens.hoverSurface,
+      colorPressed: tokens.bgAlt,
+      colorFocus: tokens.bgElevated,
+      textColorPrimary: tokens.primaryFg,
+      textColorHoverPrimary: tokens.primaryFg,
+      textColorPressedPrimary: tokens.primaryFg,
+      textColorFocusPrimary: tokens.primaryFg,
+      textColorDisabledPrimary: tokens.primaryFg,
+    },
+    Tag: {
+      borderRadius: tokens.radiusXs,
     },
     Input: {
       borderRadius: tokens.radiusMd,
-      color: tokens.bgBase,
-      colorFocus: tokens.bgBase,
+      color: tokens.bgElevated,
+      colorFocus: tokens.bgElevated,
       textColor: tokens.textPrimary,
       placeholderColor: tokens.textTertiary,
       caretColor: tokens.primary,
@@ -365,23 +394,23 @@ export function buildNaiveOverrides(tokens) {
       iconColor: tokens.textTertiary,
     },
     Tooltip: {
-      color: tokens.bgBase,
+      color: tokens.bgElevated,
       textColor: tokens.textPrimary,
-      boxShadow: softShadow,
+      boxShadow: tokens.shadowRaised,
       borderRadius: tokens.radiusSm,
       padding: '8px 10px',
       fontSize: '12.5px',
     },
     Popover: {
-      color: tokens.bgBase,
+      color: tokens.bgElevated,
       textColor: tokens.textPrimary,
-      boxShadow: softShadow,
+      boxShadow: tokens.shadowRaised,
       borderRadius: tokens.radiusSm,
     },
     // ── Dropdown menu (n-dropdown) — fixes sidebar user menu etc. ────────
     Dropdown: {
-      color: tokens.bgBase,
-      optionColorHover: tokens.glassHoverBg,
+      color: tokens.bgElevated,
+      optionColorHover: tokens.bgHover,
       optionColorActive: tokens.glassActiveBg,
       optionTextColor: tokens.textPrimary,
       optionTextColorHover: tokens.textPrimary,
@@ -391,13 +420,13 @@ export function buildNaiveOverrides(tokens) {
       suffixColor: tokens.textTertiary,
       dividerColor: tokens.borderSoft,
       borderRadius: tokens.radiusSm,
-      boxShadow: softShadow,
+      boxShadow: tokens.shadowRaised,
     },
     // ── Card / Modal / Drawer / Dialog — defensive surface coverage ──────
     Card: {
-      color: tokens.bgBase,
-      colorModal: tokens.bgBase,
-      colorPopover: tokens.bgBase,
+      color: tokens.bgElevated,
+      colorModal: tokens.bgElevated,
+      colorPopover: tokens.bgElevated,
       textColor: tokens.textPrimary,
       titleTextColor: tokens.textPrimary,
       borderColor: tokens.border,
@@ -405,16 +434,16 @@ export function buildNaiveOverrides(tokens) {
       borderRadius: tokens.radiusLg,
     },
     Modal: {
-      color: tokens.bgBase,
+      color: tokens.bgElevated,
       textColor: tokens.textPrimary,
     },
     Dialog: {
-      color: tokens.bgBase,
+      color: tokens.bgElevated,
       textColor: tokens.textPrimary,
       titleTextColor: tokens.textPrimary,
     },
     Drawer: {
-      color: tokens.bgBase,
+      color: tokens.bgElevated,
       textColor: tokens.textPrimary,
       titleTextColor: tokens.textPrimary,
     },
@@ -427,7 +456,7 @@ export function buildNaiveOverrides(tokens) {
     },
     // ── Switch — settings toggles ────────────────────────────────────────
     Switch: {
-      railColor: tokens.bgAlt,
+      railColor: tokens.borderStrong,
       railColorActive: tokens.primary,
       buttonColor: tokens.bgBase,
     },
@@ -437,9 +466,9 @@ export function buildNaiveOverrides(tokens) {
       itemTextColor: tokens.textPrimary,
       itemTextColorHover: tokens.textPrimary,
       itemTextColorActive: tokens.primary,
-      itemColorHover: tokens.glassHoverBg,
-      itemColorActive: tokens.glassActiveBg,
-      itemColorActiveHover: tokens.glassActiveBgHover,
+      itemColorHover: tokens.bgHover,
+      itemColorActive: tokens.bgSelected,
+      itemColorActiveHover: tokens.bgSelectedHover,
       itemIconColor: tokens.textTertiary,
       itemIconColorHover: tokens.textPrimary,
       itemIconColorActive: tokens.primary,
@@ -466,7 +495,7 @@ export function buildNaiveOverrides(tokens) {
       borderColor: tokens.borderSoft,
       thTextColor: tokens.textPrimary,
       tdTextColor: tokens.textPrimary,
-      tdColorHover: tokens.glassHoverBg,
+      tdColorHover: tokens.bgHover,
     },
     Tabs: {
       tabTextColor: tokens.textSecondary,
@@ -478,23 +507,25 @@ export function buildNaiveOverrides(tokens) {
     Select: {
       peers: {
         InternalSelection: {
-          color: tokens.bgBase,
-          colorActive: tokens.bgBase,
+          borderRadius: tokens.radiusSm,
+          color: tokens.bgElevated,
+          colorActive: tokens.bgElevated,
           textColor: tokens.textPrimary,
           placeholderColor: tokens.textTertiary,
           border: `1px solid ${tokens.border}`,
           borderHover: `1px solid ${tokens.primary}`,
           borderActive: `1px solid ${tokens.primary}`,
           borderFocus: `1px solid ${tokens.primary}`,
-          boxShadowFocus: `0 0 0 2px ${withAlpha(tokens.primary, 0.18)}`,
+          boxShadowFocus: focusShadow,
+          boxShadowActive: focusShadow,
         },
         InternalSelectMenu: {
-          color: tokens.bgBase,
+          color: tokens.bgElevated,
           optionTextColor: tokens.textPrimary,
           optionTextColorActive: tokens.primary,
-          optionColorPending: tokens.glassHoverBg,
-          optionColorActive: tokens.glassActiveBg,
-          optionColorActivePending: tokens.glassActiveBgHover,
+          optionColorPending: tokens.bgHover,
+          optionColorActive: tokens.bgSelected,
+          optionColorActivePending: tokens.bgSelectedHover,
           borderRadius: tokens.radiusSm,
         },
       },

@@ -107,6 +107,66 @@ mark.search-hit {
   background-color: var(--nw-glass-active-bg-hover, rgba(47, 107, 255, 0.18));
 }
 
+/* A tab face is painted inside its hit box: selection, keyboard focus and
+   dragging never change the measured widths used by either scroller. */
+.nw-tab {
+  border-radius: var(--nw-radius-sm);
+  background: transparent;
+  color: var(--nw-text-primary);
+}
+.nw-tab:where(:not(.disabled, [aria-disabled='true'])):hover {
+  background: var(--nw-bg-hover);
+  box-shadow: inset 0 0 0 1px var(--nw-border-soft), var(--nw-shadow-control);
+}
+.nw-tab.active {
+  background: var(--nw-bg-elevated);
+  outline: 1px solid var(--nw-primary);
+  outline-offset: -1px;
+  box-shadow: var(--nw-shadow-control);
+}
+.nw-tab.active:where(:not(.disabled, [aria-disabled='true'])):hover {
+  background: var(--nw-hover-surface);
+  box-shadow: var(--nw-shadow-raised);
+}
+.nw-tab:not(.disabled, [aria-disabled='true']):active { background: var(--nw-bg-pressed); box-shadow: none; }
+.nw-tab:focus-visible,
+.nw-tab:has(> [role="tab"]:focus-visible),
+.nw-tab.dragging {
+  outline: 2px solid var(--nw-primary);
+  outline-offset: -2px;
+}
+.nw-tab > [role="tab"]:focus-visible { outline: none; }
+.nw-tab.dragging, .nw-tab.dragging:is(:active, :hover) {
+  background: var(--nw-bg-elevated);
+  box-shadow: var(--nw-shadow-raised);
+}
+
+/* The frame belongs to the outer field, not the borderless textarea inside it. */
+.nw-field {
+  background: var(--nw-bg-elevated);
+  border: 1px solid var(--nw-border);
+  border-radius: var(--nw-radius-md);
+  box-shadow: var(--nw-shadow-control);
+}
+.nw-field:hover { border-color: var(--nw-border-strong); }
+.nw-field:focus-within {
+  border-color: var(--nw-primary);
+  box-shadow: inset 0 0 0 1px var(--nw-primary), var(--nw-shadow-raised);
+}
+
+:where(button, [role="menuitem"]):focus-visible {
+  outline: 2px solid var(--nw-primary);
+  outline-offset: -2px;
+}
+.n-button:focus-visible {
+  outline: 2px solid var(--nw-primary);
+  outline-offset: 1px;
+}
+.n-button:not(:disabled):hover > .n-button__border {
+  box-shadow: var(--nw-shadow-control);
+}
+.n-button:not(:disabled):active > .n-button__border { box-shadow: none; }
+
 /* ── Unified hover popup style ────────────────────────────────────────
    Every Naive UI hover popup reads as "thin frame, soft shadow"; tokens
    come from themeOverrides.Tooltip, the border is added here. */

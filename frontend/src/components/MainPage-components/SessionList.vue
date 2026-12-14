@@ -33,7 +33,7 @@
     <div
       v-for="(session, index) in pendingOrder ?? sessions"
       :key="session.id"
-      class="session-tab"
+      class="session-tab nw-tab"
       :class="{
         active: session.id === activeSessionId,
         confirming: confirmId === session.id,
@@ -426,31 +426,12 @@ defineExpose({ reveal })
   flex: 0 0 auto;
   align-items: center;
   min-width: 0;
-  border-radius: 6px;
-  color: var(--nw-text-primary, #1F2329);
 }
-.position-top .session-tab {
-  height: 34px;
-  max-width: 200px;
-  border-radius: 8px;
-}
-.session-tab:hover { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); }
-.session-tab.active {
-  background: var(--nw-glass-active-bg, rgba(47, 107, 255, 0.12));
-  color: var(--nw-primary, #2F6BFF);
-}
-.session-tab.active:hover {
-  background: var(--nw-glass-active-bg-hover, rgba(47, 107, 255, 0.18));
-}
+.position-left .session-tab { border-radius: var(--nw-radius-xs); }
+.position-top .session-tab { max-width: 200px; }
 .session-tab.disabled { opacity: 0.6; }
-.session-tab.disabled:hover { background: transparent; }
-.session-tab.confirming { background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06)); }
 .sorting .session-tab:not(.dragging) { transition: transform 140ms ease-out; }
-.sorting .session-tab.dragging {
-  z-index: 1;
-  background: var(--nw-bg-elevated, #fff);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
-}
+.sorting .session-tab.dragging { z-index: 1; }
 .sorting .session-tab-main { cursor: grabbing; }
 .position-left .dragging { transform: translateY(var(--tab-drag)); }
 .position-top .dragging { transform: translateX(var(--tab-drag)); }
@@ -468,7 +449,7 @@ defineExpose({ reveal })
   height: 34px;
   padding: 0 calc(var(--session-close-room) + 4px) 0 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: inherit;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -477,11 +458,6 @@ defineExpose({ reveal })
   cursor: pointer;
 }
 .session-tab.active .session-tab-main { font-weight: 600; }
-.session-tab-main:focus-visible,
-.session-close:focus-visible {
-  outline: 2px solid var(--nw-primary, #2F6BFF);
-  outline-offset: -2px;
-}
 .session-kind {
   display: inline-flex;
   flex: 0 0 auto;
@@ -518,8 +494,8 @@ defineExpose({ reveal })
   margin: 0;
   padding: 0;
   border: none;
-  border-radius: 6px;
-  background: var(--nw-glass-hover-bg, rgba(15, 23, 42, 0.06));
+  border-radius: var(--nw-radius-xs);
+  background: var(--nw-bg-hover);
   color: var(--nw-text-primary, #1F2329);
   cursor: pointer;
   opacity: 0;
@@ -529,7 +505,7 @@ defineExpose({ reveal })
   opacity: 1;
   pointer-events: auto;
 }
-.session-close:hover { background: var(--nw-glass-hover-bg-strong, rgba(15, 23, 42, 0.12)); }
+.session-close:hover { background: var(--nw-bg-pressed); }
 .session-tab.confirming .session-close { color: var(--nw-danger, #D03050); }
 
 .empty-hint {
