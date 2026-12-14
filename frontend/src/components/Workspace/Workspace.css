@@ -100,7 +100,7 @@
 .doc-explain-slot .n-button { box-shadow: var(--nw-shadow-raised); }
 @keyframes doc-explain-in { from { opacity: 0; transform: translateX(6px); } to { opacity: 1; transform: none; } }
 
-/* Solid faces stay legible over both light and dark courseware. */
+/* Frosted controls soften the page behind them without blurring the page itself. */
 .doc-zoom-bubble,
 .doc-page-bubble,
 .doc-translate-bubble,
@@ -110,9 +110,10 @@
   display: flex;
   align-items: center;
   height: 34px;
-  border: 1px solid var(--nw-border);
-  border-radius: var(--nw-radius-sm);
-  background: var(--nw-bg-elevated);
+  border: 1px solid var(--nw-border-soft);
+  border-radius: var(--nw-radius-md);
+  background: var(--nw-glass-bg);
+  backdrop-filter: var(--nw-glass-filter);
   box-shadow: var(--nw-shadow-raised);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
@@ -146,7 +147,7 @@
   width: 100%;
   height: 100%;
   padding: 0;
-  border-radius: calc(var(--nw-radius-sm) - 1px);
+  border-radius: calc(var(--nw-radius-md) - 1px);
 }
 .doc-translate-button:not(:hover):not(:focus-visible) { background: transparent; color: var(--nw-text-secondary); }
 .doc-translate-bubble.is-active .doc-translate-button:not(:hover):not(:focus-visible) { color: var(--nw-primary-fg); }

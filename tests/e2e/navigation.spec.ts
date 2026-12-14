@@ -28,6 +28,7 @@ test('left and top tabs keep actions at opposite ends, reorder persistently and 
   await expect(page.getByTestId('sidebar-autohide')).toHaveCount(0);
   await page.keyboard.press('Control+b');
   await expect(page.getByTestId('sidebar-slot')).toHaveCSS('width', '240px');
+  await expect(page.locator('aside.sidebar')).toHaveCSS('backdrop-filter', 'none');
   expect(await savedPinned()).toBe(true);
   expect((await create.boundingBox())!.y).toBeLessThan((await first.boundingBox())!.y);
   expect((await search.boundingBox())!.y).toBeLessThan((await first.boundingBox())!.y);
@@ -66,6 +67,8 @@ test('left and top tabs keep actions at opposite ends, reorder persistently and 
   await page.mouse.move(600, 1);
   await expect.poll(async () => Math.round((await page.locator('aside.sidebar').boundingBox())!.y)).toBeGreaterThanOrEqual(0);
   expect(await content.boundingBox()).toEqual(before);
+  await expect(page.locator('aside.sidebar')).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
+  await expect(page.locator('aside.sidebar')).toHaveCSS('backdrop-filter', /blur\([1-9]/);
   await page.screenshot({ path: 'test-results/navigation-floating.png', fullPage: true });
   await page.mouse.move(700, 400);
   await expect.poll(async () => (await page.locator('aside.sidebar').boundingBox())!.y).toBeLessThan(0);

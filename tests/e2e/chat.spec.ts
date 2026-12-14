@@ -265,11 +265,11 @@ test('a new answer is brought to the top of the feed from its start and stays th
   await expect.poll(() => answerTop(1)).toBeLessThan(16);
   await expect(long).toHaveAttribute('data-status', 'completed', { timeout: 20_000 });
   expect(Math.abs(await answerTop(1))).toBeLessThan(16);
-  // Scrolling the answer under the dock must not bleed text into pending attachments or the field.
-  for (const face of ['.composer-dock', '.composer']) {
-    await expect(page.locator(face)).toHaveCSS('background-color', /^rgb\(/);
-    await expect(page.locator(face)).toHaveCSS('backdrop-filter', 'none');
-  }
+  // One backdrop covers both the input and the pending attachments as answers scroll underneath.
+  const dock = page.locator('.composer-dock');
+  await expect(dock).toHaveCSS('background-image', /linear-gradient\(.*rgba\(/);
+  await expect(dock).toHaveCSS('backdrop-filter', /blur\([1-9]/);
+  await expect(dock.locator('.composer')).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
 
   const jump = page.getByTestId('jump-to-bottom');
   await expect(jump).toBeVisible();

@@ -8,7 +8,7 @@
     - be dismissible via the close button, ESC, or backdrop click.
 
   Render pipeline:
-    Teleport-to-body  →  fixed-overlay (mask)  →  centered card.
+    Teleport-to-body  →  fixed-overlay (mask)  →  frosted card.
     The card itself owns its inner padding/scroll; AppModal just
     enforces the consistent shell so every modal looks the same.
 
@@ -159,8 +159,9 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   flex-direction: column;
-  background: var(--nw-bg-elevated);
-  border: 1px solid var(--nw-border);
+  background: var(--nw-glass-bg);
+  backdrop-filter: var(--nw-glass-filter);
+  border: 1px solid var(--nw-border-soft);
   border-radius: var(--nw-radius-lg);
   box-shadow: var(--nw-shadow-panel);
   overflow: hidden;

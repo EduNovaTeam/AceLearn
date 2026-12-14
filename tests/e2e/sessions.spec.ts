@@ -139,8 +139,8 @@ test('the sidebar search finds sessions by name, courseware or message text and 
   const input = page.getByTestId('session-search-input');
   await expect(input).toBeFocused();
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toHaveCSS('background-color', /^rgb\(/);
-  await expect(dialog).toHaveCSS('backdrop-filter', 'none');
+  await expect(dialog).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
+  await expect(dialog).toHaveCSS('backdrop-filter', /blur\([1-9]/);
   const results = page.getByTestId('session-search-result');
   // 空查询列出最近会话（最新在前）。
   await expect(results).toHaveCount(2);

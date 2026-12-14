@@ -227,8 +227,10 @@ export function buildTokens(core) {
     scrollbarThumb: withAlpha(text, isDark ? 0.22 : 0.18),
     scrollbarThumbHover: withAlpha(text, isDark ? 0.40 : 0.32),
 
-    // ── Modal ───────────────────────────────────────────────────────────
-    modalMaskBg: withAlpha('#000000', isDark ? 0.38 : 0.12),
+    // ── Floating surfaces ────────────────────────────────────────────────
+    glassBg: withAlpha(surface, isDark ? 0.84 : 0.80),
+    glassFilter: 'blur(12px) saturate(1.25)',
+    modalMaskBg: withAlpha('#000000', isDark ? 0.32 : 0.10),
     overlayBg: withAlpha(text, 0.32),
 
     // ── Loading ─────────────────────────────────────────────────────────

@@ -40,7 +40,9 @@ test('formula filter persists and turning it on restores a previously translated
 test('profile and memory chunks fold independently without affecting memory switches', async ({ page }) => {
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByTestId('settings-tab-memory').click();
-  await expect(page.getByRole('dialog')).toHaveCSS('background-color', /^rgb\(/);
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
+  await expect(dialog).toHaveCSS('backdrop-filter', /blur\([1-9]/);
   const selected = page.getByTestId('settings-tab-memory');
   await expect(selected).toHaveCSS('outline-style', 'none');
   await expect(selected).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);

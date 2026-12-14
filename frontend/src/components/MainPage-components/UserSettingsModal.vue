@@ -1187,7 +1187,7 @@ async function saveCompaction(value) {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  background: var(--nw-bg-alt, rgba(246, 247, 249, 0.72));
+  background: color-mix(in srgb, var(--nw-bg-alt) 48%, transparent);
 }
 .settings-tag {
   height: 36px;

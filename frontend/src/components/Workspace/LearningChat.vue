@@ -369,14 +369,15 @@ onBeforeUnmount(() => {
   color: var(--nw-text-tertiary);
   white-space: pre-line;
 }
-/* Opaque up to the first attachment so a scrolled answer cannot show through. */
+/* Blur the feed once for the whole dock, then fade to the page colour beneath the field. */
 .composer-dock {
   position: absolute;
   bottom: 0;
   left: 0;
   right: 0;
   padding: 8px 16px 14px;
-  background: var(--nw-bg-base);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--nw-bg-base) 65%, transparent), var(--nw-bg-base) 85%);
+  backdrop-filter: var(--nw-glass-filter);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -391,8 +392,8 @@ onBeforeUnmount(() => {
   width: 32px;
   height: 32px;
   transform: translateX(-50%);
-  background: var(--nw-bg-elevated);
-  border: 1px solid var(--nw-border);
+  background: var(--nw-glass-bg);
+  border: 1px solid var(--nw-border-soft);
   box-shadow: var(--nw-shadow-raised);
 }
 .jump-enter-active,

@@ -281,7 +281,9 @@ onBeforeUnmount(() => {
   top: 0;
   left: 0;
   z-index: 50;
-  background: var(--nw-bg-elevated);
+  background: var(--nw-glass-bg);
+  backdrop-filter: var(--nw-glass-filter);
+  border-color: var(--nw-border-soft);
   box-shadow: var(--nw-shadow-panel);
 }
 .sidebar.left.floating {
