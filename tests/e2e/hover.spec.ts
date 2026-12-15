@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { closeSettings, openSettings, resetLearningData, uploadDocument } from './support';
+import { closeSettings, E2E_BASE_URL, openSettings, resetLearningData, uploadDocument } from './support';
 
 async function surface(element: Locator) {
   return element.evaluate(el => {
@@ -19,6 +19,63 @@ async function hint(page: Page, trigger: Locator, text: string | RegExp, shortcu
   expect(await trigger.getAttribute('title')).toBeNull();
   return surface(tip);
 }
+
+test('hover hints are on by default, switch off in both windows and leave click actions available', async ({ page }) => {
+  await resetLearningData(page);
+  await page.goto('/');
+  await uploadDocument(page, { name: 'Hints.md', mimeType: 'text/markdown', buffer: Buffer.from(
+    '# Reading\n\nA complete sentence with enough words to translate in the preview.',
+  ) });
+  const toggle = page.getByTestId('translate-toggle');
+  await expect(toggle).toBeEnabled();
+  const settings = await openSettings(page, 'general');
+  const hints = settings.getByRole('switch', { name: '悬浮提示' });
+  await expect(hints).toHaveAttribute('aria-checked', 'true');
+  const arrow = page.getByRole('button', { name: '翻译选项' });
+  try {
+    await hints.click();
+    await expect(hints).toHaveAttribute('aria-checked', 'false');
+    await expect(arrow).toBeVisible();
+    await settings.getByTestId('settings-tab-search').click();
+    await settings.getByTestId('settings-search-drag-bocha').hover();
+    await page.getByTestId('sidebar-search').hover();
+    // Observe both windows beyond the normal 400/450ms hover delays, not just immediately after pointer entry.
+    await page.waitForTimeout(650);
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await expect(settings.getByRole('tooltip')).toHaveCount(0);
+    await toggle.hover();
+    await page.waitForTimeout(650);
+    const options = page.getByTestId('translate-options');
+    await expect(options).toBeHidden();
+    await arrow.click();
+    await expect(options).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(options.getByTestId('translate-source')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(options).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(options).toBeHidden();
+    await toggle.click();
+    await closeSettings(settings);
+    await page.reload();
+    await expect(arrow).toBeVisible();
+    const reopened = await openSettings(page, 'general');
+    const reloaded = reopened.getByTestId('settings-hover-hints');
+    await expect(reloaded).toHaveAttribute('aria-checked', 'false');
+    await reloaded.click();
+    await expect(arrow).toHaveCount(0);
+    await page.getByTestId('sidebar-search').hover();
+    await expect(page.getByRole('tooltip')).toContainText('搜索会话');
+    await toggle.hover();
+    await expect(options).toBeVisible();
+    await reopened.getByTestId('settings-tab-search').click();
+    await reopened.getByTestId('settings-search-drag-bocha').hover();
+    await expect(reopened.getByRole('tooltip')).toContainText('拖动调整顺序');
+  } finally {
+    await page.request.put('/api/settings', { headers: { Origin: E2E_BASE_URL }, data: { hoverHints: true } });
+  }
+});
 
 test('reader, settings and interactive translation options share the theme surface without clipping', async ({ page }) => {
   await resetLearningData(page);

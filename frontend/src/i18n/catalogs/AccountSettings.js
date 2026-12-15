@@ -15,6 +15,8 @@ const messages = {
     'settings.tabs.personalization': '个性化',
     'settings.tabs.model': '模型',
 
+    'settings.hoverHints': '悬浮提示',
+    'settings.hoverHintsHelp': '鼠标悬停时显示操作说明和快捷键',
     'settings.language.help': '讲解与回答使用当前界面语言',
     'settings.language.auto': '跟随系统',
     'settings.language.chinese': '中文',
@@ -240,6 +242,8 @@ const messages = {
     'settings.tabs.personalization': 'Personalization',
     'settings.tabs.model': 'Model',
 
+    'settings.hoverHints': 'Hover hints',
+    'settings.hoverHintsHelp': 'Show descriptions and keyboard shortcuts on hover',
     'settings.language.help': 'Explanations and answers use the current interface language',
     'settings.language.auto': 'Follow system',
     'settings.language.chinese': '中文',

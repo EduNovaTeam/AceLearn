@@ -39,6 +39,7 @@ describe('app settings v2', () => {
     expect(body.settings).toEqual({
       theme: 'rose-pine-dawn',
       language: 'auto',
+      hoverHints: true,
       models: [row()],
       features: {
         explain: 'default', question: 'default', compaction: 'default',
@@ -52,6 +53,16 @@ describe('app settings v2', () => {
       },
       search: { enabled: false, order: ['bocha', 'tavily', 'brave', 'exa', 'deepseek'], maxResults: 5, keys: { bocha: '', tavily: '', brave: '', exa: '', deepseek: '' } },
     });
+  });
+
+  it('defaults legacy profiles to hover hints and preserves explicit opt-out across unrelated updates', async () => {
+    expect(normalizeSettings({ language: 'en' }).hoverHints).toBe(true);
+    expect((await put({ hoverHints: false })).status).toBe(200);
+    expect((await put({ theme: 'nord' })).status).toBe(200);
+    expect((await put({ hoverHints: 'true' })).status).toBe(400);
+    expect(server.settings.get().hoverHints).toBe(false);
+    expect((await put({ hoverHints: true })).status).toBe(200);
+    expect(server.settings.get().hoverHints).toBe(true);
   });
 
   it('returns the API key as-is and merges models/features/capabilities patches', async () => {

@@ -4,7 +4,7 @@
   moment opens a bubble with the options: show the original (two columns,
   original | translation), the source language and the target language. A
   courseware without enough extractable text cannot be translated: the button is
-  greyed out and hovering it says so.
+  greyed out and hovering it says so. With hover hints off, a separate button opens the options instead.
 -->
 <template>
   <div
@@ -21,7 +21,9 @@
     </span>
     <n-popover
       v-else
-      trigger="hover"
+      :key="hoverHints"
+      v-model:show="optionsOpen"
+      :trigger="hoverHints ? 'hover' : 'click'"
       placement="top-end"
       :delay="OPTIONS_DELAY"
       :duration="160"
@@ -29,20 +31,30 @@
       :show-arrow="false"
     >
       <template #trigger>
-        <n-button
-          type="primary"
-          :bordered="false"
-          class="doc-translate-button"
-          data-testid="translate-toggle"
-          :disabled="available !== true"
-          :aria-pressed="enabled"
-          :aria-label="enabled ? t('translation.toggleOff') : t('translation.toggleOn')"
-          @click="emit('toggle')"
-        >
-          <template #icon><n-icon :component="LanguageOutline" /></template>
-        </n-button>
+        <span class="doc-translate-trigger" @keydown.esc="optionsOpen = false">
+          <n-button
+            type="primary"
+            :bordered="false"
+            class="doc-translate-button"
+            data-testid="translate-toggle"
+            :disabled="available !== true"
+            :aria-pressed="enabled"
+            :aria-label="enabled ? t('translation.toggleOff') : t('translation.toggleOn')"
+            @click.stop="emit('toggle')"
+          >
+            <template #icon><n-icon :component="LanguageOutline" /></template>
+          </n-button>
+          <button v-if="!hoverHints && available" type="button" class="translate-menu"
+            :aria-label="t('translation.options')" :aria-expanded="optionsOpen" data-testid="translate-menu">
+            <n-icon :component="ChevronUpOutline" />
+          </button>
+        </span>
       </template>
-      <div class="translate-options" data-testid="translate-options">
+      <div class="translate-options" data-testid="translate-options" @keydown.esc="optionsOpen = false">
+        <div class="translate-option-row translate-shortcut">
+          <span>{{ t(enabled ? 'translation.toggleOff' : 'translation.toggleOn') }}</span>
+          <kbd class="shortcut-key">{{ shortcutLabels.translate }}</kbd>
+        </div>
         <label class="translate-option-row">
           <span>{{ t('translation.showOriginal') }}</span>
           <n-switch
@@ -79,16 +91,22 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NPopover, NSelect, NSwitch } from 'naive-ui'
-import { LanguageOutline } from '@vicons/ionicons5'
+import { ChevronUpOutline, LanguageOutline } from '@vicons/ionicons5'
+import { useAppSettings } from '@/composables/useAppSettings.js'
 import { locale, t } from '@/i18n/Index.js'
+import { shortcutLabels } from '@/lib/shortcuts.js'
 import {
   AUTO_SOURCE, BROWSER_TARGET, browserLanguage, languageName, TRANSLATION_LANGUAGES,
 } from '@/lib/translation/languages.js'
 
 /** The options bubble opens only after the pointer rests on the button for a moment. */
 const OPTIONS_DELAY = 450
+const { settings: appSettings } = useAppSettings()
+const hoverHints = computed(() => appSettings.value?.hoverHints !== false)
+const optionsOpen = ref(false)
+watch(hoverHints, () => { optionsOpen.value = false })
 
 defineProps({
   /** null while the courseware is being checked, false when it has no translatable text. */
@@ -124,6 +142,22 @@ const targetOptions = computed(() => [
   min-height: 30px;
   cursor: pointer;
 }
+.translate-shortcut { cursor: default; }
+.translate-menu {
+  position: absolute;
+  right: calc(100% + 6px);
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 100%;
+  cursor: pointer;
+  color: var(--nw-text-primary);
+  background: var(--nw-glass-bg);
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
+  box-shadow: var(--nw-shadow-raised);
+}
+.translate-menu:is(:hover, :focus-visible) { border-color: var(--nw-border-hover); }
 .translate-option-divider { height: 1px; margin: 2px 0; background: var(--nw-border-soft, var(--nw-border)); }
 .translate-option-label { margin-top: 2px; font-size: 12px; color: var(--nw-text-secondary); }
 </style>

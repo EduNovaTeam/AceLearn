@@ -49,6 +49,19 @@
               @update:value="(value) => saveReading('restoreLastSession', value)"
             />
           </div>
+          <div class="setting-row">
+            <div class="setting-row-text">
+              <div class="setting-title">{{ t('settings.hoverHints') }}</div>
+              <div class="setting-sub">{{ t('settings.hoverHintsHelp') }}</div>
+            </div>
+            <NSwitch
+              :value="settings.hoverHints !== false"
+              :loading="saving"
+              :aria-label="t('settings.hoverHints')"
+              data-testid="settings-hover-hints"
+              @update:value="value => patch({ hoverHints: value })"
+            />
+          </div>
         </div>
 
         <div v-else-if="activeTab === 'personalization'" class="settings-panel">

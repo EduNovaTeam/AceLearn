@@ -4,7 +4,7 @@
       <n-dialog-provider>
         <n-notification-provider>
           <router-view />
-          <AppTooltip />
+          <AppTooltip v-if="settings && settings.hoverHints !== false" />
         </n-notification-provider>
       </n-dialog-provider>
     </n-message-provider>
@@ -29,6 +29,9 @@ import {
 } from 'naive-ui'
 import { useThemeRuntime } from '@/theme/ThemeRuntime.js'
 import AppTooltip from '@/components/AppTooltip.vue'
+import { useAppSettings } from '@/composables/useAppSettings.js'
+
+const { settings } = useAppSettings()
 
 // Single reactive source of truth maintained by ThemeRuntime.applyTheme().
 // When the user picks a new theme inside the settings window the runtime state

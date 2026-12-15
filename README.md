@@ -110,6 +110,13 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - Switching courseware lets the current generations finish and saves their results before releasing the previous courseware. The stop button still cancels immediately.
 - Only **Settings → Personalization → Hide toolbar** changes whether the bar stays pinned. Neither the sidebar nor the top bar has pin/hide buttons. In auto-hide mode, hover the left or top edge, or use Ctrl/⌘ + B to reveal an overlay temporarily; the shortcut never changes the saved mode. The top bar starts with the logo. Tab order and layout preferences survive a restart.
 - Reopening a session returns to the page you left. With **Settings → General → Reopen the last session at startup** (off by default) the app starts on the session it was closed on
+- **Settings → General → Hover hints** is on by default. Turn it off to hide tooltips in both windows. Use the arrow next to Translate to open its options instead.
+
+### Keyboard shortcuts
+
+- Use **Ctrl/⌘ + /** or the keypad icon next to Settings for the full list. **Ctrl/⌘ + ,** opens or focuses the separate settings window. **Ctrl + Tab** and **Ctrl + Shift + Tab** cycle through courseware tabs in display order, including on macOS.
+- **Page Up / Page Down** move by page or Markdown section. **Ctrl/⌘ + G** jumps to a page or opens the section list. **Ctrl/⌘ + +, −, 0** zoom the preview or fit it to width without resizing the interface.
+- Press **/** outside an editor to focus the question input. Quote a selection with **Ctrl + Shift + Q** (macOS: **⌘ + Shift + U**). **Ctrl/⌘ + E** shows the current explanation or requests one if missing. **Ctrl/⌘ + Shift + T** toggles translation. Both can make model requests. **Ctrl/⌘ + .** stops only the active conversation’s response.
 
 ### Learning memory
 
