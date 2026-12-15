@@ -62,6 +62,7 @@
             size="small"
             class="jump-bottom"
             data-testid="jump-to-bottom"
+            data-shortcut="bottom"
             :aria-label="t('chat.jumpToBottom')"
             data-tooltip
             @click="jumpToBottom"
@@ -296,7 +297,7 @@ function revealQuote(quote) {
   element.scrollTo({ top: element.scrollTop + rect.top + rect.height / 2 - (box.top + box.height / 2), behavior: smooth ? 'smooth' : 'auto' })
   return range
 }
-defineExpose({ focus, revealQuote })
+defineExpose({ focus, jumpToBottom, revealQuote })
 
 onMounted(() => {
   dockObserver = new ResizeObserver(() => {

@@ -12,6 +12,7 @@
 <template>
   <div ref="root" class="learning-area" data-testid="learning-area">
     <SidePanel
+      ref="explanationPanel"
       name="explanation"
       side="left"
       :preferences="app.explanationPanel"
@@ -56,8 +57,10 @@
       @locate="(page) => { rawPage = page }"
       @rendered="renderTick++"
       @translation-settings="coordinator.setTranslation"
+      @directory="openDirectory"
     />
     <SidePanel
+      ref="chatPanel"
       name="chat"
       side="right"
       :preferences="app.chatPanel"
@@ -120,7 +123,7 @@
       @pointerdown.prevent
       @mousedown.prevent
     >
-      <n-button size="small" type="primary" data-testid="quote-selection" @click="selection.confirm">
+      <n-button size="small" type="primary" data-testid="quote-selection" :data-tooltip="t('shortcuts.quote')" data-shortcut="quote" @click="selection.confirm">
         <template #icon><n-icon :component="ChatbubbleEllipsesOutline" /></template>
         {{ t('chat.quoteSelection') }}
       </n-button>
@@ -143,6 +146,8 @@ import { apiDeleteAttachment, apiUploadAttachment, attachmentUrl } from '@/api/I
 import { useAppSettings } from '@/composables/useAppSettings.js'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import { useQuoteSelection } from '@/composables/useQuoteSelection.js'
+import { useShortcuts } from '@/composables/useShortcuts.js'
+import { adjacentTab } from '@/lib/shortcuts.js'
 import { chatSettings } from '@/lib/learning/chat-settings.js'
 import { visibleConversationMessages, withBranchInfo } from '@/lib/learning/controller.js'
 import { readingSettings } from '@/lib/learning/reading-settings.js'
@@ -187,6 +192,8 @@ const conversationMessages = computed(() => {
 
 const root = ref(null)
 const preview = ref(null)
+const explanationPanel = ref(null)
+const chatPanel = ref(null)
 const explanation = ref(null)
 const chat = ref(null)
 const areaWidth = ref(0)
@@ -526,6 +533,57 @@ async function onChatToggled(collapsed) {
   await nextTick()
   chat.value?.focus()
 }
+
+async function openDirectory() {
+  if (!columns.value.explanation) return
+  if (props.app.explanationPanel.collapsed) {
+    props.coordinator.setExplanationPanel({ collapsed: false })
+    await nextTick()
+  }
+  explanation.value?.openDirectory()
+}
+
+function explainCurrent() {
+  const page = workspace.value.currentPage
+  const existing = presentations.value.get(page)
+  // Regeneration is an explicit action in the page list, not a side effect of showing an existing explanation.
+  if (!existing?.busy && !existing?.formal && !props.app.document.missing) onExplain(page)
+  else if (props.app.explanationPanel.collapsed) props.coordinator.setExplanationPanel({ collapsed: false })
+}
+
+async function revealChat(perform) {
+  if (props.app.chatPanel.collapsed) {
+    props.coordinator.setChatPanel({ collapsed: false })
+    await nextTick()
+  }
+  if (!disposed) perform()
+}
+function switchChat(step) {
+  const { conversations, conversationId } = snapshot.value
+  const tab = adjacentTab(conversations, conversationId, step)
+  if (tab) controller.selectConversation(tab.id)
+}
+
+useShortcuts({
+  explanationPanel: () => explanationPanel.value.toggle(!props.app.explanationPanel.collapsed),
+  directory: openDirectory,
+  explain: explainCurrent,
+}, () => !disabled.value && columns.value.explanation)
+
+useShortcuts({
+  chatPanel: () => chatPanel.value.toggle(!props.app.chatPanel.collapsed),
+  focus: () => revealChat(() => chat.value?.focus()),
+  bottom: () => revealChat(() => chat.value?.jumpToBottom()),
+  newChat: () => revealChat(onCreateConversation),
+  nextChat: () => revealChat(() => switchChat(1)),
+  previousChat: () => revealChat(() => switchChat(-1)),
+  quote: selection.quoteCurrent,
+  capture: () => {
+    if (captureBlocked.value) message.info(captureBlocked.value)
+    else openScreenshot()
+  },
+  stop: () => controller.stop('question'),
+}, action => action === 'stop' ? asking.value : columns.value.chat && !disabled.value && !editSubmitting.value)
 
 onMounted(() => {
   const measure = () => {

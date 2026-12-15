@@ -14,7 +14,10 @@
     @pointerenter="keep"
     @pointerleave="hide"
   >
-    <span ref="content">{{ tip.text }}</span>
+    <div class="tooltip-line">
+      <span ref="content">{{ tip.text }}</span>
+      <kbd v-if="tip.shortcut" class="shortcut-key">{{ tip.shortcut }}</kbd>
+    </div>
     <div v-if="tip.note" class="tooltip-note">{{ tip.note }}</div>
   </n-tooltip>
 </template>
@@ -22,6 +25,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NTooltip } from 'naive-ui'
+import { shortcutLabels } from '@/lib/shortcuts.js'
 
 // One tooltip per window, not a popover instance for every page, message and tab. An empty
 // data-tooltip reuses the control's accessible name; longer descriptions are always plain text.
@@ -57,7 +61,7 @@ function render() {
   const above = rect.top > window.innerHeight - rect.bottom
   const vertical = rect.height > window.innerHeight / 2 || anchor.closest('.sidebar.left')
   tip.value = {
-    text, note: anchor.dataset.tooltipNote,
+    text, note: anchor.dataset.tooltipNote, shortcut: shortcutLabels[anchor.dataset.shortcut],
     x: vertical ? rect.right : rect.left + rect.width / 2,
     y: vertical ? rect.top + rect.height / 2 : above ? rect.top : rect.bottom,
     placement: vertical ? 'right' : above ? 'top' : 'bottom',
@@ -76,7 +80,7 @@ function enter(event) {
   timer = setTimeout(() => {
     render()
     if (!anchor) return
-    changes.observe(anchor, { attributes: true, attributeFilter: ['aria-label', 'data-tooltip', 'data-tooltip-note'] })
+    changes.observe(anchor, { attributes: true, attributeFilter: ['aria-label', 'data-tooltip', 'data-tooltip-note', 'data-shortcut'] })
     size.observe(anchor)
   }, 400)
 }
@@ -106,5 +110,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.tooltip-line { display: flex; align-items: center; gap: 12px; }
+.tooltip-line > span { min-width: 0; }
 .tooltip-note { color: var(--nw-text-secondary); font-size: 12px; }
 </style>

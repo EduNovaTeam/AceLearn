@@ -47,6 +47,7 @@
         class="action nw-tab"
         type="button"
         data-testid="sidebar-new-chat"
+        data-shortcut="newSession"
         :aria-label="t('nav.newSession')"
         data-tooltip
         :aria-disabled="disabled ? 'true' : undefined"
@@ -59,6 +60,7 @@
         class="action nw-tab"
         type="button"
         data-testid="sidebar-search"
+        data-shortcut="search"
         :aria-label="t('nav.search')"
         data-tooltip
         @click="emit('search-chat')"
@@ -87,9 +89,20 @@
 
     <div class="trailing">
       <button
+        class="action nw-tab shortcuts-action"
+        type="button"
+        data-testid="sidebar-shortcuts"
+        :aria-label="t('shortcuts.title')"
+        data-tooltip data-shortcut="help"
+        @click="emit('open-shortcuts')"
+      >
+        <n-icon :size="19" :component="KeypadOutline" />
+      </button>
+      <button
         class="action nw-tab settings-action"
         type="button"
         data-testid="sidebar-settings"
+        data-shortcut="settings"
         :aria-label="t('nav.settings')"
         data-tooltip
         @click="emit('open-settings')"
@@ -107,6 +120,7 @@ import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import { NIcon } from 'naive-ui'
 import {
   AddOutline,
+  KeypadOutline,
   SearchOutline,
   SettingsOutline,
 } from '@vicons/ionicons5'
@@ -127,7 +141,7 @@ const props = defineProps({
   position: { type: String, default: 'left', validator: (value) => ['left', 'top'].includes(value) },
 })
 const emit = defineEmits([
-  'update:hovered', 'new-chat', 'search-chat', 'open-settings', 'select-session', 'delete-session', 'reorder',
+  'update:hovered', 'new-chat', 'search-chat', 'open-settings', 'open-shortcuts', 'select-session', 'delete-session', 'reorder',
 ])
 
 const pointerInside = ref(false)
@@ -395,6 +409,7 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--nw-border-soft);
 }
 .settings-action { flex: 1 1 auto; }
+.sidebar.left .shortcuts-action { order: 1; }
 
 /* ── top layout: one compact bar ──────────────────────────────────────── */
 .sidebar.top .brand-row { height: 52px; padding: 0 4px; }

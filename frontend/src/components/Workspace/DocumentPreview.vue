@@ -121,6 +121,8 @@
             size="small"
             type="primary"
             data-testid="explain-page"
+            :data-tooltip="t(markdown ? 'preview.explainSection' : 'preview.explainPage')"
+            :data-shortcut="explainSlot.page === focusedPage ? 'explain' : undefined"
             :disabled="disabled"
             @click="explain(explainSlot.page)"
           >
@@ -138,6 +140,7 @@
         size="small"
         class="doc-zoom-reset"
         data-testid="document-zoom"
+        data-shortcut="fit"
         :data-tooltip="t('preview.resetZoom')"
         :disabled="!ready"
         @click="fitToWidth"
@@ -170,6 +173,7 @@
         size="small"
         class="doc-page-current"
         data-testid="page-indicator-current"
+        data-shortcut="jump"
         :style="{ width: pageFieldWidth }"
         :data-tooltip="t('preview.pageJump')"
         @click="startPageEdit"
@@ -182,7 +186,7 @@
       :enabled="translationState.enabled"
       :busy="translationState.busy"
       :settings="translation"
-      @toggle="translator.setEnabled(!translationState.enabled)"
+      @toggle="toggleTranslation"
       @change="(patch) => emit('translation-settings', patch)"
     />
   </section>
@@ -194,6 +198,7 @@ import { NButton, NIcon, NInput, NSpin } from 'naive-ui'
 import { AlertCircleOutline, SparklesOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
 import { useExternalStore } from '@/composables/useExternalStore.js'
+import { useShortcuts } from '@/composables/useShortcuts.js'
 import {
   anchorAt, anchorPoint, centerPage, clamp, clampZoom, COLUMN_GAP, fitWidth, pageAt, pageBandAt, pageRows, pageWidthAt,
   pairColumn, pairedBase, placeColumn, revealTop, scaleColumn, SIDE_PADDING, stackPages, TOP_PADDING, zoomPercent,
@@ -220,7 +225,7 @@ const props = defineProps({
   /** 翻译设置 { showOriginal, sourceLanguage, targetLanguage }。 */
   translation: { type: Object, default: null },
 })
-const emit = defineEmits(['explain', 'focus', 'locate', 'rendered', 'translation-settings'])
+const emit = defineEmits(['explain', 'focus', 'locate', 'rendered', 'translation-settings', 'directory'])
 
 const host = ref(null)
 const size = ref({ width: 0, height: 0 })
@@ -503,6 +508,31 @@ function fitToWidth() {
   fixedBase.value = fitWidth(size.value.width)
   zoom.value = 1
 }
+
+function toggleTranslation() {
+  const state = translationState.value
+  if (state?.available === true) props.translator.setEnabled(!state.enabled)
+}
+
+function turnPage(step) {
+  const page = focusedPage.value
+  // Step over the entire Markdown heading group, not its hidden subheadings.
+  const end = step > 0 && markdown.value ? markdown.value.unitEnd(page, props.headingDepth) : page
+  const target = end + step
+  if (target >= 1 && target <= pages.value.length) void revealPage(unitOf(target))
+}
+
+useShortcuts({
+  jump: () => markdown.value ? emit('directory') : startPageEdit(),
+  previousPage: () => turnPage(-1),
+  nextPage: () => turnPage(1),
+  firstPage: () => revealPage(1),
+  lastPage: () => revealPage(unitOf(pages.value.length)),
+  zoomIn: () => zoomTo((Math.round(zoom.value * 100) + 10) / 100),
+  zoomOut: () => zoomTo((Math.round(zoom.value * 100) - 10) / 100),
+  fit: fitToWidth,
+  translate: toggleTranslation,
+}, () => ready.value && !props.disabled)
 
 function hostPoint(event) {
   const rect = host.value.getBoundingClientRect()

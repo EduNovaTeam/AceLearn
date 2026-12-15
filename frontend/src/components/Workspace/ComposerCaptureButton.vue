@@ -5,7 +5,8 @@
 -->
 <template>
   <!-- Disabled buttons get no pointer events: keep the reason on their wrapper. -->
-  <span class="capture-trigger" :data-tooltip="blocked || t(capturing ? 'chat.screenshotCapturing' : 'chat.screenshot')">
+  <span class="capture-trigger" :data-tooltip="blocked || t(capturing ? 'chat.screenshotCapturing' : 'chat.screenshot')"
+    :data-shortcut="disabled || blocked || capturing ? undefined : 'capture'">
     <n-button
       quaternary
       circle

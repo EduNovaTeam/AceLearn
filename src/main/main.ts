@@ -204,7 +204,11 @@ function installMenu(): void {
       ],
     },
     { role: 'editMenu' },
-    { role: 'viewMenu' },
+    // Electron's default zoom accelerators resize both windows. The reader handles zoom on its preview only.
+    { role: 'viewMenu', submenu: [
+      { role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' },
+      { type: 'separator' }, { role: 'togglefullscreen' },
+    ] },
     { role: 'windowMenu' },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));

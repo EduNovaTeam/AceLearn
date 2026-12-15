@@ -76,6 +76,7 @@
       size="small"
       class="chat-tab-new"
       data-testid="chat-tab-new"
+      data-shortcut="newChat"
       :disabled="disabled"
       :aria-label="t('chat.newConversation')"
       data-tooltip

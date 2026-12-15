@@ -19,6 +19,8 @@
         class="page-menu-trigger nw-tab"
         :class="{ open, active: open }"
         data-testid="explanation-pages"
+        ref="trigger"
+        data-shortcut="directory"
         aria-haspopup="menu"
         :aria-expanded="open"
         :data-tooltip="t('explanation.pages')"
@@ -27,7 +29,7 @@
         <n-icon :size="14" :component="ChevronDownOutline" class="page-menu-arrow" />
       </button>
     </template>
-    <div ref="listEl" class="page-menu" role="menu" data-testid="explanation-page-menu">
+    <div ref="listEl" class="page-menu" role="menu" data-testid="explanation-page-menu" @keydown="moveFocus">
       <div
         v-for="item in pages"
         :key="item.page"
@@ -85,6 +87,24 @@ const emit = defineEmits(['explain', 'reveal-page'])
 
 const open = ref(false)
 const listEl = ref(null)
+const trigger = ref(null)
+
+async function show() {
+  open.value = true
+  await onShow(true)
+  const list = listEl.value
+  const item = list?.querySelector('.is-current .page-menu-label') ?? list?.querySelector('.page-menu-label')
+  item?.focus({ preventScroll: true })
+}
+defineExpose({ show })
+
+function moveFocus(event) {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  event.preventDefault()
+  const row = event.target.closest('.page-menu-row')
+  const next = event.key === 'ArrowDown' ? row.nextElementSibling : row.previousElementSibling
+  next?.querySelector('.page-menu-label')?.focus()
+}
 
 async function onShow(shown) {
   if (!shown) return
@@ -93,11 +113,12 @@ async function onShow(shown) {
   if (row && listEl.value) listEl.value.scrollTop = row.offsetTop - (listEl.value.clientHeight - row.offsetHeight) / 2
 }
 
-/** NPopover only handles Esc when it traps focus; the list leaves focus on the trigger, so listen while it is open. */
+/** NPopover doesn't trap focus: handle Escape both on the trigger and inside the list. */
 function onKeydown(event) {
   if (event.key !== 'Escape') return
   event.preventDefault()
   open.value = false
+  trigger.value?.focus({ preventScroll: true })
 }
 watch(open, (shown) => {
   if (shown) window.addEventListener('keydown', onKeydown)
@@ -107,6 +128,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 function reveal(page) {
   open.value = false
+  trigger.value?.focus({ preventScroll: true })
   emit('reveal-page', page)
 }
 </script>

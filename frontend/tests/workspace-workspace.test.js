@@ -18,7 +18,7 @@ vi.mock('@/composables/useQuoteSelection.js', async () => {
   return {
     useQuoteSelection: (_root, handlers) => {
       mocks.selection = handlers
-      return { action: ref(null), confirm: vi.fn(), dismiss: vi.fn() }
+      return { action: ref(null), confirm: vi.fn(), quoteCurrent: vi.fn(), dismiss: vi.fn() }
     },
   }
 })

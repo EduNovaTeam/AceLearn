@@ -15,7 +15,7 @@
       <div class="content-shell loading-shell" role="status">{{ t('common.loading') }}</div>
     </div>
 
-    <div v-else class="main-page-body" :class="{ 'navigation-top': sidebarPosition === 'top' }">
+    <div v-else class="main-page-body" :inert="guideOpen" :class="{ 'navigation-top': sidebarPosition === 'top' }">
       <div ref="sidebarSlot" class="sidebar-slot" data-testid="sidebar-slot" :style="sidebarSlotStyle">
         <SideBar
           :pinned="Boolean(app?.sidebarPinned)"
@@ -28,6 +28,7 @@
           @new-chat="onNewSession"
           @search-chat="searchOpen = true"
           @open-settings="openSettingsWindow"
+          @open-shortcuts="guideOpen = true"
           @select-session="onSelectSession"
           @reorder="onReorder"
           @delete-session="onDeleteSession"
@@ -48,6 +49,7 @@
       </div>
     </div>
 
+    <ShortcutGuide v-model:show="guideOpen" />
     <!-- Sidebar session search modal; picking a row routes like a sidebar click. -->
     <SearchSessionsModal
       v-if="coordinator"
@@ -71,11 +73,14 @@ import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import SideBar from '@/components/MainPage-components/SideBar.vue'
 import SearchSessionsModal from '@/components/MainPage-components/SearchSessionsModal.vue'
+import ShortcutGuide from '@/components/MainPage-components/ShortcutGuide.vue'
 import WorkspaceContent from '@/components/Workspace/WorkspaceContent.vue'
 import UpdateDialog from '@/components/Workspace/UpdateDialog.vue'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import { ensureAppSettings, refreshAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
 import { openSettingsWindow, useSettingsChannel } from '@/composables/useSettingsWindow.js'
+import { useShortcuts } from '@/composables/useShortcuts.js'
+import { adjacentTab } from '@/lib/shortcuts.js'
 import { readingSettings } from '@/lib/learning/reading-settings.js'
 import { createSessionCoordinator } from '@/lib/pdf/session.js'
 import { acknowledgeNativeDocument, onNativeDocumentsAvailable, pendingNativeDocuments, readNativeDocument } from '@/api/native-documents.js'
@@ -108,6 +113,7 @@ let disposed = false
 
 const hovered = ref(false)
 const searchOpen = ref(false)
+const guideOpen = ref(false)
 
 const sidebarDisabled = computed(() => !app.value || !app.value.ready || Boolean(app.value.busy))
 const sidebarSlotStyle = computed(() => {
@@ -154,20 +160,35 @@ async function onReorder(ids) {
   if (app.value?.error) message.error(app.value.error)
 }
 
-async function onNavigationKey(event) {
-  if (!app.value?.ready || event.defaultPrevented || event.repeat) return
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'b') {
-    event.preventDefault()
-    // The shortcut only reveals an already auto-hidden bar; only Settings changes the saved mode.
-    if (app.value.sidebarPinned) return
-    hovered.value = !hovered.value
-    if (hovered.value) {
-      await nextTick()
-      sidebarSlot.value?.querySelector('button:not([disabled])')?.focus()
-    } else if (sidebarSlot.value?.contains(document.activeElement)) document.activeElement?.blur()
-  } else if (event.key === 'Escape' && !app.value.sidebarPinned && hovered.value && !searchOpen.value) {
-    if (sidebarSlot.value?.contains(document.activeElement)) document.activeElement?.blur()
-    hovered.value = false
+function switchSession(step) {
+  const next = adjacentTab(app.value.sessions, app.value.activeSessionId, step)
+  if (next) onSelectSession(next)
+}
+
+// Only Settings changes the saved pin mode.
+async function toggleSidebar() {
+  if (app.value.sidebarPinned) return
+  hovered.value = !hovered.value
+  if (hovered.value) {
+    await nextTick()
+    sidebarSlot.value?.querySelector('button:not([disabled])')?.focus()
+  } else if (sidebarSlot.value?.contains(document.activeElement)) document.activeElement?.blur()
+}
+
+useShortcuts({
+  settings: openSettingsWindow,
+  search: () => { searchOpen.value = true },
+  help: () => { guideOpen.value = true },
+  sidebar: toggleSidebar,
+  newSession: onNewSession,
+  nextSession: () => switchSession(1),
+  previousSession: () => switchSession(-1),
+}, () => !sidebarDisabled.value)
+
+function onNavigationKey(event) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !app.value?.ready) return
+  if (hovered.value && !searchOpen.value && !guideOpen.value && !document.querySelector('[aria-modal="true"], .page-menu-trigger.open')) {
+    void toggleSidebar()
   }
 }
 

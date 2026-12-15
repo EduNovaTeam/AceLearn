@@ -18,6 +18,7 @@
     <header class="page-explanation-head">
       <n-icon :size="15" :component="SparklesOutline" class="page-explanation-head-icon" />
       <ExplanationPageMenu
+        ref="directory"
         :title="heading"
         :pages="pages"
         :current="page"
@@ -55,7 +56,8 @@
           <p v-if="item.message.status === 'error'" class="page-explanation-error">{{ item.message.error ?? t('explanation.failed') }}</p>
         </article>
         <div v-if="!presentation.formal && !busy" class="page-explanation-actions">
-          <n-button size="small" secondary type="primary" data-testid="explanation-retry" :disabled="disabled" @click="emit('explain', page)">
+          <n-button size="small" secondary type="primary" data-testid="explanation-retry" :disabled="disabled"
+            :data-tooltip="t('explanation.retry')" data-shortcut="explain" @click="emit('explain', page)">
             <template #icon><n-icon :component="RefreshOutline" /></template>
             {{ t('explanation.retry') }}
           </n-button>
@@ -63,7 +65,8 @@
       </template>
       <div v-else class="page-explanation-empty" data-testid="explanation-empty">
         <p class="page-explanation-empty-text">{{ t(section ? 'explanation.sectionNone' : 'explanation.none') }}</p>
-        <n-button type="primary" data-testid="explanation-start" :disabled="disabled" @click="emit('explain', page)">
+        <n-button type="primary" data-testid="explanation-start" :disabled="disabled"
+          :data-tooltip="t(section ? 'explanation.sectionStart' : 'explanation.start')" data-shortcut="explain" @click="emit('explain', page)">
           <template #icon><n-icon :component="SparklesOutline" /></template>
           {{ t(section ? 'explanation.sectionStart' : 'explanation.start') }}
         </n-button>
@@ -100,6 +103,7 @@ const emit = defineEmits(['explain', 'reveal-page'])
 const heading = computed(() => props.title || t('explanation.title', { page: props.page }))
 
 const scrollEl = ref(null)
+const directory = ref(null)
 
 const visible = (message) => !!normalizeMathDelimiters(message?.content ?? '', true, true).trim()
 const busy = computed(() => !!props.presentation?.busy)
@@ -134,7 +138,7 @@ async function revealQuote(quote, timeout = 1500) {
   return range
 }
 
-defineExpose({ revealQuote })
+defineExpose({ revealQuote, openDirectory: () => directory.value?.show() })
 </script>
 
 <style scoped>

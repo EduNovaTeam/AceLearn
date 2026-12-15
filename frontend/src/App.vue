@@ -158,6 +158,18 @@ mark.search-hit {
   outline: 2px solid var(--nw-primary);
   outline-offset: 1px;
 }
+.shortcut-key {
+  display: inline-block;
+  flex: none;
+  white-space: nowrap;
+  border: 1px solid var(--nw-border-control);
+  border-radius: var(--nw-radius);
+  background: var(--nw-bg-base);
+  color: var(--nw-text-secondary);
+  padding: 1px 6px;
+  font: 500 12px/1.4 Lato, system-ui, sans-serif;
+}
+
 /* Shared frame for text hints and interactive translation options. Raw click menus own their frame. */
 .n-popover.n-popover-shared:not(.n-popover--raw) {
   border: 1px solid var(--nw-border-control);

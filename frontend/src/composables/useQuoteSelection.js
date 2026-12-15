@@ -60,12 +60,18 @@ export function useQuoteSelection(root, { onQuote, onPreview, enabled = () => tr
     }
   }
 
-  function confirm() {
-    const current = action.value
+  function apply(quote) {
     dismiss()
-    if (!current) return
+    if (!quote) return
     window.getSelection()?.removeAllRanges()
-    onQuote(current.quote)
+    onQuote(quote)
+  }
+
+  function confirm() { apply(action.value?.quote) }
+
+  // Keyboard selection has no pointerup, and Shift+Arrow can change a previously previewed range.
+  function quoteCurrent() {
+    if (enabled() && root.value) apply(quoteFromSelection(window.getSelection(), root.value))
   }
 
   // A collapsed selection, or one that moved out of the learning area, drops the button.
@@ -95,5 +101,5 @@ export function useQuoteSelection(root, { onQuote, onPreview, enabled = () => tr
     document.removeEventListener('selectionchange', onSelectionChange)
   })
 
-  return { action, confirm, dismiss }
+  return { action, confirm, quoteCurrent, dismiss }
 }

@@ -31,6 +31,7 @@
             size="small"
             class="side-collapse-btn"
             :data-testid="`${name}-collapse`"
+            :data-shortcut="`${name}Panel`"
             :aria-label="t(`${name}.collapse`)"
             data-tooltip
             @click="toggle(true)"
@@ -66,6 +67,7 @@
         size="small"
         class="side-rail-btn"
         :data-testid="`${name}-expand`"
+        :data-shortcut="`${name}Panel`"
         :aria-label="t(`${name}.expand`)"
         data-tooltip
         @click="toggle(false)"
@@ -115,6 +117,7 @@ function toggle(collapsed) {
   props.onChange({ collapsed })
   emit('toggled', collapsed)
 }
+defineExpose({ toggle })
 
 function startResize(event) {
   if (event.button !== 0 || props.preferences.collapsed) return

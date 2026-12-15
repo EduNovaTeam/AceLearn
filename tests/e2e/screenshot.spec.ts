@@ -121,6 +121,16 @@ test('Esc closes the overlay, an unsent screenshot can be removed, and the butto
   await expect(page.getByTestId('screenshot-overlay')).toHaveCount(0);
   expect(await captures(page)).toEqual([]);
 
+  await page.keyboard.press('ControlOrMeta+Shift+s');
+  await expect(page.getByTestId('screenshot-overlay')).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+n');
+  await page.keyboard.press('ControlOrMeta+e');
+  await page.keyboard.press('ControlOrMeta+Shift+t');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('screenshot-overlay')).toHaveCount(0);
+  await expect(page.getByTestId('explanation-empty')).toBeVisible();
+  await expect(page.getByTestId('translate-toggle')).toHaveAttribute('aria-pressed', 'false');
+
   // A narrow frame in the top right corner: its size label stays whole inside the learning area.
   await button.click();
   const area = (await page.getByTestId('learning-area').boundingBox())!;
@@ -150,6 +160,9 @@ test('Esc closes the overlay, an unsent screenshot can be removed, and the butto
     await page.reload();
     await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
     await expect(button).toBeDisabled();
+    await page.keyboard.press('ControlOrMeta+Shift+s');
+    await expect(page.locator('.n-message')).toContainText('提问模型未开启图片输入');
+    await expect(page.getByTestId('screenshot-overlay')).toHaveCount(0);
     await page.locator('.capture-trigger').hover();
     await expect(page.getByRole('tooltip')).toHaveText('提问模型未开启图片输入，无法附带截图');
   } finally {
