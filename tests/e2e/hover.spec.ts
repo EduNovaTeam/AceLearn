@@ -20,8 +20,13 @@ async function hint(page: Page, trigger: Locator, text: string | RegExp, shortcu
   return surface(tip);
 }
 
-test('hover hints are on by default, switch off in both windows and leave click actions available', async ({ page }) => {
+test('turning off hover hints hides tooltips but keeps translation options on hover in the reader', async ({ page }) => {
   await resetLearningData(page);
+  const headers = { Origin: E2E_BASE_URL };
+  const { settings: { translation } } = await (await page.request.get('/api/learning/state')).json();
+  await page.request.put('/api/learning/settings', { headers, data: {
+    translation: { showOriginal: true, sourceLanguage: 'auto', targetLanguage: 'de' },
+  } });
   await page.goto('/');
   await uploadDocument(page, { name: 'Hints.md', mimeType: 'text/markdown', buffer: Buffer.from(
     '# Reading\n\nA complete sentence with enough words to translate in the preview.',
@@ -31,11 +36,11 @@ test('hover hints are on by default, switch off in both windows and leave click 
   const settings = await openSettings(page, 'general');
   const hints = settings.getByRole('switch', { name: '悬浮提示' });
   await expect(hints).toHaveAttribute('aria-checked', 'true');
-  const arrow = page.getByRole('button', { name: '翻译选项' });
+  const arrow = page.getByTestId('translate-menu');
   try {
     await hints.click();
     await expect(hints).toHaveAttribute('aria-checked', 'false');
-    await expect(arrow).toBeVisible();
+    await expect(arrow).toHaveCount(0);
     await settings.getByTestId('settings-tab-search').click();
     await settings.getByTestId('settings-search-drag-bocha').hover();
     await page.getByTestId('sidebar-search').hover();
@@ -44,22 +49,33 @@ test('hover hints are on by default, switch off in both windows and leave click 
     await expect(page.getByRole('tooltip')).toHaveCount(0);
     await expect(settings.getByRole('tooltip')).toHaveCount(0);
     await toggle.hover();
-    await page.waitForTimeout(650);
     const options = page.getByTestId('translate-options');
-    await expect(options).toBeHidden();
-    await arrow.click();
     await expect(options).toBeVisible();
     await expect(toggle).toHaveAttribute('aria-pressed', 'false');
     await expect(options.getByTestId('translate-source')).toBeVisible();
-    await page.keyboard.press('Escape');
+    const target = options.getByTestId('translate-target');
+    await target.click();
+    const systemLanguage = options.locator('.n-base-select-option').filter({ hasText: '系统语言（简体中文）' });
+    const savedTarget = page.waitForResponse(r => r.url().endsWith('/api/learning/settings') && r.request().method() === 'PUT');
+    await systemLanguage.click();
+    expect((await savedTarget).ok()).toBe(true);
+    await expect(target).toContainText('系统语言（简体中文）');
+    await options.getByTestId('translate-source').hover();
+    await expect(options).toBeVisible();
+    await page.mouse.move(10, 10);
     await expect(options).toBeHidden();
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-    await expect(options).toBeHidden();
     await toggle.click();
     await closeSettings(settings);
     await page.reload();
-    await expect(arrow).toBeVisible();
+    await expect(toggle).toBeEnabled();
+    await expect(arrow).toHaveCount(0);
+    await toggle.hover();
+    await expect(options).toBeVisible();
+    await expect(target).toContainText('系统语言（简体中文）');
+    await page.mouse.move(10, 10);
+    await expect(options).toBeHidden();
     const reopened = await openSettings(page, 'general');
     const reloaded = reopened.getByTestId('settings-hover-hints');
     await expect(reloaded).toHaveAttribute('aria-checked', 'false');
@@ -73,7 +89,8 @@ test('hover hints are on by default, switch off in both windows and leave click 
     await reopened.getByTestId('settings-search-drag-bocha').hover();
     await expect(reopened.getByRole('tooltip')).toContainText('拖动调整顺序');
   } finally {
-    await page.request.put('/api/settings', { headers: { Origin: E2E_BASE_URL }, data: { hoverHints: true } });
+    await page.request.put('/api/settings', { headers, data: { hoverHints: true } });
+    await page.request.put('/api/learning/settings', { headers, data: { translation: translation ?? { showOriginal: true, sourceLanguage: 'auto', targetLanguage: 'browser' } } });
   }
 });
 

@@ -17,7 +17,7 @@ import { createInstalledUpdateService } from './installed-update';
 import { NATIVE_OPEN_ACK_CHANNEL, NATIVE_OPEN_AVAILABLE_CHANNEL, NATIVE_OPEN_DIALOG_CHANNEL, NATIVE_OPEN_PENDING_CHANNEL } from './native-open-protocol';
 import { queueDocumentArguments } from './native-open';
 import { resolveDataDir } from './paths';
-import { OPEN_SEARCH_CHANNEL, OPEN_SETTINGS_CHANNEL } from './window-protocol';
+import { OPEN_SEARCH_CHANNEL, OPEN_SETTINGS_CHANNEL, SYSTEM_LANGUAGES_ARG } from './window-protocol';
 import { checkForUpdate, UPDATE_CHANNEL } from './update';
 import { UPDATE_DOWNLOAD_CHANNEL, UPDATE_GET_STATE_CHANNEL, UPDATE_INSTALL_CHANNEL, UPDATE_STATE_CHANNEL } from './update-protocol';
 
@@ -230,6 +230,7 @@ function createWindow(origin: string, page: 'reader' | AuxiliaryPage): BrowserWi
     autoHideMenuBar: true,
     webPreferences: {
       preload: page === 'reader' ? join(import.meta.dirname, 'preload.cjs') : undefined,
+      additionalArguments: page === 'reader' ? [SYSTEM_LANGUAGES_ARG + app.getPreferredSystemLanguages().join(',')] : undefined,
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
     },
   });

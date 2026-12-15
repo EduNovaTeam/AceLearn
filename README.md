@@ -112,7 +112,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - Reopening a session returns to the page you left. With **Settings → General → Reopen the last session at startup** (off by default) the app starts on the session it was closed on
 - In **Settings → Personalization → Interface text size**, choose 12, 13, 14, 15 or 16 px (default: 14 px), or enter any size in that range with up to two decimal places. This does not change courseware text or preview zoom.
 - **Search sessions** opens a separate window. Search by session title, filename or message text. Use the arrow keys and Enter, or click a result, to open it in the reader. Esc closes the search window.
-- **Settings → General → Hover hints** is on by default. Turn it off to hide tooltips in all windows. Use the arrow next to Translate to open its options instead.
+- **Settings → General → Hover hints** is on by default. Turn it off to hide tooltips in all windows. Hovering over Translate still opens the translation controls.
 
 ### Keyboard shortcuts
 

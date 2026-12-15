@@ -55,7 +55,7 @@ const NewSession = z.object({
   fileType: z.enum(['pdf', 'pptx', 'docx', 'md']), totalPages: Page,
 });
 const Panel = z.object({ collapsed: z.boolean(), width: z.number().min(0).max(10_000).transform(Math.round) });
-/** 「一键翻译」设置：展示原文（原件与译文两列对照）、源语言（auto = 自动识别）、目标语言（browser = 浏览器语言）。 */
+/** 「一键翻译」设置：展示原文（原件与译文两列对照）、源语言（auto = 自动识别）、目标语言（沿用 browser 存储值表示跟随系统）。 */
 const Translation = z.object({
   showOriginal: z.boolean(),
   sourceLanguage: z.union([z.literal('auto'), z.string().refine(isTranslationLanguage)]),

@@ -1,5 +1,6 @@
 /**
  * 预加载脚本（sandbox + contextIsolation）：页面只拿到这些能力 ——
+ * window.deckrush.systemLanguages：操作系统首选语言列表，供翻译目标使用；
  * window.deckrush.openSettings()：打开或聚焦唯一的设置窗口；
  * window.deckrush.openSearch()：打开或聚焦搜索会话窗口；
  * window.deckrush.openDocuments()：打开系统课件选择器；
@@ -27,7 +28,7 @@ import {
   type NativeOpenItems,
   type NativeOpenItem,
 } from './native-open-protocol';
-import { OPEN_SEARCH_CHANNEL, OPEN_SETTINGS_CHANNEL } from './window-protocol';
+import { OPEN_SEARCH_CHANNEL, OPEN_SETTINGS_CHANNEL, SYSTEM_LANGUAGES_ARG } from './window-protocol';
 import { UPDATE_CHANNEL, type AvailableUpdate } from './update';
 import {
   UPDATE_DOWNLOAD_CHANNEL,
@@ -39,6 +40,8 @@ import {
 } from './update-protocol';
 
 contextBridge.exposeInMainWorld('deckrush', {
+  systemLanguages: process.argv.find(arg => arg.startsWith(SYSTEM_LANGUAGES_ARG))
+    ?.slice(SYSTEM_LANGUAGES_ARG.length).split(','),
   openSettings: (): Promise<void> => ipcRenderer.invoke(OPEN_SETTINGS_CHANNEL),
   openSearch: (): Promise<void> => ipcRenderer.invoke(OPEN_SEARCH_CHANNEL),
   openDocuments: (): Promise<void> => ipcRenderer.invoke(NATIVE_OPEN_DIALOG_CHANNEL),

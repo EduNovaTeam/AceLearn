@@ -6,14 +6,15 @@
 export const TRANSLATION_LANGUAGES = [
   'zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'pt', 'it', 'ru', 'uk', 'pl', 'nl', 'tr', 'ar', 'hi', 'th', 'vi', 'id',
 ]
-/** 源语言「自动检测」与目标语言「浏览器语言」。 */
+/** 源语言「自动检测」与目标语言「系统语言」。 */
 export const AUTO_SOURCE = 'auto'
-export const BROWSER_TARGET = 'browser'
+// Keep the existing on-disk/API value so older profiles continue to follow the system.
+export const SYSTEM_TARGET = 'browser'
 
 /** @typedef {{ showOriginal: boolean, sourceLanguage: string, targetLanguage: string }} TranslationSettings */
 
-/** 未保存过设置时的默认值：原文与译文两列对照，自动检测源语言，翻译成浏览器语言。 */
-export const DEFAULT_TRANSLATION = Object.freeze({ showOriginal: true, sourceLanguage: AUTO_SOURCE, targetLanguage: BROWSER_TARGET })
+/** 未保存过设置时的默认值：原文与译文两列对照，自动检测源语言，翻译成系统语言。 */
+export const DEFAULT_TRANSLATION = Object.freeze({ showOriginal: true, sourceLanguage: AUTO_SOURCE, targetLanguage: SYSTEM_TARGET })
 
 const isLanguage = value => TRANSLATION_LANGUAGES.includes(value)
 
@@ -22,20 +23,21 @@ export function translationSettings(value) {
   return {
     showOriginal: typeof value?.showOriginal === 'boolean' ? value.showOriginal : DEFAULT_TRANSLATION.showOriginal,
     sourceLanguage: isLanguage(value?.sourceLanguage) ? value.sourceLanguage : AUTO_SOURCE,
-    targetLanguage: isLanguage(value?.targetLanguage) ? value.targetLanguage : BROWSER_TARGET,
+    targetLanguage: isLanguage(value?.targetLanguage) ? value.targetLanguage : SYSTEM_TARGET,
   }
 }
 
 /** 一个 BCP 47 语言标签对应的可选语言，没有对应时为 null（zh-TW / zh-HK / zh-MO / zh-Hant-* 为繁体）。 */
 export function matchLanguage(tag) {
-  const lower = String(tag || '').toLowerCase()
+  const lower = String(tag || '').replace(/[.@].*$/, '').replaceAll('_', '-').toLowerCase()
   if (/^zh(?:-|$)/.test(lower)) return /-(?:hant|tw|hk|mo)(?:-|$)/.test(lower) ? 'zh-Hant' : 'zh-Hans'
   const primary = lower.split('-')[0]
   return isLanguage(primary) ? primary : null
 }
 
-/** 浏览器语言（按 navigator.languages 的优先顺序）对应的目标语言；都不在列表内时用英语。 */
-export function browserLanguage(tags = typeof navigator === 'undefined' ? [] : (navigator.languages?.length ? navigator.languages : [navigator.language])) {
+/** 桌面端按操作系统的语言优先级选择；独立浏览器版只能使用浏览器提供的语言列表。 */
+export function systemLanguage(tags = globalThis.window?.deckrush?.systemLanguages) {
+  tags ??= globalThis.navigator?.languages?.length ? navigator.languages : [globalThis.navigator?.language]
   for (const tag of tags) {
     const code = matchLanguage(tag)
     if (code) return code
@@ -43,9 +45,9 @@ export function browserLanguage(tags = typeof navigator === 'undefined' ? [] : (
   return 'en'
 }
 
-/** 设置里的目标语言（「浏览器语言」解析为具体语言）。 */
+/** 设置里的目标语言（「系统语言」解析为具体语言）。 */
 export function targetLanguage(settings, tags) {
-  return settings.targetLanguage === BROWSER_TARGET ? browserLanguage(tags) : settings.targetLanguage
+  return settings.targetLanguage === SYSTEM_TARGET ? systemLanguage(tags) : settings.targetLanguage
 }
 
 /** 语言在界面语言 `uiLocale` 下的名称；运行环境不支持 Intl.DisplayNames 时用代码。 */

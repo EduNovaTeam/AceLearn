@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  browserLanguage, enoughText, matchLanguage, needsTranslation, targetLanguage, translationSettings,
+  systemLanguage, enoughText, matchLanguage, needsTranslation, targetLanguage, translationSettings,
 } from '@/lib/translation/languages.js'
 import { pdfBlocks } from '@/lib/translation/pdf-blocks.js'
 import { formulaSegments, isPureFormula, mathSpans, planFormula } from '@/lib/translation/formula.js'
@@ -11,17 +11,28 @@ import { PreviewTranslator } from '@/lib/translation/translator.js'
 import { COLUMN_GAP, pageRows, pairColumn, pairedBase, placeColumn, stackPages } from '@/lib/layout/preview.js'
 
 describe('translation languages', () => {
-  it('maps browser language tags to the offered languages, Traditional Chinese by region or script', () => {
+  it('maps system language tags to the offered languages, Traditional Chinese by region or script', () => {
     expect(matchLanguage('zh-CN')).toBe('zh-Hans')
     expect(matchLanguage('zh')).toBe('zh-Hans')
     expect(matchLanguage('zh-TW')).toBe('zh-Hant')
     expect(matchLanguage('zh-Hant-HK')).toBe('zh-Hant')
     expect(matchLanguage('en-GB')).toBe('en')
     expect(matchLanguage('tlh')).toBeNull()
-    expect(browserLanguage(['tlh', 'fr-CA', 'en'])).toBe('fr')
-    expect(browserLanguage([])).toBe('en')
+    expect(systemLanguage(['tlh', 'fr-CA', 'en'])).toBe('fr')
+    expect(systemLanguage([])).toBe('en')
     expect(targetLanguage({ targetLanguage: 'browser' }, ['ja-JP'])).toBe('ja')
     expect(targetLanguage({ targetLanguage: 'de' }, ['ja-JP'])).toBe('de')
+  })
+
+  it('resolves the saved automatic target through OS preferences, not the interface or browser locale', () => {
+    vi.stubGlobal('deckrush', { systemLanguages: ['tlh', 'zh_TW.UTF-8', 'en-US'] })
+    try {
+      expect(systemLanguage()).toBe('zh-Hant')
+      expect(targetLanguage(translationSettings({ targetLanguage: 'browser' }))).toBe('zh-Hant')
+      expect(targetLanguage(translationSettings({ targetLanguage: 'ko' }))).toBe('ko')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('defaults missing or unknown settings', () => {
