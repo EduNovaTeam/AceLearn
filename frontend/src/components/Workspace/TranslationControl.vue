@@ -159,5 +159,5 @@ const targetOptions = computed(() => [
 }
 .translate-menu:is(:hover, :focus-visible) { border-color: var(--nw-border-hover); }
 .translate-option-divider { height: 1px; margin: 2px 0; background: var(--nw-border-soft, var(--nw-border)); }
-.translate-option-label { margin-top: 2px; font-size: 12px; color: var(--nw-text-secondary); }
+.translate-option-label { margin-top: 2px; font-size: calc(12px * var(--nw-ui-scale, 1)); color: var(--nw-text-secondary); }
 </style>

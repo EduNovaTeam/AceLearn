@@ -148,7 +148,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
 .doc {
   flex: 1 1 auto;
   width: 100%;
-  font-size: 15px;
+  font-size: calc(15px * var(--nw-ui-scale, 1));
   line-height: 1.75;
   color: var(--nw-text-primary);
   word-break: break-word;
@@ -156,9 +156,9 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
   min-width: 0;
 }
 .reply-skeleton { margin: 4px 0 6px 0; }
-.msg-empty { margin: 0; font-size: 12px; color: var(--nw-text-tertiary); }
-.msg-stopped { margin: 8px 0 0; font-size: 12px; color: var(--nw-warning); }
-.msg-error { margin: 8px 0 0; font-size: 12px; color: var(--nw-danger); }
+.msg-empty { margin: 0; font-size: calc(12px * var(--nw-ui-scale, 1)); color: var(--nw-text-tertiary); }
+.msg-stopped { margin: 8px 0 0; font-size: calc(12px * var(--nw-ui-scale, 1)); color: var(--nw-warning); }
+.msg-error { margin: 8px 0 0; font-size: calc(12px * var(--nw-ui-scale, 1)); color: var(--nw-danger); }
 .user-col {
   max-width: 78%;
   display: flex;
@@ -169,7 +169,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
 .bubble {
   padding: 10px 14px;
   border-radius: var(--nw-radius);
-  font-size: 14px;
+  font-size: calc(14px * var(--nw-ui-scale, 1));
   line-height: 1.6;
   color: var(--nw-text-primary);
   word-break: break-word;
@@ -193,13 +193,13 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
 .attachment-row > :first-child { margin-left: auto; }
 .msg-page {
   margin-top: -2px;
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary);
 }
 .msg-page:hover { color: var(--nw-primary); }
 .message-actions { display: flex; align-items: center; gap: 10px; min-height: 20px; color: var(--nw-text-tertiary); }
 .answer-actions { margin-top: 8px; }
 .user-actions { justify-content: flex-end; }
-.message-branches { display: flex; align-items: center; gap: 10px; color: var(--nw-text-tertiary); font-size: 12px; }
+.message-branches { display: flex; align-items: center; gap: 10px; color: var(--nw-text-tertiary); font-size: calc(12px * var(--nw-ui-scale, 1)); }
 .user-col.is-editing { width: 100%; max-width: 100%; min-width: 0; }
 </style>

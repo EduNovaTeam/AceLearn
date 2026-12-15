@@ -224,7 +224,7 @@ onMounted(() => {
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   cursor: pointer;
 }
 .chat-tab.active .chat-tab-main { font-weight: 600; }

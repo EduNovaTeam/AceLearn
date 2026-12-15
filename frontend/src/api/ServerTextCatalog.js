@@ -1,5 +1,6 @@
 // 中文服务端文案 → 英文（英文界面在 API 边界替换）。键必须与 src/server、src/lib 返回的文案逐字一致。
 export const EXACT = {
+  '界面文字大小必须在 12 到 16 之间，最多保留两位小数。': 'Interface text size must be between 12 and 16 with at most two decimal places.',
   '页面图片请求已失效。': 'The page image request has expired.',
   '页面图片响应无效。': 'Invalid page image response.',
   '页面图片不可用。': 'The page image is unavailable.',

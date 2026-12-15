@@ -345,7 +345,7 @@ onBeforeUnmount(() => {
   border-radius: var(--nw-radius);
   background: var(--nw-bg-warning-panel, rgba(245, 158, 11, 0.12));
   color: var(--nw-text-primary, #1f2329);
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
 }
 .unavailable-shell {
   justify-content: flex-start;
@@ -354,7 +354,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   color: var(--nw-text-tertiary, #8a94a6);
-  font-size: 14px;
+  font-size: calc(14px * var(--nw-ui-scale, 1));
 }
 .workspace-empty {
   flex: 1 1 auto;
@@ -370,13 +370,13 @@ onBeforeUnmount(() => {
 }
 .workspace-empty h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: calc(20px * var(--nw-ui-scale, 1));
   font-weight: 700;
   color: var(--nw-text-primary, #1f2329);
 }
 .workspace-empty p {
   margin: 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   line-height: 1.7;
 }
 </style>

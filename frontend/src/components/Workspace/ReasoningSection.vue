@@ -241,7 +241,7 @@ onBeforeUnmount(stopRotation)
   white-space: pre-wrap;
   word-break: break-word;
   font-family: var(--nw-font-mono, ui-monospace, 'SF Mono', Consolas, monospace);
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   line-height: 1.6;
   color: var(--nw-text-secondary);
 }
@@ -254,7 +254,7 @@ onBeforeUnmount(stopRotation)
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   line-height: 1.5;
 }
 .tool-call-icon { flex: 0 0 auto; color: var(--nw-primary); }
@@ -268,7 +268,7 @@ onBeforeUnmount(stopRotation)
 .tool-call-status {
   flex: 0 0 auto;
   padding: 0 6px;
-  font-size: 11px;
+  font-size: calc(11px * var(--nw-ui-scale, 1));
 }
 .tool-call-status.running { color: var(--nw-warning); }
 .tool-call-status.done { color: var(--nw-success); }
@@ -276,13 +276,13 @@ onBeforeUnmount(stopRotation)
 .tool-call-error { color: var(--nw-danger); }
 .tool-call-error {
   margin: 2px 0 0 19px;
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .tool-call-empty {
   margin: 2px 0 0 19px;
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary);
 }
 .tool-call-items { margin: 2px 0 0 12px; }
@@ -294,7 +294,7 @@ onBeforeUnmount(stopRotation)
   min-height: 26px;
   border-radius: var(--nw-radius);
   color: var(--nw-text-secondary);
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   line-height: 1.4;
   text-decoration: none;
 }
@@ -312,7 +312,7 @@ onBeforeUnmount(stopRotation)
   flex: 0 0 88px;
   overflow: hidden;
   color: var(--nw-text-tertiary);
-  font-size: 11px;
+  font-size: calc(11px * var(--nw-ui-scale, 1));
   text-overflow: ellipsis;
   white-space: nowrap;
 }

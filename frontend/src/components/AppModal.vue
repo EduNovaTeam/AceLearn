@@ -174,7 +174,7 @@ onBeforeUnmount(() => {
 }
 .app-modal-title {
   flex: 1 1 auto;
-  font-size: 15px;
+  font-size: calc(15px * var(--nw-ui-scale, 1));
   font-weight: 600;
   color: var(--nw-text-primary, #1f2329);
 }

@@ -146,12 +146,12 @@ async function onPick(key) {
   gap: 12px;
 }
 .theme-picker-title {
-  font-size: 14px;
+  font-size: calc(14px * var(--nw-ui-scale, 1));
   font-weight: 600;
   color: var(--nw-text-primary);
 }
 .theme-picker-sub {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary);
 }
 .theme-picker-current {

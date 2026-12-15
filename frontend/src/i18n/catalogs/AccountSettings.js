@@ -23,6 +23,8 @@ const messages = {
     'settings.language.english': 'English',
 
     'settings.theme.title': '主题外观',
+    'settings.uiFontSize': '界面文字大小',
+    'settings.uiFontSizeHelp': '默认 14 px，不改变课件原文大小',
     'settings.navigation.position': '课件标签位置',
     'settings.navigation.left': '左侧栏',
     'settings.navigation.top': '顶部栏',
@@ -250,6 +252,8 @@ const messages = {
     'settings.language.english': 'English',
 
     'settings.theme.title': 'Appearance',
+    'settings.uiFontSize': 'Interface text size',
+    'settings.uiFontSizeHelp': 'Default: 14 px. Courseware text is unchanged.',
     'settings.theme.help': 'Switch the palette of the whole app',
     'settings.theme.current': 'Current: ',
     'settings.theme.saveFailed': 'Could not save the theme',

@@ -331,7 +331,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 15px;
+  font-size: calc(15px * var(--nw-ui-scale, 1));
   font-weight: 600;
 }
 
@@ -351,7 +351,7 @@ onBeforeUnmount(() => {
   padding: 0 10px;
   border: none;
   font: inherit;
-  font-size: 14px;
+  font-size: calc(14px * var(--nw-ui-scale, 1));
   text-align: left;
   cursor: pointer;
   white-space: nowrap;

@@ -325,7 +325,7 @@ export function buildNaiveOverrides(tokens) {
     boxShadow: tokens.shadowRaised,
     borderRadius: tokens.radius,
     padding: '8px 10px',
-    fontSize: '12.5px',
+    fontSize: 'calc(12.5px * var(--nw-ui-scale, 1))',
   }
   const frame = {
     border: `1px solid ${tokens.borderControl}`,

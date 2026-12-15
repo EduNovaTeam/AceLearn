@@ -181,7 +181,7 @@ function reveal(page) {
   background: transparent;
   color: var(--nw-text-primary);
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   text-align: left;
   white-space: nowrap;
   text-overflow: ellipsis;

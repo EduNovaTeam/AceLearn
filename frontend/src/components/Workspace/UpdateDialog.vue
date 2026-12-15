@@ -171,10 +171,10 @@ function retry() {
 </script>
 
 <style scoped>
-.update-text { margin: 0; font-size: 13px; line-height: 1.7; color: var(--nw-text-secondary); }
+.update-text { margin: 0; font-size: calc(13px * var(--nw-ui-scale, 1)); line-height: 1.7; color: var(--nw-text-secondary); }
 .update-stage { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 6px 0; text-align: center; }
 .update-stage :deep(.n-progress) { width: 100%; }
-.update-status { margin: 0; font-size: 14px; font-weight: 600; color: var(--nw-text-primary); }
-.update-detail { margin: 0; font-size: 12px; line-height: 1.7; color: var(--nw-text-secondary); }
+.update-status { margin: 0; font-size: calc(14px * var(--nw-ui-scale, 1)); font-weight: 600; color: var(--nw-text-primary); }
+.update-detail { margin: 0; font-size: calc(12px * var(--nw-ui-scale, 1)); line-height: 1.7; color: var(--nw-text-secondary); }
 .update-actions { display: flex; justify-content: flex-end; gap: 10px; }
 </style>

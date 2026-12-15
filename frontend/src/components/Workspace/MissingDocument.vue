@@ -72,9 +72,9 @@ function onPick(event) {
   text-align: center;
 }
 .doc-missing-icon { color: var(--nw-text-tertiary); }
-.doc-missing-title { margin: 4px 0 0; font-size: 17px; font-weight: 700; color: var(--nw-text-primary); }
-.doc-missing-name { margin: 0; font-size: 14px; color: var(--nw-text-secondary); overflow-wrap: anywhere; }
-.doc-missing-body { margin: 0; font-size: 13px; line-height: 1.7; color: var(--nw-text-tertiary); }
-.doc-missing-path { margin: 0 0 8px; font-size: 12px; color: var(--nw-text-tertiary); overflow-wrap: anywhere; }
+.doc-missing-title { margin: 4px 0 0; font-size: calc(17px * var(--nw-ui-scale, 1)); font-weight: 700; color: var(--nw-text-primary); }
+.doc-missing-name { margin: 0; font-size: calc(14px * var(--nw-ui-scale, 1)); color: var(--nw-text-secondary); overflow-wrap: anywhere; }
+.doc-missing-body { margin: 0; font-size: calc(13px * var(--nw-ui-scale, 1)); line-height: 1.7; color: var(--nw-text-tertiary); }
+.doc-missing-path { margin: 0 0 8px; font-size: calc(12px * var(--nw-ui-scale, 1)); color: var(--nw-text-tertiary); overflow-wrap: anywhere; }
 .doc-missing-input { display: none; }
 </style>

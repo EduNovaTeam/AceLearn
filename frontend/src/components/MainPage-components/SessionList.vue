@@ -301,7 +301,7 @@ defineExpose({ reveal })
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   text-align: left;
   cursor: pointer;
 }
@@ -359,7 +359,7 @@ defineExpose({ reveal })
 .empty-hint {
   flex: 0 0 auto;
   padding: 6px 12px;
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
 }
 @media (prefers-reduced-motion: reduce) {

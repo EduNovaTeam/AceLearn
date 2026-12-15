@@ -14,7 +14,7 @@
 <script setup>
 // Application shell: global Naive UI providers, plus the theme runtime that
 // drives `themeOverrides` / `darkTheme` and the interface language.
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { locale } from '@/i18n/Index.js'
 import {
   NConfigProvider,
@@ -30,6 +30,7 @@ import {
 import { useThemeRuntime } from '@/theme/ThemeRuntime.js'
 import AppTooltip from '@/components/AppTooltip.vue'
 import { useAppSettings } from '@/composables/useAppSettings.js'
+import { UI_FONT_SIZE } from '../../src/lib/ui-font-size'
 
 const { settings } = useAppSettings()
 
@@ -39,7 +40,22 @@ const { settings } = useAppSettings()
 // re-renders the whole tree against the new palette.
 const theme = useThemeRuntime()
 const naiveTheme = computed(() => (theme.scheme === 'dark' ? darkTheme : null))
-const themeOverrides = computed(() => theme.overrides)
+// Scale interface type, not the window, icons, or the rendered courseware. The root also covers teleports.
+const fontScale = computed(() => (settings.value?.uiFontSize ?? UI_FONT_SIZE.default) / UI_FONT_SIZE.default)
+watch(fontScale, scale => document.documentElement.style.setProperty('--nw-ui-scale', String(scale)), { immediate: true })
+const themeOverrides = computed(() => {
+  const overrides = theme.overrides
+  if (fontScale.value === 1) return overrides
+  const size = px => `${px * fontScale.value}px`
+  return {
+    ...overrides,
+    common: {
+      ...overrides.common,
+      fontSize: size(14), fontSizeMini: size(12), fontSizeTiny: size(12), fontSizeSmall: size(14),
+      fontSizeMedium: size(14), fontSizeLarge: size(15), fontSizeHuge: size(16),
+    },
+  }
+})
 const naiveLocale = computed(() => locale.value === 'en' ? enUS : zhCN)
 const naiveDateLocale = computed(() => locale.value === 'en' ? dateEnUS : dateZhCN)
 </script>
@@ -52,6 +68,7 @@ html, body, #app {
   font-family: Lato, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
 }
 body {
+  font-size: calc(16px * var(--nw-ui-scale, 1));
   background: var(--nw-bg-base, #FFFFFF);
   color: var(--nw-text-primary, #1F2329);
 }
@@ -170,7 +187,7 @@ mark.search-hit {
   background: var(--nw-bg-base);
   color: var(--nw-text-secondary);
   padding: 1px 6px;
-  font: 500 12px/1.4 Lato, system-ui, sans-serif;
+  font: 500 calc(12px * var(--nw-ui-scale, 1))/1.4 Lato, system-ui, sans-serif;
 }
 
 /* Shared frame for text hints and interactive translation options. Raw click menus own their frame. */

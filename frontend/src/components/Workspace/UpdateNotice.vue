@@ -65,7 +65,7 @@ function close() {
   border-radius: var(--nw-radius);
   background: var(--nw-bg-elevated);
   box-shadow: var(--nw-shadow-raised);
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   line-height: 20px;
 }
 .update-icon { color: var(--nw-primary); }

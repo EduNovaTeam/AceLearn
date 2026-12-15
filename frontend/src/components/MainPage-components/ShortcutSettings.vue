@@ -117,9 +117,9 @@ onBeforeUnmount(() => window.removeEventListener('blur', cancel))
 .shortcut-settings { padding: 4px 22px 12px; color: var(--nw-text-primary); }
 .toolbar { display: flex; align-items: center; gap: 12px; }
 .toolbar :deep(.n-input) { flex: 1; min-width: 0; }
-.instructions, small { display: block; color: var(--nw-text-secondary); font-size: 12.5px; line-height: 1.5; }
+.instructions, small { display: block; color: var(--nw-text-secondary); font-size: calc(12.5px * var(--nw-ui-scale, 1)); line-height: 1.5; }
 .instructions { margin: 8px 0; }
-h3 { font-size: 13px; margin: 20px 0 4px; color: var(--nw-primary); }
+h3 { font-size: calc(13px * var(--nw-ui-scale, 1)); margin: 20px 0 4px; color: var(--nw-primary); }
 .binding {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 28px;
@@ -127,7 +127,7 @@ h3 { font-size: 13px; margin: 20px 0 4px; color: var(--nw-primary); }
   gap: 4px 10px;
   min-height: 43px;
   padding-block: 6px;
-  font-size: 14px;
+  font-size: calc(14px * var(--nw-ui-scale, 1));
 }
 .binding + .binding { border-top: 1px solid var(--nw-border-soft); }
 .binding-key, .restore {
@@ -137,7 +137,7 @@ h3 { font-size: 13px; margin: 20px 0 4px; color: var(--nw-primary); }
   border: 1px solid transparent;
   border-radius: var(--nw-radius);
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   color: var(--nw-text-secondary);
   cursor: pointer;
   background: transparent;
@@ -153,5 +153,5 @@ button:disabled { cursor: default; }
   color: var(--nw-primary);
   background: color-mix(in srgb, var(--nw-primary) 8%, var(--nw-bg-base));
 }
-.conflict { grid-column: 1 / -1; color: var(--nw-error, var(--nw-text-primary)); font-size: 13px; text-align: right; }
+.conflict { grid-column: 1 / -1; color: var(--nw-error, var(--nw-text-primary)); font-size: calc(13px * var(--nw-ui-scale, 1)); text-align: right; }
 </style>

@@ -1,6 +1,9 @@
 /* @vue-office 渲染结果的外框由文档框提供：去掉库自带的黑/灰底、固定高度与内部滚动，
    页面按自然尺寸纵向排列，整份讲义的高度即全部页面高度。 */
 .office-document {
+  /* Shared Markdown styles also render chat. Courseware keeps its own typography and zoom. */
+  --nw-ui-scale: 1;
+  font-size: 16px;
   position: relative;
   width: max-content;
   transform-origin: 0 0;

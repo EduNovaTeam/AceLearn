@@ -112,5 +112,5 @@ onBeforeUnmount(() => {
 <style scoped>
 .tooltip-line { display: flex; align-items: center; gap: 12px; }
 .tooltip-line > span { min-width: 0; }
-.tooltip-note { color: var(--nw-text-secondary); font-size: 12px; }
+.tooltip-note { color: var(--nw-text-secondary); font-size: calc(12px * var(--nw-ui-scale, 1)); }
 </style>

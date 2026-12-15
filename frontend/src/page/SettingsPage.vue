@@ -75,6 +75,42 @@
             </div>
             <ThemePicker compact />
           </div>
+          <div class="setting-row font-size-row">
+            <div class="setting-row-text">
+              <div id="ui-font-label" class="setting-title">{{ t('settings.uiFontSize') }}</div>
+              <div class="setting-sub">{{ t('settings.uiFontSizeHelp') }}</div>
+            </div>
+            <div class="font-size-controls" role="group" aria-labelledby="ui-font-label">
+              <NSlider
+                class="font-size-slider"
+                data-testid="settings-font-slider"
+                :value="fontSize"
+                :min="UI_FONT_SIZE.min"
+                :max="UI_FONT_SIZE.max"
+                :step="1"
+                :marks="fontMarks"
+                :tooltip="false"
+                @dragstart="dragSize = fontSize"
+                @update:value="onFontSlide"
+                @dragend="finishFontSlide"
+              />
+              <NInputNumber
+                class="font-size-number"
+                data-testid="settings-font-number"
+                :input-props="{ 'aria-label': t('settings.uiFontSize'), inputmode: 'decimal' }"
+                :value="fontSize"
+                :min="UI_FONT_SIZE.min"
+                :max="UI_FONT_SIZE.max"
+                :step="0.01"
+                :precision="2"
+                :show-button="false"
+                :update-value-on-input="false"
+                @update:value="saveFontSize"
+              >
+                <template #suffix>px</template>
+              </NInputNumber>
+            </div>
+          </div>
           <template v-if="navigation?.ready">
             <div class="setting-row">
               <div class="setting-row-text">
@@ -767,8 +803,9 @@
 
 <script setup>
 import { t } from '@/i18n/Index.js'
+import { UI_FONT_SIZE } from '../../../src/lib/ui-font-size'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NInputNumber, NSelect, NSlider, NSwitch, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline, BanOutline, BookOutline, ChatbubblesOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
   FlashOutline, GlobeOutline, OptionsOutline, PersonCircleOutline, ReorderThreeOutline, SparklesOutline, TrashOutline,
@@ -1129,6 +1166,30 @@ async function patch(payload) {
   return result
 }
 
+// The thumb follows a precise typed value without rounding it to a preset. Persist only on release.
+const fontMarks = Object.fromEntries(Array.from({ length: UI_FONT_SIZE.max - UI_FONT_SIZE.min + 1 }, (_, index) => {
+  const px = UI_FONT_SIZE.min + index
+  return [px, String(px)]
+}))
+const dragSize = ref(null)
+const pendingSize = ref(null)
+const fontSize = computed(() => dragSize.value ?? pendingSize.value ?? settings.value?.uiFontSize ?? UI_FONT_SIZE.default)
+function onFontSlide(value) {
+  if (dragSize.value !== null) dragSize.value = value
+  else void saveFontSize(value)
+}
+function finishFontSlide() {
+  const value = dragSize.value
+  dragSize.value = null
+  void saveFontSize(value)
+}
+async function saveFontSize(value) {
+  if (value === null || value === fontSize.value) return
+  pendingSize.value = value
+  await patch({ uiFontSize: value })
+  if (pendingSize.value === value) pendingSize.value = null
+}
+
 async function saveLanguage(value) {
   if (!value || value === settings.value?.language) return
   await patch({ language: value })
@@ -1230,7 +1291,7 @@ async function saveCompaction(value) {
   padding: 0 12px;
   cursor: pointer;
   text-align: left;
-  font-size: 14px;
+  font-size: calc(14px * var(--nw-ui-scale, 1));
 }
 .settings-tag:not(.active):not(:hover) { color: var(--nw-text-secondary); }
 .settings-tag.active { font-weight: 600; }
@@ -1259,13 +1320,13 @@ async function saveCompaction(value) {
   min-width: 0;
 }
 .setting-title {
-  font-size: 14px;
+  font-size: calc(14px * var(--nw-ui-scale, 1));
   font-weight: 600;
   color: var(--nw-text-primary, #1f2329);
 }
 .setting-sub {
   margin-top: 4px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--nw-ui-scale, 1));
   color: var(--nw-text-secondary);
   line-height: 1.5;
 }
@@ -1281,6 +1342,15 @@ async function saveCompaction(value) {
   flex-shrink: 0;
 }
 /* 对话: number inputs on the right of a row; the courseware range shows two labelled ones side by side. */
+.font-size-controls {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  flex: 0 0 302px;
+  min-width: 0;
+}
+.font-size-slider { min-width: 0; margin: 0 0 20px 8px; }
+.font-size-number { flex: 0 0 96px; font-variant-numeric: tabular-nums; }
 .chat-range {
   display: flex;
   gap: 12px;
@@ -1301,7 +1371,8 @@ async function saveCompaction(value) {
 }
 @media (max-width: 720px) {
   .settings-shell { grid-template-columns: 144px minmax(0, 1fr); }
-  .setting-row:has(.chat-range) { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .setting-row:has(.chat-range), .font-size-row { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .font-size-controls { flex: none; width: 100%; }
   .model-card :is(.model-fields, .model-capabilities) { grid-template-columns: minmax(0, 1fr); }
 }
 .state-row {
@@ -1310,7 +1381,7 @@ async function saveCompaction(value) {
   place-content: center;
   padding: 24px;
   color: var(--nw-text-tertiary, #8a94a6);
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
 }
 
 /* ── Model rows ──────────────────────────────────────────────────────── */
@@ -1351,7 +1422,7 @@ async function saveCompaction(value) {
   padding: 3px 9px;
   background: transparent;
   color: var(--nw-text-secondary, #5a6470);
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1376,12 +1447,12 @@ async function saveCompaction(value) {
   min-width: 0;
 }
 .field-label {
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   font-weight: 600;
   color: var(--nw-text-secondary, #5a6470);
 }
 .field-hint {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
   line-height: 1.45;
 }
@@ -1485,7 +1556,7 @@ async function saveCompaction(value) {
 .search-key-link:hover { text-decoration: underline; }
 .search-warning {
   margin: 4px 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   color: var(--nw-warning, #d97706);
 }
 .search-providers {
@@ -1527,12 +1598,12 @@ async function saveCompaction(value) {
 .search-drag:active { cursor: grabbing; }
 .search-rank {
   min-width: 18px;
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   font-variant-numeric: tabular-nums;
   color: var(--nw-text-tertiary, #8a94a6);
 }
 .search-skip {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
 }
 .search-key-head .search-key-link { margin-left: auto; }
@@ -1548,7 +1619,7 @@ async function saveCompaction(value) {
 .state-row.compact { min-height: 160px; }
 .setting-row-empty {
   padding: 18px 22px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
   text-align: center;
 }
@@ -1572,7 +1643,7 @@ async function saveCompaction(value) {
   flex: 1 1 auto;
 }
 .setting-row-item-title {
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   color: var(--nw-text-primary, #1f2329);
   line-height: 1.45;
   display: -webkit-box;
@@ -1586,7 +1657,7 @@ async function saveCompaction(value) {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
 }
 .setting-row-item-time::before {
@@ -1627,14 +1698,14 @@ async function saveCompaction(value) {
 }
 .profile-slot-item.slot-open .slot-caret { transform: rotate(0deg); }
 .profile-slot-label {
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   font-weight: 600;
   color: var(--nw-text-primary, #1f2329);
   line-height: 1.45;
 }
 .profile-slot-value {
   margin-top: 2px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--nw-ui-scale, 1));
   color: var(--nw-text-secondary, #5a6470);
   line-height: 1.5;
   word-break: break-word;
@@ -1650,7 +1721,7 @@ async function saveCompaction(value) {
   border-radius: var(--nw-radius);
   border: 1px solid var(--nw-border-control);
   color: var(--nw-text-tertiary, #8a94a6);
-  font-size: 11px;
+  font-size: calc(11px * var(--nw-ui-scale, 1));
   line-height: 1.4;
 }
 .slot-conf {
@@ -1674,7 +1745,7 @@ async function saveCompaction(value) {
 }
 .slot-conf-text {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: calc(11px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
 }
 .setting-row-item-trash {
@@ -1703,7 +1774,7 @@ async function saveCompaction(value) {
   border: 1px solid var(--nw-callout-danger-border, #dc2626);
   background: var(--nw-callout-danger-border, #dc2626);
   color: #ffffff;
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -1735,7 +1806,7 @@ async function saveCompaction(value) {
   border-radius: var(--nw-radius);
   background: var(--nw-bg-base, #ffffff);
   color: var(--nw-text-secondary, #5a6470);
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   line-height: 1.5;
   cursor: pointer;
 }
@@ -1759,14 +1830,14 @@ async function saveCompaction(value) {
   outline: none;
   color: var(--nw-text-primary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--nw-ui-scale, 1));
   line-height: 1.5;
   resize: vertical;
   box-sizing: border-box;
 }
 .slot-evidence-state {
   padding: 10px 4px;
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
 }
 .slot-evidence-state.error { color: var(--nw-callout-danger-border, #dc2626); }
@@ -1793,35 +1864,35 @@ async function saveCompaction(value) {
   border-radius: var(--nw-radius);
   background: var(--nw-bg-alt, rgba(246, 247, 249, 0.72));
   border: 1px solid var(--nw-border-control);
-  font-size: 11px;
+  font-size: calc(11px * var(--nw-ui-scale, 1));
   color: var(--nw-text-secondary, #5a6470);
   white-space: nowrap;
 }
 .ev-body { flex: 1 1 auto; min-width: 0; }
 .ev-role {
-  font-size: 11px;
+  font-size: calc(11px * var(--nw-ui-scale, 1));
   font-weight: 600;
   color: var(--nw-text-secondary, #5a6470);
   margin-bottom: 1px;
 }
 .ev-content {
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   color: var(--nw-text-primary, #1f2329);
   line-height: 1.5;
   word-break: break-word;
 }
 .ev-extra {
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
   line-height: 1.45;
   word-break: break-word;
 }
 .ev-time {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: calc(11px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
 }
 .ev-trash { width: 24px; height: 24px; }
-.ev-confirm { height: 24px; font-size: 11.5px; }
+.ev-confirm { height: 24px; font-size: calc(11.5px * var(--nw-ui-scale, 1)); }
 </style>

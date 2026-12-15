@@ -66,7 +66,7 @@ const alert = computed(() => props.app.error || snapshot.value?.error || '')
   background: var(--nw-bg-elevated);
   box-shadow: var(--nw-shadow-raised);
   color: var(--nw-text-secondary);
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   pointer-events: none;
 }
 </style>

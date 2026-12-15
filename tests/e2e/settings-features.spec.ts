@@ -51,6 +51,66 @@ test('settings use one independent window; only overflowing panes scroll, even i
   await expect(reader.getByTestId('upload-dragger')).toBeVisible();
 });
 
+test('interface text size has five stops and keeps precise values across windows without zooming courseware', async ({ page }) => {
+  const headers = { Origin: new URL(page.url()).origin };
+  const original = (await (await page.request.get('/api/settings')).json()).settings.uiFontSize;
+  try {
+    await uploadDocument(page, { name: 'Sizing.md', mimeType: 'text/markdown', buffer: Buffer.from('# Courseware\n\nA paragraph.\n\n```js\nconst a = 1\n```') });
+    const documentSize = () => page.locator('.office-md').first().evaluate(el => [
+      getComputedStyle(el.querySelector('p')!).fontSize, getComputedStyle(el.querySelector('pre')!).fontSize,
+      el.getBoundingClientRect().width, el.getBoundingClientRect().height,
+    ]);
+    const initial = await documentSize();
+    const zoom = page.getByTestId('document-zoom');
+    const before = await zoom.innerText();
+    const label = page.getByTestId('sidebar-settings');
+    const input = page.getByRole('textbox', { name: '你的问题' });
+    await input.fill('草稿不能被重置');
+    const settings = await openSettings(page, 'personalization');
+    await settings.setViewportSize({ width: 820, height: 640 });
+    const slider = settings.getByRole('slider');
+    const field = settings.getByTestId('settings-font-number').locator('input');
+    const title = settings.getByText('界面文字大小', { exact: true });
+    await expect(field).toHaveValue('14.00');
+    await slider.focus();
+    for (const [key, px] of [['ArrowLeft', 13], ['ArrowLeft', 12], ['ArrowRight', 13], ['ArrowRight', 14], ['ArrowRight', 15], ['ArrowRight', 16]] as const) {
+      await slider.press(key);
+      await expect(field).toHaveValue(px.toFixed(2));
+      await expect(title).toHaveCSS('font-size', `${px}px`);
+      await expect(label).toHaveCSS('font-size', `${px}px`);
+      await expect(input).toHaveCSS('font-size', `${px}px`);
+    }
+    const rail = (await settings.getByTestId('settings-font-slider').boundingBox())!;
+    await settings.mouse.move(rail.x + rail.width - 2, rail.y + rail.height / 2);
+    await settings.mouse.down();
+    await settings.mouse.move(rail.x + 1, rail.y + rail.height / 2, { steps: 8 });
+    await settings.mouse.up();
+    await expect(label).toHaveCSS('font-size', '12px');
+    await field.fill('14.37');
+    await field.press('Enter');
+    await expect(field).toHaveValue('14.37');
+    await expect(slider).toHaveAttribute('aria-valuenow', '14.37');
+    await expect(label).toHaveCSS('font-size', '14.37px');
+    await expect(input).toHaveCSS('font-size', '14.37px');
+    await settings.screenshot({ path: 'test-results/interface-size.png', animations: 'disabled' });
+    await field.fill('15.99');
+    await field.blur();
+    await expect(label).toHaveCSS('font-size', '15.99px');
+    await settings.setViewportSize({ width: 640, height: 360 });
+    expect(await settings.locator('.settings-detail').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect(input).toHaveValue('草稿不能被重置');
+    expect(await documentSize()).toEqual(initial);
+    await expect(zoom).toHaveText(before);
+    await closeSettings(settings);
+    await page.reload();
+    await expect(label).toHaveCSS('font-size', '15.99px');
+    const reopened = await openSettings(page, 'personalization');
+    await expect(reopened.getByTestId('settings-font-number').locator('input')).toHaveValue('15.99');
+  } finally {
+    await page.request.put('/api/settings', { headers, data: { uiFontSize: original } });
+  }
+});
+
 test('closing settings with an active field saves it without reopening the reader or losing its draft', async ({ page }) => {
   await uploadDocument(page, { name: '编辑设置.md', mimeType: 'text/markdown', buffer: Buffer.from('# Section\n\nText') });
   const input = page.getByRole('textbox', { name: '你的问题' });

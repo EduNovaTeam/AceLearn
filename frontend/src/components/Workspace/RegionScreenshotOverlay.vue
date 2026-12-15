@@ -227,7 +227,7 @@ onBeforeUnmount(() => {
   border-radius: var(--nw-radius);
   background: var(--nw-bg-elevated);
   color: var(--nw-text-secondary);
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   white-space: nowrap;
   transform: translateX(-50%);
   box-shadow: var(--nw-shadow-raised);
@@ -247,7 +247,7 @@ onBeforeUnmount(() => {
   border-radius: var(--nw-radius);
   background: var(--nw-primary);
   color: var(--nw-primary-fg);
-  font-size: 11px;
+  font-size: calc(11px * var(--nw-ui-scale, 1));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

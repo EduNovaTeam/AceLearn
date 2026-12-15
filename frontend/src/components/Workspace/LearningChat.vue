@@ -361,11 +361,11 @@ onBeforeUnmount(() => {
   min-height: 240px;
   text-align: center;
 }
-.greeting { font-size: 22px; font-weight: 500; color: var(--nw-text-primary); }
+.greeting { font-size: calc(22px * var(--nw-ui-scale, 1)); font-weight: 500; color: var(--nw-text-primary); }
 .greeting-hint {
   margin: 0;
   max-width: 20rem;
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   line-height: 1.75;
   color: var(--nw-text-tertiary);
   white-space: pre-line;

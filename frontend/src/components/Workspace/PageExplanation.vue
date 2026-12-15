@@ -160,7 +160,7 @@ defineExpose({ revealQuote, openDirectory: () => directory.value?.show() })
   padding: 0 48px 0 18px;
   border-bottom: 1px solid var(--nw-border-soft);
   color: var(--nw-text-primary);
-  font-size: 14px;
+  font-size: calc(14px * var(--nw-ui-scale, 1));
   font-weight: 600;
 }
 .page-explanation-head-icon { flex: 0 0 auto; color: var(--nw-primary); }
@@ -184,10 +184,10 @@ defineExpose({ revealQuote, openDirectory: () => directory.value?.show() })
   justify-content: center;
   gap: 14px;
 }
-.page-explanation-empty-text { margin: 0; font-size: 13px; color: var(--nw-text-tertiary); }
+.page-explanation-empty-text { margin: 0; font-size: calc(13px * var(--nw-ui-scale, 1)); color: var(--nw-text-tertiary); }
 .page-explanation-body + .page-explanation-body { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--nw-border-soft); }
-.page-explanation-note { margin: 0; font-size: 12px; color: var(--nw-text-tertiary); }
-.page-explanation-status { margin: 6px 0 0; font-size: 12px; color: var(--nw-warning); }
-.page-explanation-error { margin: 6px 0 0; font-size: 12px; color: var(--nw-danger); }
+.page-explanation-note { margin: 0; font-size: calc(12px * var(--nw-ui-scale, 1)); color: var(--nw-text-tertiary); }
+.page-explanation-status { margin: 6px 0 0; font-size: calc(12px * var(--nw-ui-scale, 1)); color: var(--nw-warning); }
+.page-explanation-error { margin: 6px 0 0; font-size: calc(12px * var(--nw-ui-scale, 1)); color: var(--nw-danger); }
 .page-explanation-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 </style>

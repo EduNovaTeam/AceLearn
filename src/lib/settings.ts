@@ -1,5 +1,6 @@
 /** 应用设置的唯一形状与校验：模型是一组配置行，每个功能选择一行；GET 返回完整设置（含 API Key）。 */
 import { z } from 'zod';
+import { UI_FONT_SIZE, isUiFontSize } from './ui-font-size';
 import { defaultShortcuts, validOverrides, type ShortcutOverrides } from './shortcuts';
 
 const mac = process.platform === 'darwin';
@@ -138,6 +139,7 @@ export interface AppSettings {
   theme: string;
   language: AppLanguage;
   hoverHints: boolean;
+  uiFontSize: number;
   shortcuts: ShortcutOverrides;
   models: ModelConfig[];
   features: ModelFeatureSettings;
@@ -163,6 +165,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: DEFAULT_THEME,
   language: 'auto',
   hoverHints: true,
+  uiFontSize: UI_FONT_SIZE.default,
   shortcuts: {},
   models: [{ ...DEFAULT_MODEL }],
   features: {
@@ -205,6 +208,7 @@ const patchSchema = z.object({
   theme: z.string().trim().max(100, '主题名称不能超过 100 个字符。').min(1, '主题名称不能为空。').optional(),
   language: z.enum(LANGUAGES, { message: '界面语言必须是 auto、zh-CN、en 之一。' }).optional(),
   hoverHints: z.boolean('悬浮提示必须是布尔值。').optional(),
+  uiFontSize: z.custom<number>(isUiFontSize, '界面文字大小必须在 12 到 16 之间，最多保留两位小数。').optional(),
   shortcuts: shortcutSchema.optional(),
   models: modelsSchema.optional(),
   features: z.object({
@@ -253,6 +257,7 @@ export type SettingsPatch = {
   theme?: string;
   language?: AppLanguage;
   hoverHints?: boolean;
+  uiFontSize?: number;
   shortcuts?: ShortcutOverrides;
   models?: ModelConfig[];
   features?: Partial<ModelFeatureSettings>;
@@ -387,6 +392,7 @@ export function normalizeSettings(value: unknown): AppSettings {
     theme,
     language,
     hoverHints: raw['hoverHints'] !== false,
+    uiFontSize: isUiFontSize(raw['uiFontSize']) ? raw['uiFontSize'] : UI_FONT_SIZE.default,
     shortcuts: validOverrides(raw['shortcuts'], shortcutDefaults, mac) ? raw['shortcuts'] : {},
     models,
     features: {
@@ -431,6 +437,7 @@ export function mergeSettings(current: AppSettings, patch: SettingsPatch): AppSe
     theme: patch.theme ?? current.theme,
     language: patch.language ?? current.language,
     hoverHints: patch.hoverHints ?? current.hoverHints,
+    uiFontSize: patch.uiFontSize ?? current.uiFontSize,
     // Replace the full override set atomically: removing a key restores its platform default.
     shortcuts: patch.shortcuts ?? current.shortcuts,
     models,

@@ -48,7 +48,7 @@
   align-items: center;
   justify-content: center;
   margin: 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   color: var(--nw-text-secondary);
   pointer-events: none;
 }
@@ -70,7 +70,7 @@
   align-items: center;
   justify-content: center;
   margin: 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   color: var(--nw-danger);
 }
 .office-frame { position: absolute; }
@@ -115,7 +115,7 @@
   background: var(--nw-glass-bg);
   backdrop-filter: var(--nw-glass-filter);
   box-shadow: var(--nw-shadow-raised);
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   font-variant-numeric: tabular-nums;
   color: var(--nw-text-secondary);
 }
@@ -176,7 +176,7 @@
   gap: 6px;
   height: 28px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   cursor: default;
   white-space: nowrap;
 }
@@ -278,8 +278,8 @@
 }
 
 /* ── Markdown（渲染器统一样式）────────────────────────────────────────────── */
-.markdown { max-width: 100%; min-width: 0; font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; color: var(--nw-text-primary); }
-.doc .markdown { font-size: 15px; }
+.markdown { max-width: 100%; min-width: 0; font-size: calc(14px * var(--nw-ui-scale, 1)); line-height: 1.75; overflow-wrap: anywhere; color: var(--nw-text-primary); }
+.doc .markdown { font-size: calc(15px * var(--nw-ui-scale, 1)); }
 .markdown p { margin: 0.6em 0; }
 .markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 {
   font-weight: 600; line-height: 1.35; margin: 1.2em 0 0.5em; color: var(--nw-text-primary);
@@ -361,7 +361,7 @@
   border-radius: var(--nw-radius);
   overflow-x: auto;
   font-family: Consolas, 'Courier New', monospace;
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
 }
 .markdown pre code { background: transparent; padding: 0; font-family: inherit; }
 .markdown .code-block {
@@ -450,7 +450,7 @@
   gap: 8px;
   margin: 4px 0 0;
   color: var(--nw-text-tertiary);
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   letter-spacing: 0.02em;
 }
 .thinking-row > [role='status'] { display: flex; align-items: center; }

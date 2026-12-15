@@ -79,7 +79,7 @@ const pageLabel = usePageLabel()
   border: 1px solid var(--nw-border-control);
   background: var(--nw-bg-elevated);
   color: var(--nw-text-primary, #1f2329);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--nw-ui-scale, 1));
   transition: background 150ms;
 }
 .quote-chip.removable { padding-right: 6px; }

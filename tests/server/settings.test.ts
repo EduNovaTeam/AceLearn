@@ -40,6 +40,7 @@ describe('app settings v2', () => {
       theme: 'rose-pine-dawn',
       language: 'auto',
       hoverHints: true,
+      uiFontSize: 14,
       shortcuts: {},
       models: [row()],
       features: {
@@ -68,6 +69,20 @@ describe('app settings v2', () => {
     expect(server.settings.get().shortcuts).toEqual(shortcuts);
     expect((await put({ shortcuts: {} })).status).toBe(200);
     expect(server.settings.get()).toMatchObject({ hoverHints: false, shortcuts: {} });
+  });
+
+  it('persists all five text sizes and hundredths without rounding or accepting invalid values', async () => {
+    expect(normalizeSettings({}).uiFontSize).toBe(14);
+    for (const uiFontSize of [12, 13, 14, 15, 16, 12.01, 15.99, 14.37]) {
+      expect((await put({ uiFontSize })).status).toBe(200);
+      expect(server.settings.get().uiFontSize).toBe(uiFontSize);
+    }
+    await put({ hoverHints: false });
+    for (const uiFontSize of [11.99, 16.01, 14.371, '14.37', null]) {
+      expect((await put({ uiFontSize })).status).toBe(400);
+      expect(normalizeSettings({ uiFontSize }).uiFontSize).toBe(14);
+    }
+    expect(server.settings.get()).toMatchObject({ uiFontSize: 14.37, hoverHints: false });
   });
 
   it('defaults legacy profiles to hover hints and preserves explicit opt-out across unrelated updates', async () => {
