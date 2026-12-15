@@ -20,6 +20,7 @@
       size="tiny"
       data-testid="update-close"
       :aria-label="t('upload.updateDismiss')"
+      data-tooltip
       @click="close"
     >
       <template #icon><n-icon :size="14" :component="CloseOutline" /></template>

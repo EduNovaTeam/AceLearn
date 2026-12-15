@@ -42,6 +42,7 @@ const html = computed(() => {
 function labelButtons() {
   for (const button of root.value?.querySelectorAll('.code-copy-btn') ?? []) {
     button.setAttribute('aria-label', t(button.classList.contains('copied') ? 'markdown.copied' : 'markdown.copyCode'))
+    button.dataset.tooltip = ''
   }
 }
 onMounted(labelButtons)

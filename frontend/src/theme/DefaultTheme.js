@@ -319,6 +319,14 @@ export function buildTokens(core) {
 }
 
 export function buildNaiveOverrides(tokens) {
+  const hover = {
+    color: tokens.bgElevated,
+    textColor: tokens.textPrimary,
+    boxShadow: tokens.shadowRaised,
+    borderRadius: tokens.radius,
+    padding: '8px 10px',
+    fontSize: '12.5px',
+  }
   const frame = {
     border: `1px solid ${tokens.borderControl}`,
     borderHover: `1px solid ${tokens.borderHover}`,
@@ -382,20 +390,8 @@ export function buildNaiveOverrides(tokens) {
     InputNumber: {
       iconColor: tokens.textTertiary,
     },
-    Tooltip: {
-      color: tokens.bgElevated,
-      textColor: tokens.textPrimary,
-      boxShadow: tokens.shadowRaised,
-      borderRadius: tokens.radius,
-      padding: '8px 10px',
-      fontSize: '12.5px',
-    },
-    Popover: {
-      color: tokens.bgElevated,
-      textColor: tokens.textPrimary,
-      boxShadow: tokens.shadowRaised,
-      borderRadius: tokens.radius,
-    },
+    Tooltip: hover,
+    Popover: hover,
     // ── Dropdown menu (n-dropdown) — fixes sidebar user menu etc. ────────
     Dropdown: {
       color: tokens.bgElevated,

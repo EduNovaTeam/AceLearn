@@ -39,7 +39,7 @@
           role="tab"
           class="chat-tab-main"
           :aria-selected="tab.id === activeId"
-          :title="tab.title"
+          :data-tooltip="tab.title"
           :disabled="disabled"
           @pointerdown="press($event, index)"
           @lostpointercapture="cancelPointer"
@@ -62,7 +62,7 @@
           data-testid="chat-tab-close"
           :disabled="disabled"
           :aria-label="confirmingId === tab.id ? t('chat.confirmCloseConversation') : t('chat.closeConversation')"
-          :title="confirmingId === tab.id ? t('chat.confirmCloseConversation') : t('chat.closeConversation')"
+          data-tooltip
           @click="requestClose(tab)"
           @blur="cancelClose(tab.id)"
         >
@@ -78,7 +78,7 @@
       data-testid="chat-tab-new"
       :disabled="disabled"
       :aria-label="t('chat.newConversation')"
-      :title="t('chat.newConversation')"
+      data-tooltip
       @click="emit('create')"
     >
       <template #icon><n-icon :size="16" :component="AddOutline" /></template>

@@ -168,7 +168,8 @@ export class MarkdownDocument {
         link.setAttribute('rel', 'noopener noreferrer')
       } else {
         link.dataset.mdLocal = ''
-        link.title = t('markdown.localLink', { path: href })
+        link.removeAttribute('title')
+        link.dataset.tooltip = t('markdown.localLink', { path: href })
       }
     }
     const container = document.createElement('div')

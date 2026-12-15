@@ -149,7 +149,7 @@ describe('Markdown courseware', () => {
     expect(targets).toEqual([root.querySelector('h1'), root.querySelector('h2')])
     const local = root.querySelector('a[href="other.md"]')
     expect(click(local)).toBe(true)
-    expect(local.title).toContain('other.md')
+    expect(local.dataset.tooltip).toContain('other.md')
     const web = root.querySelector('a[href="https://example.com"]')
     expect(web.getAttribute('target')).toBe('_blank')
   })

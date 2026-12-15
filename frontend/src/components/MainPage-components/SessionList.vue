@@ -53,7 +53,7 @@
         class="session-tab-main"
         :aria-selected="session.id === activeSessionId"
         :tabindex="tabIndexFor(session, index)"
-        :title="titleOf(session)"
+        :data-tooltip="titleOf(session)"
         :disabled="disabled"
         @pointerdown="press($event, index)"
         @lostpointercapture="cancelPointer"
@@ -72,7 +72,7 @@
         data-testid="session-close"
         :disabled="disabled"
         :aria-label="confirmId === session.id ? t('nav.confirmCloseSession') : t('nav.closeSession')"
-        :title="confirmId === session.id ? t('nav.confirmCloseSession') : t('nav.closeSession')"
+        data-tooltip
         @click.stop="onClose(session)"
         @blur="cancelConfirm(session.id)"
         @keydown.escape="cancelConfirm(session.id)"

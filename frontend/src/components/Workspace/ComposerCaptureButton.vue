@@ -4,30 +4,26 @@
   tooltip) when the question model does not accept images or the question already carries the maximum.
 -->
 <template>
-  <n-tooltip trigger="hover">
-    <template #trigger>
-      <!-- Disabled buttons get no pointer events: the wrapper keeps the tooltip working. -->
-      <span class="capture-trigger">
-        <n-button
-          quaternary
-          circle
-          class="capture-btn"
-          data-testid="composer-capture"
-          :loading="capturing"
-          :disabled="disabled || !!blocked || capturing"
-          :aria-label="t('chat.screenshot')"
-          @click="emit('capture')"
-        >
-          <template #icon><n-icon :size="18" :component="CropOutline" /></template>
-        </n-button>
-      </span>
-    </template>
-    {{ blocked || (capturing ? t('chat.screenshotCapturing') : t('chat.screenshot')) }}
-  </n-tooltip>
+  <!-- Disabled buttons get no pointer events: keep the reason on their wrapper. -->
+  <span class="capture-trigger" :data-tooltip="blocked || t(capturing ? 'chat.screenshotCapturing' : 'chat.screenshot')">
+    <n-button
+      quaternary
+      circle
+      class="capture-btn"
+      data-testid="composer-capture"
+      :loading="capturing"
+      :disabled="disabled || !!blocked || capturing"
+      :aria-label="t('chat.screenshot')"
+      :aria-description="blocked || undefined"
+      @click="emit('capture')"
+    >
+      <template #icon><n-icon :size="18" :component="CropOutline" /></template>
+    </n-button>
+  </span>
 </template>
 
 <script setup>
-import { NButton, NIcon, NTooltip } from 'naive-ui'
+import { NButton, NIcon } from 'naive-ui'
 import { CropOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
 

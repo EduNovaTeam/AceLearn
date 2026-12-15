@@ -63,7 +63,7 @@
             class="jump-bottom"
             data-testid="jump-to-bottom"
             :aria-label="t('chat.jumpToBottom')"
-            :title="t('chat.jumpToBottom')"
+            data-tooltip
             @click="jumpToBottom"
           >
             <template #icon><n-icon :size="16" :component="ArrowDownOutline" /></template>

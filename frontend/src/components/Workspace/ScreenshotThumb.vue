@@ -19,6 +19,7 @@
       class="shot-remove"
       :disabled="disabled"
       :aria-label="t('chat.removeScreenshot')"
+      data-tooltip
       @click="emit('remove')"
     >
       <template #icon><n-icon :size="14" :component="CloseOutline" /></template>

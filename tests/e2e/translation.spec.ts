@@ -108,7 +108,7 @@ test('a courseware without extractable text cannot be translated', async ({ page
   await uploadDocument(page, { name: '扫描.pdf', mimeType: 'application/pdf', buffer: await lesson(true, 'Scan') });
   await expect(page.getByTestId('translate-toggle')).toBeDisabled();
   await page.getByTestId('translate-unavailable').hover();
-  await expect(page.getByText('文件中无可翻译内容')).toBeVisible();
+  await expect(page.getByRole('tooltip')).toHaveText('文件中无可翻译内容');
   expect(await translationRequests(page)).toEqual([]);
 });
 

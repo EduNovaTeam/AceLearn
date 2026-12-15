@@ -48,7 +48,7 @@
         type="button"
         data-testid="sidebar-new-chat"
         :aria-label="t('nav.newSession')"
-        :title="t('nav.newSession')"
+        data-tooltip
         :aria-disabled="disabled ? 'true' : undefined"
         @click="onNewChat"
       >
@@ -60,7 +60,7 @@
         type="button"
         data-testid="sidebar-search"
         :aria-label="t('nav.search')"
-        :title="t('nav.search')"
+        data-tooltip
         @click="emit('search-chat')"
       >
         <span class="icon-slot"><n-icon :size="20" :component="SearchOutline" /></span>
@@ -91,7 +91,7 @@
         type="button"
         data-testid="sidebar-settings"
         :aria-label="t('nav.settings')"
-        :title="t('nav.settings')"
+        data-tooltip
         @click="emit('open-settings')"
       >
         <span class="icon-slot"><n-icon :size="20" :component="SettingsOutline" /></span>

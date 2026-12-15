@@ -32,7 +32,7 @@ describe('ChatTabs', () => {
     expect(tabs(wrapper).map(tab => tab.attributes('data-conversation-id'))).toEqual(['a', 'b'])
     expect(tabs(wrapper)[0].classes()).toContain('active')
     expect(tabs(wrapper)[0].find('[role="tab"]').attributes('aria-selected')).toBe('true')
-    expect(tabs(wrapper)[0].find('[role="tab"]').attributes('title')).toBe('第一页的推导为什么成立')
+    expect(tabs(wrapper)[0].find('[role="tab"]').attributes('data-tooltip')).toBe('第一页的推导为什么成立')
     expect(tabs(wrapper).map(tab => tab.find('[data-testid="chat-tab-busy"]').exists())).toEqual([false, true])
     // The divider sits before the tabs, 「+」 right after them (outside the scrolling strip).
     const children = [...wrapper.element.children].map(child => child.className || child.dataset.testid)

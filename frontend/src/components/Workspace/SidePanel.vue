@@ -32,7 +32,7 @@
             class="side-collapse-btn"
             :data-testid="`${name}-collapse`"
             :aria-label="t(`${name}.collapse`)"
-            :title="t(`${name}.collapse`)"
+            data-tooltip
             @click="toggle(true)"
           >
             <template #icon><n-icon :size="16" :component="side === 'right' ? ChevronForwardOutline : ChevronBackOutline" /></template>
@@ -50,7 +50,7 @@
       :aria-valuemin="spec.min"
       :aria-valuemax="spec.max"
       :aria-valuenow="Math.round(shownWidth)"
-      :title="t(`${name}.resizeTitle`)"
+      :data-tooltip="t(`${name}.resizeTitle`)"
       tabindex="0"
       @pointerdown="startResize"
       @pointermove="moveResize"
@@ -67,7 +67,7 @@
         class="side-rail-btn"
         :data-testid="`${name}-expand`"
         :aria-label="t(`${name}.expand`)"
-        :title="t(`${name}.expand`)"
+        data-tooltip
         @click="toggle(false)"
       >
         <template #icon><n-icon :size="16" :component="side === 'right' ? ChevronBackOutline : ChevronForwardOutline" /></template>

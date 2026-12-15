@@ -21,7 +21,7 @@
         data-testid="explanation-pages"
         aria-haspopup="menu"
         :aria-expanded="open"
-        :title="t('explanation.pages')"
+        :data-tooltip="t('explanation.pages')"
       >
         <span class="page-menu-title" data-testid="explanation-title">{{ title }}</span>
         <n-icon :size="14" :component="ChevronDownOutline" class="page-menu-arrow" />
@@ -43,7 +43,7 @@
           class="page-menu-label"
           role="menuitem"
           :style="item.indent ? { paddingLeft: `${10 + item.indent * 14}px` } : null"
-          :title="item.label"
+          :data-tooltip="item.label"
           @click="reveal(item.page)"
         >{{ item.label }}</button>
         <n-spin v-if="item.state === 'busy'" :size="14" class="page-menu-spin" data-testid="explanation-page-busy" />
@@ -56,7 +56,7 @@
           data-testid="explanation-page-action"
           :disabled="disabled"
           :aria-label="item.state === 'done' ? t('explanation.regenerate', { label: item.label }) : t('explanation.generate', { label: item.label })"
-          :title="item.state === 'done' ? t('explanation.regenerateShort') : t('explanation.generateShort')"
+          :data-tooltip="item.state === 'done' ? t('explanation.regenerateShort') : t('explanation.generateShort')"
           @click="emit('explain', item.page)"
         >
           <template #icon><n-icon :size="14" :component="item.state === 'done' ? RefreshOutline : SparklesOutline" /></template>

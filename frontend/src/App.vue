@@ -4,6 +4,7 @@
       <n-dialog-provider>
         <n-notification-provider>
           <router-view />
+          <AppTooltip />
         </n-notification-provider>
       </n-dialog-provider>
     </n-message-provider>
@@ -27,6 +28,7 @@ import {
   dateEnUS,
 } from 'naive-ui'
 import { useThemeRuntime } from '@/theme/ThemeRuntime.js'
+import AppTooltip from '@/components/AppTooltip.vue'
 
 // Single reactive source of truth maintained by ThemeRuntime.applyTheme().
 // When the user picks a new theme inside the settings window the runtime state
@@ -156,18 +158,20 @@ mark.search-hit {
   outline: 2px solid var(--nw-primary);
   outline-offset: 1px;
 }
-/* ── Unified hover popup style ────────────────────────────────────────
-   Every Naive UI hover popup reads as "thin frame, soft shadow"; tokens
-   come from themeOverrides.Tooltip, the border is added here. */
-.n-popover.n-popover-shared {
+/* Shared frame for text hints and interactive translation options. Raw click menus own their frame. */
+.n-popover.n-popover-shared:not(.n-popover--raw) {
   border: 1px solid var(--nw-border-control);
-  max-width: 280px;
-  word-break: break-word;
+  max-width: min(320px, calc(100vw - 16px));
+  overflow-wrap: anywhere;
   line-height: 1.5;
 }
-.n-popover.n-popover-shared .n-popover__content {
-  word-break: break-word;
+.n-popover.app-tooltip {
+  white-space: pre-line;
+  max-height: min(40vh, 320px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
+.n-popover.app-tooltip:not(.scrollable) { pointer-events: none; }
 
 /* KaTeX fallback: keep malformed model output readable and neutral. */
 .katex-error,

@@ -13,16 +13,12 @@
     data-preview-control
     data-testid="translate-control"
   >
-    <n-tooltip v-if="available === false" placement="top-end">
-      <template #trigger>
-        <span class="doc-translate-trigger" data-testid="translate-unavailable">
-          <n-button type="primary" :bordered="false" disabled class="doc-translate-button" data-testid="translate-toggle" :aria-label="t('translation.toggleOn')">
-            <template #icon><n-icon :component="LanguageOutline" /></template>
-          </n-button>
-        </span>
-      </template>
-      {{ t('translation.unavailable') }}
-    </n-tooltip>
+    <span v-if="available === false" class="doc-translate-trigger" data-testid="translate-unavailable" :data-tooltip="t('translation.unavailable')">
+      <n-button type="primary" :bordered="false" disabled class="doc-translate-button" data-testid="translate-toggle"
+        :aria-label="t('translation.toggleOn')" :aria-description="t('translation.unavailable')">
+        <template #icon><n-icon :component="LanguageOutline" /></template>
+      </n-button>
+    </span>
     <n-popover
       v-else
       trigger="hover"
@@ -84,7 +80,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { NButton, NIcon, NPopover, NSelect, NSwitch, NTooltip } from 'naive-ui'
+import { NButton, NIcon, NPopover, NSelect, NSwitch } from 'naive-ui'
 import { LanguageOutline } from '@vicons/ionicons5'
 import { locale, t } from '@/i18n/Index.js'
 import {
@@ -118,8 +114,6 @@ const targetOptions = computed(() => [
   flex-direction: column;
   gap: 6px;
   width: 220px;
-  padding: 4px 2px;
-  font-size: 13px;
   color: var(--nw-text-primary);
 }
 .translate-option-row {

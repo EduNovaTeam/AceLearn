@@ -42,7 +42,7 @@
                 :href="result.url"
                 target="_blank"
                 rel="noopener noreferrer nofollow"
-                :title="`${result.title}\n${result.url}`"
+                :data-tooltip="`${result.title}\n${result.url}`"
               >
                 <span class="search-source-mark" aria-hidden="true">
                   <n-icon :size="13" :component="GlobeOutline" />

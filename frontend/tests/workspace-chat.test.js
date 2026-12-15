@@ -302,10 +302,10 @@ describe('QuoteChip', () => {
     length: 10,
   }
 
-  it('truncates the label to twenty characters and keeps the full text in the title', () => {
+  it('truncates the label to twenty characters and keeps the full text in the tooltip', () => {
     const wrapper = mountView(QuoteChip, { quote })
     expect(wrapper.find('.quote-chip-text').text()).toBe('这是一段超过二十个字符的引用文字，用来确…')
-    expect(wrapper.find('.quote-chip-open').attributes('title')).toBe(quote.text)
+    expect(wrapper.find('.quote-chip-open').attributes('data-tooltip')).toBe(quote.text)
     expect(wrapper.attributes('data-kind')).toBe('explanation')
     expect(wrapper.attributes('data-page')).toBe('4')
   })

@@ -13,7 +13,7 @@
     :data-page="quote.page"
   >
     <!-- 预引用只是提示：还没加入引用，不可点击。 -->
-    <span v-if="draft" class="quote-chip-open" :title="t('chat.draftQuote')">
+    <span v-if="draft" class="quote-chip-open" :data-tooltip="t('chat.draftQuote')">
       <n-icon :size="14" :component="ChatbubbleEllipsesOutline" />
       <span class="quote-chip-text">{{ label }}</span>
     </span>
@@ -21,7 +21,7 @@
       v-else
       text
       class="quote-chip-open"
-      :title="quote.text"
+      :data-tooltip="quote.text"
       :aria-label="pinned ? t('chat.backTo', { label: pageLabel(quote.page) }) : t('chat.openQuote', { text: label })"
       @click="emit('open', quote)"
     >
@@ -35,6 +35,7 @@
       class="quote-chip-remove"
       :disabled="disabled"
       :aria-label="t('chat.removeQuote')"
+      data-tooltip
       @click="emit('remove', quote)"
     >
       <template #icon><n-icon :size="14" :component="CloseOutline" /></template>

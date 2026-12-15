@@ -45,6 +45,7 @@
           text
           class="search-clear"
           :aria-label="t('nav.clearSearch')"
+          data-tooltip
           @click="onClear"
         >
           <template #icon><n-icon :size="14" :component="CloseCircleOutline" /></template>

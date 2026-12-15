@@ -138,7 +138,7 @@
         size="small"
         class="doc-zoom-reset"
         data-testid="document-zoom"
-        :title="t('preview.resetZoom')"
+        :data-tooltip="t('preview.resetZoom')"
         :disabled="!ready"
         @click="fitToWidth"
       >{{ zoomLabel }}</n-button>
@@ -171,7 +171,7 @@
         class="doc-page-current"
         data-testid="page-indicator-current"
         :style="{ width: pageFieldWidth }"
-        :title="t('preview.pageJump')"
+        :data-tooltip="t('preview.pageJump')"
         @click="startPageEdit"
       >{{ focusedPage || 1 }}</n-button>
       <span class="doc-page-total" data-testid="page-indicator-total">/ {{ pages.length }}</span>

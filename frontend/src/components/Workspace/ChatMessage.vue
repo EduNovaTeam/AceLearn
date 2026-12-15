@@ -29,7 +29,7 @@
       <p v-if="status === 'stopped'" class="msg-stopped">{{ t('explanation.stopped') }}</p>
       <p v-if="status === 'error'" class="msg-error">{{ error ?? t('chat.answerFailed') }}</p>
       <div v-if="answerVisible" class="message-actions answer-actions">
-        <n-button text size="tiny" data-testid="message-copy" :aria-label="copyLabel" :title="copyLabel" @click="copyText">
+        <n-button text size="tiny" data-testid="message-copy" :aria-label="copyLabel" data-tooltip @click="copyText">
           <n-icon :size="15"><CheckmarkOutline v-if="copied" /><MessageActionIcon v-else /></n-icon>
         </n-button>
         <ContextBudgetIndicator v-if="showBudget && budget" :budget="budget" />
@@ -49,11 +49,11 @@
       </div>
       <div v-if="!editing" class="bubble"><div class="user-text">{{ content }}</div></div>
       <div class="message-actions user-actions">
-        <n-button v-if="!editing" text size="tiny" data-testid="message-copy" :aria-label="copyLabel" :title="copyLabel" @click="copyText">
+        <n-button v-if="!editing" text size="tiny" data-testid="message-copy" :aria-label="copyLabel" data-tooltip @click="copyText">
           <n-icon :size="15"><CheckmarkOutline v-if="copied" /><MessageActionIcon v-else /></n-icon>
         </n-button>
         <n-button v-if="editable && !editing" text size="tiny" data-testid="message-edit" :disabled="disabled"
-          :aria-label="t('messageActions.edit')" :title="t('messageActions.edit')" @click="emit('edit')">
+          :aria-label="t('messageActions.edit')" data-tooltip @click="emit('edit')">
           <n-icon :size="15"><MessageActionIcon kind="edit" /></n-icon>
         </n-button>
         <n-button v-if="pageNumber" text size="tiny" class="msg-page" data-testid="message-page"
@@ -62,10 +62,10 @@
         </n-button>
       </div>
       <div v-if="branch?.requestIds.length > 1" class="message-branches" data-testid="message-branches" :aria-label="t('messageActions.branch')">
-        <n-button text size="tiny" :disabled="disabled || editing || branch.index === 0" :aria-label="t('messageActions.previous')"
+        <n-button text size="tiny" data-tooltip :disabled="disabled || editing || branch.index === 0" :aria-label="t('messageActions.previous')"
           @click="emit('branch', branch.requestIds[branch.index - 1])">&lt;</n-button>
         <span>{{ branch.index + 1 }}/{{ branch.requestIds.length }}</span>
-        <n-button text size="tiny" :disabled="disabled || editing || branch.index >= branch.requestIds.length - 1" :aria-label="t('messageActions.next')"
+        <n-button text size="tiny" data-tooltip :disabled="disabled || editing || branch.index >= branch.requestIds.length - 1" :aria-label="t('messageActions.next')"
           @click="emit('branch', branch.requestIds[branch.index + 1])">&gt;</n-button>
       </div>
     </div>

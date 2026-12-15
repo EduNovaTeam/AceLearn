@@ -150,6 +150,8 @@ test('Esc closes the overlay, an unsent screenshot can be removed, and the butto
     await page.reload();
     await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
     await expect(button).toBeDisabled();
+    await page.locator('.capture-trigger').hover();
+    await expect(page.getByRole('tooltip')).toHaveText('提问模型未开启图片输入，无法附带截图');
   } finally {
     expect((await page.request.put('/api/settings', { data: { models: settings.models }, headers: origin })).ok()).toBe(true);
   }
@@ -227,7 +229,7 @@ test('full-width editing retains all sent attachments, routes new quotes and scr
   await input.fill('尚未发送的下一问');
   const fixed = (await page.getByTestId('focus-page-chip').boundingBox())!;
   const attachmentOrder = (row: Locator) => row.locator('.quote-chip, .shot').evaluateAll(cards => cards.map(card =>
-    card.querySelector('img')?.getAttribute('src') ?? card.querySelector('.quote-chip-open')?.getAttribute('title')));
+    card.querySelector('img')?.getAttribute('src') ?? card.querySelector('.quote-chip-open')?.getAttribute('data-tooltip')));
   const sentOrder = await attachmentOrder(users.first().locator('.attachment-row'));
   await users.first().getByTestId('message-edit').click();
   await expect(editor.getByTestId('quote-chip')).toHaveCount(1);
@@ -292,10 +294,12 @@ test('full-width editing retains all sent attachments, routes new quotes and scr
   expect(prompt).toContain(newQuote);
   await page.reload();
   await expect(users.first().getByTestId('message-screenshot').locator('img')).toHaveAttribute('src', newImage!);
-  await expect(users.first().locator('.quote-chip-open')).toHaveAttribute('title', newQuote);
+  await users.first().locator('.quote-chip-open').hover();
+  await expect(page.getByRole('tooltip')).toHaveText(newQuote);
   await page.getByRole('button', { name: '上一个分支', exact: true }).click();
   await expect(users.first().getByTestId('message-screenshot').locator('img')).toHaveAttribute('src', oldImage!);
-  await expect(users.first().locator('.quote-chip-open')).toHaveAttribute('title', oldQuote);
+  await users.first().locator('.quote-chip-open').hover();
+  await expect(page.getByRole('tooltip')).toHaveText(oldQuote);
   expect((await page.request.get(newImage!)).status()).toBe(200);
 });
 

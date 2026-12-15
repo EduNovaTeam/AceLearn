@@ -35,6 +35,7 @@
         :disabled="!streaming && !canSend"
         :aria-label="streaming ? t('chat.stop') : t('chat.send')"
         data-testid="composer-send"
+        data-tooltip
         @click="streaming ? onStop() : submit()"
       >
         <template #icon>

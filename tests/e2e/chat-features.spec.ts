@@ -31,7 +31,7 @@ test('copies input and output, shows context occupancy and restores it', async (
   const ring = page.getByTestId('context-budget');
   await expect(ring).toHaveCount(1);
   await ring.hover();
-  await expect(page.getByTestId('context-budget-tooltip')).toContainText(/\d.*\|.*131,072.*\|.*%/);
+  await expect(page.getByRole('tooltip')).toContainText(/\d.*\|.*131,072.*\|.*%/);
   const budget = await ring.getAttribute('aria-label');
   const { settings } = await (await page.request.get('/api/settings')).json();
   const headers = { Origin: new URL(page.url()).origin };

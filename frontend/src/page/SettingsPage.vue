@@ -168,6 +168,7 @@
                   <button
                     type="button"
                     class="key-toggle"
+                    data-tooltip
                     :aria-label="keyVisible(row.id) ? t('settings.model.hideKey') : t('settings.model.showKey')"
                     :data-testid="`settings-api-key-reveal-${row.id}`"
                     @click="toggleKey(row.id)"
@@ -410,7 +411,7 @@
                   draggable="true"
                   role="button"
                   tabindex="0"
-                  :title="t('settings.search.drag')"
+                  :data-tooltip="t('settings.search.drag')"
                   :aria-label="t('settings.search.dragLabel', { provider: t(`settings.search.provider.${provider}`), position: index + 1 })"
                   :data-testid="`settings-search-drag-${provider}`"
                   @dragstart="(event) => onProviderDragStart(event, provider)"
@@ -439,6 +440,7 @@
                 <button
                   type="button"
                   class="key-toggle"
+                  data-tooltip
                   :aria-label="keyVisible(`search-${provider}`) ? t('settings.model.hideKey') : t('settings.model.showKey')"
                   :data-testid="`settings-search-key-reveal-${provider}`"
                   @click="toggleKey(`search-${provider}`)"
@@ -585,6 +587,7 @@
                     type="button"
                     :disabled="slotBusyId === slot.fact_id"
                     :aria-label="t('settings.profile.disableAria')"
+                    data-tooltip
                     @click.stop="requestDelete('slot', slot.fact_id)"
                   >
                     <n-icon :size="16" :component="BanOutline" />
@@ -664,6 +667,7 @@
                         type="button"
                         :disabled="evidenceDeletingId === evidenceToken(slot.fact_id, item.ref)"
                         :aria-label="t('settings.profile.deleteEvidence')"
+                        data-tooltip
                         @click.stop="requestDeleteEvidence(slot.fact_id, item.ref)"
                       >
                         <n-icon :size="14" :component="TrashOutline" />
@@ -721,6 +725,7 @@
                   type="button"
                   :disabled="deletingId === 'chunk:' + item.id"
                   :aria-label="t('settings.memory.deleteAria')"
+                  data-tooltip
                   @click="requestDelete('chunk', item.id)"
                 >
                   <n-icon :size="16" :component="TrashOutline" />

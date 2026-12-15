@@ -56,6 +56,7 @@
               class="app-modal-close"
               type="button"
               :aria-label="t('common.close')"
+              data-tooltip
               @click="emitClose('close-btn')"
             >
               <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">

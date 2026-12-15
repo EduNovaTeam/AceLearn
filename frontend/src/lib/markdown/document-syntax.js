@@ -244,7 +244,7 @@ function renderWikiLink(md, body) {
   const label = alias || [note, heading].filter(Boolean).join(' › ')
   // A heading of this file is a working anchor; other notes are shown (they cannot be opened from here).
   if (!note && heading) return `<a class="md-wikilink" href="#${escape(slugify(heading))}">${escape(label)}</a>`
-  return `<span class="md-wikilink" title="${escape(target)}">${escape(label)}</span>`
+  return `<span class="md-wikilink" data-tooltip="${escape(target)}">${escape(label)}</span>`
 }
 
 function renderWikiEmbed(md, body) {
@@ -254,7 +254,7 @@ function renderWikiEmbed(md, body) {
   if (IMAGE_EXTENSIONS.test(file)) return `<img src="${escape(file)}" alt="${escape(option && !SIZE.test(option) ? option : file)}"${sizeAttributes(option, escape)}>`
   if (VIDEO_EXTENSIONS.test(file)) return `<video controls preload="metadata" src="${escape(file)}"${sizeAttributes(option, escape)}></video>`
   if (AUDIO_EXTENSIONS.test(file)) return `<audio controls preload="metadata" src="${escape(file)}"></audio>`
-  return `<span class="md-wikilink md-wikiembed" title="${escape(target)}">${escape(option || target.replace(/\.md$/i, ''))}</span>`
+  return `<span class="md-wikilink md-wikiembed" data-tooltip="${escape(target)}">${escape(option || target.replace(/\.md$/i, ''))}</span>`
 }
 
 /** `![说明|200](图片)` / `![说明|200x100](图片)`：说明末尾的尺寸变成宽高。 */
