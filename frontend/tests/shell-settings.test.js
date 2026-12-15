@@ -365,11 +365,19 @@ describe('SettingsPage', () => {
 
     const rows = () => wrapper.findAll('[data-testid="settings-search-order"] > li').map(row => row.attributes('data-provider'))
     expect(rows()).toEqual(['bocha', 'tavily', 'brave', 'exa', 'deepseek'])
-    // Drag DeepSeek onto the first row: it moves to the top and the new order is saved.
-    const dataTransfer = { setData() {}, setDragImage() {}, effectAllowed: '' }
-    await wrapper.find('[data-testid="settings-search-drag-deepseek"]').trigger('dragstart', { dataTransfer })
-    await wrapper.find('[data-testid="settings-search-key-row-bocha"]').trigger('dragover')
-    await wrapper.find('[data-testid="settings-search-key-row-bocha"]').trigger('drop')
+    // The list starts partway down the settings pane, not at the viewport origin.
+    const pane = wrapper.get('.settings-detail').element
+    pane.getBoundingClientRect = () => new DOMRect(0, 0, 600, 660)
+    const list = wrapper.get('.search-providers').element
+    list.getBoundingClientRect = () => new DOMRect(0, 120, 600, 500)
+    Array.from(list.children).forEach((row, index) => {
+      row.getBoundingClientRect = () => new DOMRect(0, 120 + index * 100, 600, 94)
+    })
+    const handle = wrapper.get('[data-testid="settings-search-drag-deepseek"]')
+    const pointer = (type, clientY) => Object.assign(new MouseEvent(type, { clientX: 20, clientY }), { pointerId: 1 })
+    handle.element.dispatchEvent(pointer('pointerdown', 536))
+    window.dispatchEvent(pointer('pointermove', 140))
+    window.dispatchEvent(pointer('pointerup', 140))
     await flushPromises()
     expect(mocks.save).toHaveBeenLastCalledWith({ search: { order: ['deepseek', 'bocha', 'tavily', 'brave', 'exa'] } })
     expect(rows()).toEqual(['deepseek', 'bocha', 'tavily', 'brave', 'exa'])
@@ -397,6 +405,34 @@ describe('SettingsPage', () => {
     await wrapper.find('[data-testid="settings-search-key-brave"] input').trigger('blur')
     await flushPromises()
     expect(mocks.save).toHaveBeenCalledTimes(saved)
+  })
+
+  it('folds the group and individual services without losing keys, and rolls back a failed reorder', async () => {
+    const wrapper = mountSettings()
+    await wrapper.get('[data-testid="settings-tab-search"]').trigger('click')
+    const group = wrapper.get('[data-testid="settings-search-toggle"]')
+    const bocha = wrapper.get('[data-testid="settings-search-drag-bocha"]')
+    const key = () => wrapper.get('[data-testid="settings-search-key-bocha"] input')
+    await key().setValue('test-only')
+    await key().trigger('blur')
+    await flushPromises()
+    await wrapper.get('[data-testid="settings-search-key-reveal-bocha"]').trigger('click')
+    await bocha.trigger('click')
+    expect(bocha.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('[data-testid="settings-search-drag-tavily"]').attributes('aria-expanded')).toBe('true')
+    await group.trigger('click')
+    expect(group.attributes('aria-expanded')).toBe('false')
+    await group.trigger('click')
+    expect(bocha.attributes('aria-expanded')).toBe('false')
+    expect(mocks.save).toHaveBeenCalledTimes(1)
+    mocks.save.mockResolvedValueOnce({ ok: false, error: 'Save failed' })
+    await bocha.trigger('keydown', { key: 'ArrowDown', altKey: true })
+    await flushPromises()
+    expect(wrapper.get('.search-providers > li').attributes('data-provider')).toBe('bocha')
+    expect(mocks.message.error).toHaveBeenCalledWith('Save failed')
+    await bocha.trigger('click')
+    expect(key().element.value).toBe('test-only')
+    expect(key().attributes('type')).toBe('password')
   })
 
   it('lists the configured model rows; only non-default rows can be deleted', async () => {

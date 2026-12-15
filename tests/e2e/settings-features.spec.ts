@@ -156,6 +156,91 @@ test('formula filter persists and turning it on restores a previously translated
   await reopened.screenshot({ path: 'test-results/formula-filter-enabled.png', fullPage: true });
 });
 
+test('search providers fold independently; dragging uses stable slots, Escape cancels, and only drops persist', async ({ page: reader }) => {
+  const savedOrder = async (): Promise<string[]> => (await (await reader.request.get('/api/settings')).json()).settings.search.order;
+  const original = await savedOrder();
+  const [first, second, third, fourth, last] = original;
+  const page = await openSettings(reader, 'search');
+  await page.setViewportSize({ width: 820, height: 960 });
+  const row = (id: string) => page.getByTestId(`settings-search-key-row-${id}`);
+  const handle = (id: string) => page.getByTestId(`settings-search-drag-${id}`);
+  const input = (id: string) => page.getByTestId(`settings-search-key-${id}`);
+  const group = page.getByTestId('settings-search-toggle');
+  const list = page.getByTestId('settings-search-order');
+  const point = async (id: string, part: number) => {
+    const box = (await row(id).boundingBox())!;
+    return box.y + box.height * part;
+  };
+  try {
+    await expect(group).toHaveAttribute('aria-expanded', 'true');
+    await group.click();
+    await expect(list).toBeHidden();
+    await expect(page.getByTestId('settings-search-enabled')).toBeVisible();
+    await group.click();
+    await handle(second).click();
+    await expect(input(second)).toBeHidden();
+    await expect(input(first)).toBeVisible();
+    await page.screenshot({ path: 'test-results/providers-fold.png', animations: 'disabled' });
+    const start = (await handle(first).boundingBox())!;
+    const x = start.x + 10, y = start.y + 8;
+    const far = await point(third, 0.8), near = await point(third, 0.2);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 3);
+    await expect(row(first)).not.toHaveClass(/dragging/);
+    await page.mouse.move(x, far, { steps: 5 });
+    await expect(row(first)).toHaveClass(/dragging/);
+    await expect(row(third)).toHaveClass(/displaced/);
+    await page.mouse.move(x, near, { steps: 4 });
+    await expect(row(second)).toHaveClass(/displaced/);
+    await expect(row(third)).not.toHaveClass(/displaced/);
+    expect(await savedOrder()).toEqual(original);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await expect(list.locator('.dragging, .displaced')).toHaveCount(0);
+    await expect(input(first)).toBeVisible();
+    expect(await savedOrder()).toEqual(original);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, far, { steps: 6 });
+    await page.mouse.up();
+    const moved = [second, third, first, fourth, last];
+    await expect.poll(savedOrder).toEqual(moved);
+    await expect(input(first)).toBeVisible();
+    await expect(input(second)).toBeHidden();
+    await page.reload();
+    await page.getByTestId('settings-tab-search').click();
+    await expect(list.locator('li').first()).toHaveAttribute('data-provider', second);
+    await handle(second).press('Alt+ArrowDown');
+    await expect.poll(savedOrder).toEqual([third, second, first, fourth, last]);
+    await expect(handle(second)).toBeFocused();
+    await page.setViewportSize({ width: 640, height: 360 });
+    const pane = page.locator('.settings-detail');
+    await handle(third).scrollIntoViewIfNeeded();
+    const top = (await handle(third).boundingBox())!;
+    const box = (await pane.boundingBox())!;
+    const before = await pane.evaluate(el => el.scrollTop);
+    await page.mouse.move(top.x + 12, top.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(top.x + 12, box.y + box.height - 4, { steps: 4 });
+    await expect.poll(() => pane.evaluate(el => el.scrollTop)).toBeGreaterThan(before);
+    await expect(row(last)).toHaveClass(/displaced/);
+    await page.mouse.up();
+    await expect.poll(savedOrder).toEqual([second, first, fourth, last, third]);
+    await expect(input(third)).toBeVisible();
+    const bottom = (await handle(third).boundingBox())!;
+    await page.mouse.move(bottom.x + 12, bottom.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(bottom.x + 12, box.y + 3, { steps: 4 });
+    await expect(row(second)).toHaveClass(/displaced/);
+    await page.mouse.up();
+    await expect.poll(savedOrder).toEqual([third, second, first, fourth, last]);
+    await expect(input(third)).toBeVisible();
+  } finally {
+    await reader.request.put('/api/settings', { headers: { Origin: new URL(reader.url()).origin }, data: { search: { order: original } } });
+  }
+});
+
 test('profile and memory chunks fold independently without affecting memory switches', async ({ page: reader }) => {
   const page = await openSettings(reader, 'memory');
   const surface = page.getByRole('main');

@@ -136,7 +136,7 @@ test('reader, settings and interactive translation options share the theme surfa
 
   const settings = await openSettings(page, 'search');
   const handle = settings.getByTestId('settings-search-drag-bocha');
-  expect(await hint(settings, handle, '拖动调整顺序')).toEqual(expected);
+  expect(await hint(settings, handle, '点击展开或收起，拖动调整顺序')).toEqual(expected);
   await closeSettings(settings);
   await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
 });

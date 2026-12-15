@@ -3,8 +3,11 @@ import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 /** Reveal margin and edge-scroll zone, in CSS pixels. */
 export const TAB_EDGE = 24
 
-/** The strip's direct children are its tabs. A drop moves a tab; it never activates it. */
-export function useTabReorder(scroller, { tabs, disabled, horizontal, select, reorder, dragChange, focus }) {
+/** The strip's direct children are the movable rows. A drop never activates the grabbed row.
+ * The strip normally scrolls itself; a settings list can share its enclosing pane's viewport. */
+export function useTabReorder(scroller, {
+  tabs, disabled, horizontal, select, reorder, dragChange, focus, viewport = scroller, reorderOnArrow = false,
+}) {
   const from = ref(-1)
   const to = ref(-1)
   let pointer = null
@@ -44,6 +47,7 @@ export function useTabReorder(scroller, { tabs, disabled, horizontal, select, re
   function movePointer(event) {
     if (!pointer || event.pointerId !== pointer.id) return
     const list = scroller.value
+    const pane = viewport.value
     const row = horizontal()
     const axis = row ? 'clientX' : 'clientY'
     const scroll = row ? 'scrollLeft' : 'scrollTop'
@@ -51,11 +55,11 @@ export function useTabReorder(scroller, { tabs, disabled, horizontal, select, re
       if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 5) return
       suppressClick = true
       from.value = to.value = pointer.index
-      dragChange(true)
+      dragChange?.(true)
       // Measure the unshifted strip once. Animated siblings must never move their own hit thresholds.
       const start = row ? 'left' : 'top'
       const size = row ? 'width' : 'height'
-      const origin = list.getBoundingClientRect()[start] - list[scroll]
+      const origin = pane.getBoundingClientRect()[start] - pane[scroll]
       pointer.slots = Array.from(list.children, tab => {
         const rect = tab.getBoundingClientRect()
         const edge = rect[start] - origin
@@ -64,21 +68,28 @@ export function useTabReorder(scroller, { tabs, disabled, horizontal, select, re
       const slot = pointer.slots[pointer.index]
       pointer.grab = (row ? pointer.x : pointer.y) - origin - slot.start
       pointer.span = slot.end - slot.start + parseFloat(getComputedStyle(list).gap)
+      pointer.list = list
       pointer.tab = list.children[pointer.index]
     }
-    const rect = list.getBoundingClientRect()
+    const rect = pane.getBoundingClientRect()
     pointer.inside = event.clientX >= rect.left && event.clientX <= rect.right
       && event.clientY >= rect.top && event.clientY <= rect.bottom
     pointer.point = event[axis] - (row ? rect.left : rect.top)
     pointer.limit = row ? rect.width : rect.height
+    if (pane !== list) {
+      // A pane can scroll past the last row into its padding. Keep the edge zone droppable
+      // after auto-scroll stops, but a drop over unrelated controls still cancels.
+      const coordinate = pointer.point + pane[scroll]
+      pointer.inside &&= coordinate >= pointer.slots[0].start - TAB_EDGE && coordinate <= pointer.slots.at(-1).end + TAB_EDGE
+    }
     preview()
   }
 
   function preview() {
-    const list = scroller.value
-    const { slots, index, inside, point, limit, span, grab } = pointer
+    const pane = viewport.value
+    const { list, slots, index, inside, point, limit, span, grab } = pointer
     const scroll = horizontal() ? 'scrollLeft' : 'scrollTop'
-    const coordinate = point + list[scroll]
+    const coordinate = point + pane[scroll]
     // Count midpoints of the *other* tabs. This is an insertion index after removal in either direction.
     let target = index
     if (inside) {
@@ -100,9 +111,12 @@ export function useTabReorder(scroller, { tabs, disabled, horizontal, select, re
     } else if (!scrollFrame) {
       scrollFrame = requestAnimationFrame(() => {
         scrollFrame = 0
-        const before = list[scroll]
-        list[scroll] += Math.sign(speed) * Math.ceil(Math.abs(speed) / 2)
-        if (before !== list[scroll]) preview()
+        const before = pane[scroll]
+        const step = Math.sign(speed) * Math.ceil(Math.abs(speed) / 2)
+        // Do not scroll into unrelated settings above or below the list.
+        if (pane !== list && (step < 0 ? before <= slots[0].start : before + limit >= slots.at(-1).end)) return
+        pane[scroll] = before + step
+        if (before !== pane[scroll]) preview()
       })
     }
   }
@@ -117,7 +131,7 @@ export function useTabReorder(scroller, { tabs, disabled, horizontal, select, re
 
   function finishDrag() {
     if (!pointer) return
-    const { button, id, tab } = pointer
+    const { button, id, tab, list } = pointer
     pointer = null
     window.removeEventListener('pointermove', movePointer)
     window.removeEventListener('pointerup', dropPointer)
@@ -126,13 +140,14 @@ export function useTabReorder(scroller, { tabs, disabled, horizontal, select, re
     window.removeEventListener('blur', finishDrag)
     window.removeEventListener('resize', finishDrag)
     if (button.hasPointerCapture?.(id)) button.releasePointerCapture(id)
-    if (from.value < 0) return
+    if (from.value < 0) return true
     cancelAnimationFrame(scrollFrame)
     scrollFrame = 0
     from.value = to.value = -1
-    scroller.value.style.removeProperty('--tab-shift')
+    list.style.removeProperty('--tab-shift')
     tab.style.removeProperty('--tab-drag')
-    dragChange(false)
+    dragChange?.(false)
+    return true
   }
 
   function onKeyDown(event, index) {
@@ -144,7 +159,7 @@ export function useTabReorder(scroller, { tabs, disabled, horizontal, select, re
     event.preventDefault()
     const target = index + (event.key === forward ? 1 : -1)
     if (!items[target]) return
-    if (!event.altKey) {
+    if (!event.altKey && !reorderOnArrow) {
       focus(items[target].id)
       return
     }

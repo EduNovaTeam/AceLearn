@@ -280,7 +280,7 @@ npm run dist          # 生成当前系统的发行包到 release/
 | 设置项 | 默认值 |
 | --- | --- |
 | 联网搜索 | 关 |
-| 搜索服务与顺序 | 博查 → Tavily → Brave Search → Exa → DeepSeek（拖动调整） |
+| 搜索服务与顺序 | 博查 → Tavily → Brave Search → Exa → DeepSeek（整组和单项均可折叠；拖动服务标题或聚焦后按 ↑ / ↓ 排序） |
 | 每次搜索结果数 | 5（1～10） |
 | 各服务的 API Key | 空；每个服务各存一份 |
 

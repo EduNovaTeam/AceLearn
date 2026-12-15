@@ -17,7 +17,7 @@
         </button>
       </aside>
 
-      <section :key="activeTab" class="settings-detail">
+      <section ref="detail" :key="activeTab" class="settings-detail">
         <div v-if="!settings" class="state-row" role="status">
           {{ loadError ? t('settings.loadFailed') : t('common.loading') }}
         </div>
@@ -443,42 +443,53 @@
             {{ t('settings.search.missingKey') }}
           </p>
           <div class="settings-subheader">
-            <div class="setting-title">{{ t('settings.search.providers') }}</div>
-            <div class="setting-sub">{{ t('settings.search.providersHelp') }}</div>
+            <button
+              type="button" class="settings-subheader-toggle"
+              :aria-expanded="providersOpen" aria-controls="search-providers"
+              data-testid="settings-search-toggle" @click="toggleProviders"
+            >
+              <span class="setting-title">
+                {{ t('settings.search.providers') }}
+                <n-icon :size="14" :component="ChevronDownOutline" class="subheader-caret" :class="{ 'is-collapsed': !providersOpen }" aria-hidden="true" />
+              </span>
+            </button>
+            <div v-show="providersOpen" class="setting-sub">{{ t('settings.search.providersHelp') }}</div>
           </div>
-          <ol class="search-providers" data-testid="settings-search-order" :aria-label="t('settings.search.providers')">
+          <ol
+            v-show="providersOpen" id="search-providers" ref="providerList" class="search-providers nw-tab-strip"
+            :class="{ sorting: from >= 0 }" data-testid="settings-search-order" :aria-label="t('settings.search.providers')"
+          >
             <li
-              v-for="(provider, index) in searchOrder"
+              v-for="({ id: provider, name }, index) in providerRows"
               :key="provider"
               class="field search-key"
-              :class="{ 'is-dragging': dragProvider === provider, 'is-drop-target': dropIndex === index && dragProvider !== provider }"
+              :class="{ dragging: index === from, displaced: (index > from && index <= to) || (index < from && index >= to) }"
               :data-testid="`settings-search-key-row-${provider}`"
               :data-provider="provider"
-              @dragover.prevent="onProviderDragOver(index)"
-              @drop.prevent="onProviderDrop(index)"
             >
               <div class="search-key-head">
-                <span
-                  class="search-drag"
-                  draggable="true"
-                  role="button"
-                  tabindex="0"
-                  :data-tooltip="t('settings.search.drag')"
-                  :aria-label="t('settings.search.dragLabel', { provider: t(`settings.search.provider.${provider}`), position: index + 1 })"
-                  :data-testid="`settings-search-drag-${provider}`"
-                  @dragstart="(event) => onProviderDragStart(event, provider)"
-                  @dragend="onProviderDragEnd"
-                  @keydown.up.prevent="moveSearchProvider(provider, index - 1)"
-                  @keydown.down.prevent="moveSearchProvider(provider, index + 1)"
-                >
-                  <n-icon :size="16" :component="ReorderThreeOutline" />
-                </span>
-                <span class="search-rank">{{ index + 1 }}</span>
-                <span class="field-label">{{ t(`settings.search.provider.${provider}`) }}</span>
-                <span v-if="!search.keys[provider]?.trim()" class="search-skip">{{ t('settings.search.skipped') }}</span>
+                <div class="search-header-hint" :data-tooltip="t('settings.search.drag')">
+                  <button
+                    type="button" class="search-drag"
+                    :aria-expanded="!collapsedProviders.has(provider)"
+                    :aria-controls="`search-key-${provider}`"
+                    :aria-label="t('settings.search.dragLabel', { provider: name, position: index + 1 })"
+                    :data-testid="`settings-search-drag-${provider}`"
+                    @pointerdown="press($event, index)"
+                    @lostpointercapture="cancelPointer"
+                    @click="onSelect($event, provider)"
+                    @keydown="onKeyDown($event, index)"
+                  >
+                    <n-icon :size="16" :component="ReorderThreeOutline" aria-hidden="true" />
+                    <span class="search-rank">{{ index + 1 }}</span>
+                    <span class="field-label">{{ name }}</span>
+                    <n-icon :size="14" :component="ChevronDownOutline" class="subheader-caret" :class="{ 'is-collapsed': collapsedProviders.has(provider) }" aria-hidden="true" />
+                    <span v-if="!search.keys[provider]?.trim()" class="search-skip">{{ t('settings.search.skipped') }}</span>
+                  </button>
+                </div>
                 <a class="search-key-link" :href="SEARCH_KEY_PAGES[provider]" target="_blank" rel="noopener noreferrer">{{ t('settings.search.getKey') }}</a>
               </div>
-              <div class="key-field">
+              <div v-show="!collapsedProviders.has(provider)" :id="`search-key-${provider}`" class="key-field">
                 <NInput
                   :type="keyVisible(`search-${provider}`) ? 'text' : 'password'"
                   :value="searchKeys[provider]"
@@ -804,7 +815,7 @@
 <script setup>
 import { t } from '@/i18n/Index.js'
 import { UI_FONT_SIZE } from '../../../src/lib/ui-font-size'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NInput, NInputNumber, NSelect, NSlider, NSwitch, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline, BanOutline, BookOutline, ChatbubblesOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
@@ -814,6 +825,7 @@ import ThemePicker from '@/components/MainPage-components/ThemePicker.vue'
 import ShortcutSettings from '@/components/MainPage-components/ShortcutSettings.vue'
 import { ensureAppSettings, saveAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
 import { useWindowChannel } from '@/composables/useAppWindows.js'
+import { useTabReorder } from '@/composables/useTabReorder.js'
 import { accountText } from '@/i18n/catalogs/AccountSettings.js'
 import { auditActionLabel, formatRelative, useUserSettings } from '@/composables/useUserSettings.js'
 import { profileSlotLabel } from '@/utils/ProfileLabels.js'
@@ -870,7 +882,8 @@ function onKeydown(event) {
   // NSelect keeps hidden menus mounted. Check its open state before it handles this same Escape.
   if (event.target?.hasAttribute?.('data-recording') || document.querySelector('.n-base-selection--active')) return
   event.preventDefault()
-  if (!deferClose()) window.close()
+  // This capture handler runs before the drag listener on window. Escape must only cancel the drag.
+  if (!finishDrag() && !deferClose()) window.close()
 }
 watch(writing, (busy) => {
   if (!busy && closePending) window.close()
@@ -1003,52 +1016,50 @@ const SEARCH_KEY_PAGES = {
   exa: 'https://dashboard.exa.ai/api-keys',
   deepseek: 'https://platform.deepseek.com/api_keys',
 }
-/** The order shown (follows the stored order; a drop shows the new order at once and saves it). */
-const searchOrder = ref([...SEARCH_PROVIDERS])
 const searchReady = computed(() => search.value.order.some(provider => search.value.keys[provider]?.trim()))
-const dragProvider = ref('')
-const dropIndex = ref(-1)
-watch(() => search.value.order, (order) => { if (!dragProvider.value) searchOrder.value = [...order] }, { immediate: true })
+const providersOpen = ref(true)
+const collapsedProviders = reactive(new Set())
+const detail = ref(null)
+const providerList = ref(null)
+const pendingOrder = shallowRef(null)
+const providerRows = computed(() => (pendingOrder.value ?? search.value.order).map(id => ({
+  id, name: t(`settings.search.provider.${id}`),
+})))
 
-function onProviderDragStart(event, provider) {
-  dragProvider.value = provider
-  event.dataTransfer.effectAllowed = 'move'
-  // Some engines start a drag only when data is set; the provider id is harmless.
-  event.dataTransfer.setData('text/plain', provider)
-  const row = event.currentTarget.closest('li')
-  if (row) event.dataTransfer.setDragImage(row, 16, 16)
-}
-
-function onProviderDragOver(index) {
-  if (dragProvider.value) dropIndex.value = index
-}
-
-function onProviderDrop(index) {
-  const provider = dragProvider.value
-  onProviderDragEnd()
-  if (provider) void moveSearchProvider(provider, index)
-}
-
-function onProviderDragEnd() {
-  dragProvider.value = ''
-  dropIndex.value = -1
-}
-
-/** Moves a provider to position `to` (drag-and-drop, or ↑ / ↓ on its handle) and saves the order. */
-async function moveSearchProvider(provider, to) {
-  const stored = search.value.order
-  if (to < 0 || to >= stored.length) return
-  const order = moveProvider(stored, provider, to)
-  if (order.join() === stored.join()) return
-  searchOrder.value = order
-  const result = await patch({ search: { order } })
-  if (!result.ok) {
-    searchOrder.value = [...search.value.order]
-    return
+function toggleProviders() {
+  providersOpen.value = !providersOpen.value
+  if (!providersOpen.value) {
+    for (const provider of SEARCH_PROVIDERS) revealedKeys.value.delete(`search-${provider}`)
   }
-  await nextTick()
-  document.querySelector(`[data-testid="settings-search-drag-${provider}"]`)?.focus()
 }
+
+const { from, to, press, cancelPointer, finishDrag, onSelect, onKeyDown } = useTabReorder(providerList, {
+  viewport: detail,
+  tabs: () => providerRows.value,
+  disabled: () => activeTab.value !== 'search' || !providersOpen.value || !!pendingOrder.value,
+  horizontal: () => false,
+  reorderOnArrow: true,
+  select(provider) {
+    if (collapsedProviders.delete(provider)) return
+    collapsedProviders.add(provider)
+    revealedKeys.value.delete(`search-${provider}`)
+  },
+  focus(provider) {
+    providerList.value?.querySelector(`[data-provider="${provider}"] .search-drag`)?.focus()
+  },
+  async reorder(start, target) {
+    const stored = search.value.order
+    const order = moveProvider(stored, stored[start], target)
+    // Keep the new order visible until the write settles. On failure the last saved order wins.
+    pendingOrder.value = order
+    try {
+      await patch({ search: { order } })
+    } finally {
+      pendingOrder.value = null
+    }
+  },
+})
+
 /** Key drafts: typing stays local until the field loses focus. */
 const searchKeys = reactive(Object.fromEntries(SEARCH_PROVIDERS.map(provider => [provider, ''])))
 
@@ -1503,7 +1514,7 @@ async function saveCompaction(value) {
   padding: 8px 8px 6px;
   border-bottom: 1px solid var(--nw-border-soft, #eef0f3);
 }
-/* 可折叠的分栏标题（用户画像 / 记忆片段）：整块标题是按钮，键盘可操作，图标随展开状态旋转。 */
+/* 可折叠的分栏标题：整块标题是按钮，键盘可操作，图标随展开状态旋转。 */
 .settings-subheader-toggle {
   display: flex;
   flex-direction: column;
@@ -1545,10 +1556,9 @@ async function saveCompaction(value) {
   width: 180px;
   flex: 0 0 auto;
 }
-/* 搜索: the provider key fields, one per row; the warning when the chosen provider has no key. */
-.search-key { padding: 6px 8px 2px; }
+/* Provider headers drag or fold; keys and external links never start a drag. */
 .search-key-link {
-  margin-left: 8px;
+  flex: none;
   font-weight: 400;
   color: var(--nw-primary, #2f6bff);
   text-decoration: none;
@@ -1570,32 +1580,44 @@ async function saveCompaction(value) {
 .search-providers .search-key {
   margin: 0 8px;
   padding: 8px 10px;
-  transition: border-color 120ms, opacity 120ms;
 }
-.search-providers .search-key.is-dragging { opacity: 0.55; }
-.search-providers .search-key.is-drop-target {
-  border-color: var(--nw-primary);
-  box-shadow: inset 0 0 0 1px var(--nw-primary), var(--nw-shadow-raised);
+.sorting .search-key:not(.dragging) { transition: transform 140ms ease-out; }
+.sorting .displaced { transform: translateY(var(--tab-shift)); }
+.sorting .dragging {
+  z-index: 1;
+  transform: translateY(var(--tab-drag));
+  outline: 2px solid var(--nw-primary);
+  outline-offset: -2px;
+  background: var(--nw-bg-elevated);
+  box-shadow: var(--nw-shadow-raised);
 }
-.search-key-head {
+@media (prefers-reduced-motion: reduce) {
+  .sorting .search-key:not(.dragging), .subheader-caret { transition: none; }
+}
+.search-key-head, .search-drag {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
+.search-header-hint { flex: 1; min-width: 0; }
 .search-drag {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
   border-radius: var(--nw-radius);
-  color: var(--nw-text-tertiary, #8a94a6);
+  background: transparent;
+  color: var(--nw-text-tertiary);
+  text-align: left;
+  font: inherit;
   cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
+.search-drag .field-label { flex: none; }
 .search-drag:hover, .search-drag:focus-visible { color: var(--nw-primary); background: var(--nw-bg-hover); }
-.search-drag:focus-visible { outline: 2px solid var(--nw-primary); outline-offset: -2px; }
-.search-drag:active { cursor: grabbing; }
+.search-drag:active, .sorting .search-drag { cursor: grabbing; }
 .search-rank {
   min-width: 18px;
   font-size: calc(12px * var(--nw-ui-scale, 1));
@@ -1606,7 +1628,6 @@ async function saveCompaction(value) {
   font-size: calc(11.5px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
 }
-.search-key-head .search-key-link { margin-left: auto; }
 @media (max-width: 640px) {
   .model-fields,
   .model-capabilities {

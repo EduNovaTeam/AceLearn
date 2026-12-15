@@ -280,7 +280,7 @@ When a single answer is cut off by the model's output budget (`max_tokens` reach
 | Setting | Default |
 | --- | --- |
 | Web search | off |
-| Search services and order | Bocha → Tavily → Brave Search → Exa → DeepSeek (drag to reorder) |
+| Search services and order | Bocha → Tavily → Brave Search → Exa → DeepSeek (collapse the group or individual services; drag a header or use ↑ / ↓ to reorder) |
 | Results per search | 5 (1–10) |
 | API keys | empty; one per service |
 
