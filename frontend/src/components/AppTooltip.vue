@@ -16,7 +16,7 @@
   >
     <div class="tooltip-line">
       <span ref="content">{{ tip.text }}</span>
-      <kbd v-if="tip.shortcut" class="shortcut-key">{{ tip.shortcut }}</kbd>
+      <kbd v-if="bindings.labels[tip.action]" class="shortcut-key">{{ bindings.labels[tip.action] }}</kbd>
     </div>
     <div v-if="tip.note" class="tooltip-note">{{ tip.note }}</div>
   </n-tooltip>
@@ -25,7 +25,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NTooltip } from 'naive-ui'
-import { shortcutLabels } from '@/lib/shortcuts.js'
+import { bindings } from '@/composables/useShortcuts.js'
 
 // One tooltip per window, not a popover instance for every page, message and tab. An empty
 // data-tooltip reuses the control's accessible name; longer descriptions are always plain text.
@@ -61,7 +61,7 @@ function render() {
   const above = rect.top > window.innerHeight - rect.bottom
   const vertical = rect.height > window.innerHeight / 2 || anchor.closest('.sidebar.left')
   tip.value = {
-    text, note: anchor.dataset.tooltipNote, shortcut: shortcutLabels[anchor.dataset.shortcut],
+    text, note: anchor.dataset.tooltipNote, action: anchor.dataset.shortcut,
     x: vertical ? rect.right : rect.left + rect.width / 2,
     y: vertical ? rect.top + rect.height / 2 : above ? rect.top : rect.bottom,
     placement: vertical ? 'right' : above ? 'top' : 'bottom',

@@ -40,6 +40,7 @@ describe('app settings v2', () => {
       theme: 'rose-pine-dawn',
       language: 'auto',
       hoverHints: true,
+      shortcuts: {},
       models: [row()],
       features: {
         explain: 'default', question: 'default', compaction: 'default',
@@ -53,6 +54,20 @@ describe('app settings v2', () => {
       },
       search: { enabled: false, order: ['bocha', 'tavily', 'brave', 'exa', 'deepseek'], maxResults: 5, keys: { bocha: '', tavily: '', brave: '', exa: '', deepseek: '' } },
     });
+  });
+
+  it('stores only shortcut overrides, rejects collisions and invalid keys, and resets independently', async () => {
+    const shortcuts = { open: 'Mod+Shift+P', translate: '', search: 'Mod+O' };
+    expect((await put({ shortcuts })).status).toBe(200);
+    await put({ hoverHints: false });
+    for (const invalid of [null, [], { help: 'Mod+/' }, { search: 'Mod+N' }, { search: 'Mod+V' }, { search: 'Enter' },
+      { open: 'Mod+Shift+J', translate: 'Mod+Shift+J' }, { quote: 123 }, { settings: 'Ctrl+K' }]) {
+      expect((await put({ shortcuts: invalid })).status).toBe(400);
+      expect(normalizeSettings({ shortcuts: invalid }).shortcuts).toEqual({});
+    }
+    expect(server.settings.get().shortcuts).toEqual(shortcuts);
+    expect((await put({ shortcuts: {} })).status).toBe(200);
+    expect(server.settings.get()).toMatchObject({ hoverHints: false, shortcuts: {} });
   });
 
   it('defaults legacy profiles to hover hints and preserves explicit opt-out across unrelated updates', async () => {

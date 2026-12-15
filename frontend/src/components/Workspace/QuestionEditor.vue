@@ -23,6 +23,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { NButton, NInput } from 'naive-ui'
 import { t } from '@/i18n/Index.js'
+import { questionKeydown } from '@/composables/useShortcuts.js'
 import ComposerCaptureButton from './ComposerCaptureButton.vue'
 import QuoteChip from './QuoteChip.vue'
 import ScreenshotThumb from './ScreenshotThumb.vue'
@@ -45,7 +46,7 @@ function submit() { if (canSend.value) emit('submit', props.draft.text.trim()) }
 function onKeydown(event) {
   if (event.isComposing || event.keyCode === 229 || props.disabled) return
   if (event.key === 'Escape') { event.preventDefault(); emit('cancel') }
-  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); submit() }
+  else questionKeydown(event, submit)
 }
 onMounted(() => input.value?.focus())
 </script>

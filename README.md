@@ -114,7 +114,8 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 
 ### Keyboard shortcuts
 
-- Use **Ctrl/⌘ + /** or the keypad icon next to Settings for the full list. **Ctrl/⌘ + ,** opens or focuses the separate settings window. **Ctrl + Tab** and **Ctrl + Shift + Tab** cycle through courseware tabs in display order, including on macOS.
+- In **Settings → Shortcuts**, click a binding and press the new combination to save it. Press Esc to cancel or Backspace/Delete to clear it. Conflicts leave existing bindings intact. Restore one or all defaults at any time. Changes apply immediately, including in hover hints.
+- The following are defaults. **Ctrl/⌘ + ,** opens or focuses the separate settings window. **Ctrl + Tab** and **Ctrl + Shift + Tab** cycle through courseware tabs in display order, including on macOS.
 - **Page Up / Page Down** move by page or Markdown section. **Ctrl/⌘ + G** jumps to a page or opens the section list. **Ctrl/⌘ + +, −, 0** zoom the preview or fit it to width without resizing the interface.
 - Press **/** outside an editor to focus the question input. Quote a selection with **Ctrl + Shift + Q** (macOS: **⌘ + Shift + U**). **Ctrl/⌘ + E** shows the current explanation or requests one if missing. **Ctrl/⌘ + Shift + T** toggles translation. Both can make model requests. **Ctrl/⌘ + .** stops only the active conversation’s response.
 

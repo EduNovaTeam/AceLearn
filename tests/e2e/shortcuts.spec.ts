@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { closeSettings, E2E_BASE_URL, pageOffsetFromCentre, resetLearningData, sessionRow, uploadDocument } from './support';
+import { closeSettings, E2E_BASE_URL, openSettings, pageOffsetFromCentre, resetLearningData, sessionRow, uploadDocument } from './support';
 
 const provider = 'http://127.0.0.1:4010';
 const mod = 'ControlOrMeta';
@@ -16,23 +16,19 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByTestId('upload-dragger')).toBeVisible();
 });
 
-test('shortcuts open help, settings and search; session cycling respects the displayed order and dialogs', async ({ page }) => {
+test('shortcuts open settings and search without the old guide; session cycling respects the displayed order and dialogs', async ({ page }) => {
+  await expect(page.getByTestId('sidebar-shortcuts')).toHaveCount(0);
   await press(page, '/');
-  const guide = page.getByRole('dialog', { name: '键盘快捷键' });
-  await expect(guide).toBeVisible();
-  await expect(guide).toContainText('上一页或上一节');
-  await expect(guide).toContainText('区域截图');
-  await expect(guide).toContainText('停止回答');
-  await press(page, 'k');
-  await expect(page.getByTestId('session-search-input')).toHaveCount(0);
-  await page.screenshot({ path: 'test-results/shortcuts.png' });
-  await page.keyboard.press('Escape');
-  await expect(guide).toBeHidden();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   const opened = page.waitForEvent('popup');
   await press(page, ',');
   const settings = await opened;
   await expect(settings).toHaveURL('/settings');
   await expect(settings.getByTestId('settings-tab-general')).toBeVisible();
+  await settings.getByRole('button', { name: '快捷键', exact: true }).click();
+  await expect(settings.getByTestId('shortcut-key-previousPage')).toHaveText('PageUp');
+  await expect(settings.getByTestId('shortcut-key-capture')).toBeVisible();
+  await expect(settings.getByTestId('shortcut-key-stop')).toBeVisible();
   await closeSettings(settings);
   for (const name of ['Alpha', 'Beta', 'Gamma']) {
     await press(page, 'n');
@@ -58,6 +54,118 @@ test('shortcuts open help, settings and search; session cycling respects the dis
   await expect(page.getByTestId('upload-dragger')).toBeVisible();
   await page.keyboard.press('Control+Shift+Tab');
   await expect(sessionRow(page, titles.at(-1)!)).toHaveClass(/active/);
+});
+
+test('custom shortcuts reject conflicts, cancel, persist, unbind, restore and update live hints', async ({ page }) => {
+  const prefix = process.platform === 'darwin' ? '⌘' : 'Ctrl';
+  const readerSearch = page.getByTestId('sidebar-search');
+  const saved = (await (await page.request.get('/api/settings')).json()).settings.shortcuts;
+  try {
+    let settings = await openSettings(page, 'shortcuts');
+    const key = (action: string) => settings.getByTestId(`shortcut-key-${action}`);
+    const search = key('search');
+    await settings.setViewportSize({ width: 820, height: 640 });
+    await expect(search).toHaveText(`${prefix} + K`);
+    await settings.screenshot({ path: 'test-results/shortcut-settings.png', animations: 'disabled' });
+    const filter = settings.getByRole('textbox', { name: '搜索操作或快捷键' });
+    await filter.fill('搜索会话');
+    await expect(key('open')).toHaveCount(0);
+    await search.click();
+    await press(settings, 'n');
+    await expect(settings.getByRole('alert')).toContainText('新建会话');
+    await settings.keyboard.press('Escape');
+    await expect(search).toHaveText(`${prefix} + K`);
+    await search.click();
+    await press(settings, 'v');
+    await expect(settings.getByRole('alert')).toContainText('该按键不可用');
+    await press(settings, 'j');
+    await expect(search).toHaveText(`${prefix} + J`);
+    await readerSearch.hover();
+    await expect(page.getByRole('tooltip').locator('kbd')).toHaveText(`${prefix} + J`);
+    await press(page, 'k');
+    await expect(page.getByTestId('session-search-input')).toHaveCount(0);
+    await press(page, 'j');
+    await expect(page.getByTestId('session-search-input')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toBeHidden();
+    await closeSettings(settings);
+    await page.reload();
+    settings = await openSettings(page, 'shortcuts');
+    await expect(key('search')).toHaveText(`${prefix} + J`);
+    await key('search').click();
+    await settings.keyboard.press('Backspace');
+    await expect(key('search')).toHaveText('未设置');
+    await readerSearch.hover();
+    await expect(page.getByRole('tooltip')).toHaveText('搜索会话');
+    await press(page, 'j');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await settings.getByTestId('shortcut-restore-search').click();
+    await expect(key('search')).toHaveText(`${prefix} + K`);
+    await key('open').click();
+    await press(settings, 'Shift+p');
+    await expect(key('open')).toHaveText(`${prefix} + Shift + P`);
+    await key('newSession').click();
+    await settings.keyboard.press('F8');
+    await expect(key('newSession')).toHaveText('F8');
+    await page.getByTestId('sidebar-new-chat').hover();
+    await expect(page.getByRole('tooltip').locator('kbd')).toHaveText('F8');
+    const picker = page.waitForEvent('filechooser');
+    await press(page, 'Shift+p');
+    await (await picker).setFiles({ name: 'keyboard.md', mimeType: 'text/markdown', buffer: Buffer.from('# Keyboard') });
+    await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
+    await page.keyboard.press('F8');
+    await expect(page.getByTestId('upload-dragger')).toBeVisible();
+    const reset = settings.getByTestId('shortcut-reset-all');
+    await reset.click();
+    await expect(key('newSession')).toHaveText('F8');
+    await reset.click();
+    await expect(key('open')).toHaveText(`${prefix} + O`);
+    await expect(key('newSession')).toHaveText(`${prefix} + N`);
+    await expect(reset).toBeDisabled();
+    await settings.setViewportSize({ width: 640, height: 360 });
+    expect(await settings.locator('.settings-detail').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  } finally {
+    await page.request.put('/api/settings', { headers: { Origin: E2E_BASE_URL }, data: { shortcuts: saved } });
+  }
+});
+
+test('custom send and newline shortcuts work in both the composer and question editor', async ({ page }) => {
+  await pdf(page);
+  const saved = (await (await page.request.get('/api/settings')).json()).settings.shortcuts;
+  try {
+    const settings = await openSettings(page, 'shortcuts');
+    const send = settings.getByTestId('shortcut-key-send');
+    await send.click();
+    await press(settings, 'Enter');
+    await expect(send).toHaveText(/\+ Enter/);
+    const newline = settings.getByTestId('shortcut-key-newline');
+    await newline.click();
+    await settings.keyboard.press('Alt+Enter');
+    await expect(newline).toHaveText('Alt + Enter');
+    await closeSettings(settings);
+    const input = page.getByRole('textbox', { name: '你的问题' });
+    await input.fill('第一行');
+    await page.getByTestId('composer-send').hover();
+    await expect(page.getByRole('tooltip').locator('kbd')).toHaveText(/\+ Enter/);
+    await input.press('Enter');
+    await expect(input).toHaveValue('第一行');
+    await input.press('Alt+Enter');
+    await expect(input).toHaveValue('第一行\n');
+    await input.press('ControlOrMeta+Enter');
+    await expect(page.locator('[data-testid="message"].assistant')).toHaveAttribute('data-status', 'completed');
+    await page.getByTestId('message-edit').click();
+    const editor = page.getByTestId('message-editor').locator('textarea');
+    await editor.fill('改写');
+    await editor.press('Enter');
+    await expect(editor).toHaveValue('改写');
+    await editor.press('Alt+Enter');
+    await expect(editor).toHaveValue('改写\n');
+    await editor.press('ControlOrMeta+Enter');
+    await expect(editor).toHaveCount(0);
+    await expect(page.locator('[data-testid="message"].user .user-text')).toHaveText('改写');
+  } finally {
+    await page.request.put('/api/settings', { headers: { Origin: E2E_BASE_URL }, data: { shortcuts: saved } });
+  }
 });
 
 test('shortcuts navigate, zoom and fit just the preview; respect text editing, composition and collapsed panels', async ({ page }) => {

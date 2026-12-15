@@ -1,7 +1,7 @@
 <!--
   Chat input on Naive UI controls: one row [leading][textarea][send] that switches to the stacked
-  two-row layout when the text wraps or the panel is narrow (text on top, leading and send below). Enter sends,
-  Shift+Enter inserts a newline, IME composition never sends; while an answer streams the send button becomes the
+  two-row layout when the text wraps or the panel is narrow (text on top, leading and send below).
+  IME composition never sends; while an answer streams the send button becomes the
   stop button. No file attachments (no add button, no file drop): quotes come from the preview and the explanation,
   and the `leading` slot holds the screenshot button.
 -->
@@ -23,7 +23,7 @@
         :disabled="disabled"
         :theme-overrides="COMPOSER_INPUT_THEME"
         :input-props="{ 'aria-label': t('chat.inputLabel') }"
-        @keydown.enter.exact="onEnter"
+        @keydown="questionKeydown($event, submit)"
       />
     </div>
     <div class="controls">
@@ -53,6 +53,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon, NInput } from 'naive-ui'
 import { ArrowUpOutline, StopCircleOutline } from '@vicons/ionicons5'
 import { locale, t } from '@/i18n/Index.js'
+import { questionKeydown } from '@/composables/useShortcuts.js'
 
 import { COMPOSER_INPUT_THEME } from './composer-input.js'
 
@@ -140,13 +141,6 @@ onBeforeUnmount(() => {
   styleObserver?.disconnect()
   document.fonts?.removeEventListener('loadingdone', scheduleMeasure)
 })
-
-function onEnter(event) {
-  // Enter that confirms an IME candidate must not send.
-  if (event.isComposing || event.keyCode === 229) return
-  event.preventDefault()
-  submit()
-}
 
 function submit() {
   if (!canSend.value || props.streaming) return

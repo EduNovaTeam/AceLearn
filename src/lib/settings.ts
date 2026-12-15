@@ -1,5 +1,10 @@
 /** 应用设置的唯一形状与校验：模型是一组配置行，每个功能选择一行；GET 返回完整设置（含 API Key）。 */
 import { z } from 'zod';
+import { defaultShortcuts, validOverrides, type ShortcutOverrides } from './shortcuts';
+
+const mac = process.platform === 'darwin';
+const shortcutDefaults = defaultShortcuts(mac);
+const shortcutSchema = z.custom<ShortcutOverrides>(value => validOverrides(value, shortcutDefaults, mac), '快捷键无效或与其他操作冲突。');
 
 export const LANGUAGES = ['auto', 'zh-CN', 'en'] as const;
 export type AppLanguage = (typeof LANGUAGES)[number];
@@ -133,6 +138,7 @@ export interface AppSettings {
   theme: string;
   language: AppLanguage;
   hoverHints: boolean;
+  shortcuts: ShortcutOverrides;
   models: ModelConfig[];
   features: ModelFeatureSettings;
   capabilities: AppCapabilities;
@@ -157,6 +163,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: DEFAULT_THEME,
   language: 'auto',
   hoverHints: true,
+  shortcuts: {},
   models: [{ ...DEFAULT_MODEL }],
   features: {
     explain: DEFAULT_MODEL_ID, question: DEFAULT_MODEL_ID, compaction: DEFAULT_MODEL_ID,
@@ -198,6 +205,7 @@ const patchSchema = z.object({
   theme: z.string().trim().max(100, '主题名称不能超过 100 个字符。').min(1, '主题名称不能为空。').optional(),
   language: z.enum(LANGUAGES, { message: '界面语言必须是 auto、zh-CN、en 之一。' }).optional(),
   hoverHints: z.boolean('悬浮提示必须是布尔值。').optional(),
+  shortcuts: shortcutSchema.optional(),
   models: modelsSchema.optional(),
   features: z.object({
     explain: z.string().trim().min(1, '讲解模型不能为空。'),
@@ -245,6 +253,7 @@ export type SettingsPatch = {
   theme?: string;
   language?: AppLanguage;
   hoverHints?: boolean;
+  shortcuts?: ShortcutOverrides;
   models?: ModelConfig[];
   features?: Partial<ModelFeatureSettings>;
   capabilities?: Partial<AppSettings['capabilities']>;
@@ -378,6 +387,7 @@ export function normalizeSettings(value: unknown): AppSettings {
     theme,
     language,
     hoverHints: raw['hoverHints'] !== false,
+    shortcuts: validOverrides(raw['shortcuts'], shortcutDefaults, mac) ? raw['shortcuts'] : {},
     models,
     features: {
       explain: pick('explain'), question: pick('question'), compaction: pick('compaction'),
@@ -421,6 +431,8 @@ export function mergeSettings(current: AppSettings, patch: SettingsPatch): AppSe
     theme: patch.theme ?? current.theme,
     language: patch.language ?? current.language,
     hoverHints: patch.hoverHints ?? current.hoverHints,
+    // Replace the full override set atomically: removing a key restores its platform default.
+    shortcuts: patch.shortcuts ?? current.shortcuts,
     models,
     features,
     capabilities: { ...current.capabilities, ...(patch.capabilities ?? {}) },

@@ -14,7 +14,7 @@ import { NativeOpenRegistry } from '@/server/native-open';
 import { CAPTURE_CHANNEL, captureRegion } from './capture';
 import { desktopExecutable, installLinuxDesktopIntegration, removeLinuxDesktopIntegration } from './desktop-integration';
 import { createInstalledUpdateService } from './installed-update';
-import { NATIVE_OPEN_ACK_CHANNEL, NATIVE_OPEN_AVAILABLE_CHANNEL, NATIVE_OPEN_PENDING_CHANNEL } from './native-open-protocol';
+import { NATIVE_OPEN_ACK_CHANNEL, NATIVE_OPEN_AVAILABLE_CHANNEL, NATIVE_OPEN_DIALOG_CHANNEL, NATIVE_OPEN_PENDING_CHANNEL } from './native-open-protocol';
 import { queueDocumentArguments } from './native-open';
 import { resolveDataDir } from './paths';
 import { OPEN_SETTINGS_CHANNEL } from './settings-protocol';
@@ -195,7 +195,7 @@ function installMenu(): void {
     {
       label: '文件 / File',
       submenu: [
-        { label: '打开… / Open…', accelerator: 'CmdOrCtrl+O', click: () => void openDocumentsFromDialog() },
+        { label: '打开… / Open…', click: () => void openDocumentsFromDialog() },
         ...(process.platform === 'linux' ? [
           { type: 'separator' as const },
           { label: '安装桌面集成 / Install Desktop Integration', click: () => void installDesktopIntegration() },
@@ -256,6 +256,9 @@ function handleBridge(origin: string): void {
     const frame = event.senderFrame;
     return Boolean(window && event.sender === window.webContents && frame && !frame.parent && frame.url.startsWith(`${origin}/`));
   };
+  ipcMain.handle(NATIVE_OPEN_DIALOG_CHANNEL, (event) => {
+    if (fromAppPage(event)) return openDocumentsFromDialog();
+  });
   ipcMain.handle(OPEN_SETTINGS_CHANNEL, (event) => {
     if (fromAppPage(event)) openSettings(origin);
   });
@@ -318,6 +321,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', (event) => {
     nativeOpen.clear();
     ipcMain.removeHandler(OPEN_SETTINGS_CHANNEL);
+    ipcMain.removeHandler(NATIVE_OPEN_DIALOG_CHANNEL);
     ipcMain.removeHandler(NATIVE_OPEN_PENDING_CHANNEL);
     ipcMain.removeHandler(NATIVE_OPEN_ACK_CHANNEL);
     ipcMain.removeHandler(UPDATE_GET_STATE_CHANNEL);

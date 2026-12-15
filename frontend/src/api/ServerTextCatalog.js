@@ -9,6 +9,7 @@ export const EXACT = {
   '跨站请求被拒绝。': 'Cross-site requests are not allowed.',
   '请求来源不被允许。': 'Request origin is not allowed.',
   '请求格式错误': 'Invalid request format.',
+  '快捷键无效或与其他操作冲突。': 'Invalid shortcut or binding already in use.',
   '接口不存在。': 'The API endpoint does not exist.',
   '服务器内部错误，请稍后重试。': 'The server encountered an error. Please try again later.',
   '服务器未启动。': 'The server did not start.',

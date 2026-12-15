@@ -64,6 +64,9 @@
           </div>
         </div>
 
+        <ShortcutSettings v-else-if="activeTab === 'shortcuts'" :overrides="settings.shortcuts" :saving="saving"
+          @change="shortcuts => patch({ shortcuts })" />
+
         <div v-else-if="activeTab === 'personalization'" class="settings-panel">
           <div class="setting-row">
             <div class="setting-row-text">
@@ -768,9 +771,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline, BanOutline, BookOutline, ChatbubblesOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
-  GlobeOutline, OptionsOutline, PersonCircleOutline, ReorderThreeOutline, SparklesOutline, TrashOutline,
+  FlashOutline, GlobeOutline, OptionsOutline, PersonCircleOutline, ReorderThreeOutline, SparklesOutline, TrashOutline,
 } from '@vicons/ionicons5'
 import ThemePicker from '@/components/MainPage-components/ThemePicker.vue'
+import ShortcutSettings from '@/components/MainPage-components/ShortcutSettings.vue'
 import { ensureAppSettings, saveAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
 import { useSettingsChannel } from '@/composables/useSettingsWindow.js'
 import { accountText } from '@/i18n/catalogs/AccountSettings.js'
@@ -827,7 +831,7 @@ function beforeUnload(event) {
 function onKeydown(event) {
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
   // NSelect keeps hidden menus mounted. Check its open state before it handles this same Escape.
-  if (document.querySelector('.n-base-selection--active')) return
+  if (event.target?.hasAttribute?.('data-recording') || document.querySelector('.n-base-selection--active')) return
   event.preventDefault()
   if (!deferClose()) window.close()
 }
@@ -906,6 +910,7 @@ const tabs = computed(() => [
   { label: t('settings.tabs.reading'), key: 'reading', icon: BookOutline },
   { label: t('settings.tabs.search'), key: 'search', icon: GlobeOutline },
   { label: t('settings.tabs.memory'), key: 'memory', icon: PersonCircleOutline },
+  { label: t('shortcuts.title'), key: 'shortcuts', icon: FlashOutline },
 ])
 
 const languageOptions = computed(() => [

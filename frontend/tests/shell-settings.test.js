@@ -222,6 +222,7 @@ describe('SettingsPage', () => {
       '阅读',
       '搜索',
       '学习记忆',
+      '快捷键',
     ])
     const select = wrapper.findComponent(NSelect)
     expect(select.props('options').map((option) => option.label)).toContain('跟随系统')

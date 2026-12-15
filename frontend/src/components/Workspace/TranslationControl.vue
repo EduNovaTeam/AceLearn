@@ -51,9 +51,9 @@
         </span>
       </template>
       <div class="translate-options" data-testid="translate-options" @keydown.esc="optionsOpen = false">
-        <div class="translate-option-row translate-shortcut">
+        <div v-if="bindings.labels.translate" class="translate-option-row translate-shortcut">
           <span>{{ t(enabled ? 'translation.toggleOff' : 'translation.toggleOn') }}</span>
-          <kbd class="shortcut-key">{{ shortcutLabels.translate }}</kbd>
+          <kbd class="shortcut-key">{{ bindings.labels.translate }}</kbd>
         </div>
         <label class="translate-option-row">
           <span>{{ t('translation.showOriginal') }}</span>
@@ -96,7 +96,7 @@ import { NButton, NIcon, NPopover, NSelect, NSwitch } from 'naive-ui'
 import { ChevronUpOutline, LanguageOutline } from '@vicons/ionicons5'
 import { useAppSettings } from '@/composables/useAppSettings.js'
 import { locale, t } from '@/i18n/Index.js'
-import { shortcutLabels } from '@/lib/shortcuts.js'
+import { bindings } from '@/composables/useShortcuts.js'
 import {
   AUTO_SOURCE, BROWSER_TARGET, browserLanguage, languageName, TRANSLATION_LANGUAGES,
 } from '@/lib/translation/languages.js'

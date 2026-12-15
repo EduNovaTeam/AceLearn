@@ -21,6 +21,8 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5180,
     strictPort: true,
+    // The renderer and settings validator share the binding rules, not the rest of the server source.
+    fs: { allow: ['.', fileURLToPath(new URL('../src/lib/shortcuts.ts', import.meta.url))] },
     proxy: {
       '/api': {
         target: backend,

@@ -15,7 +15,7 @@
       <div class="content-shell loading-shell" role="status">{{ t('common.loading') }}</div>
     </div>
 
-    <div v-else class="main-page-body" :inert="guideOpen" :class="{ 'navigation-top': sidebarPosition === 'top' }">
+    <div v-else class="main-page-body" :class="{ 'navigation-top': sidebarPosition === 'top' }">
       <div ref="sidebarSlot" class="sidebar-slot" data-testid="sidebar-slot" :style="sidebarSlotStyle">
         <SideBar
           :pinned="Boolean(app?.sidebarPinned)"
@@ -28,7 +28,6 @@
           @new-chat="onNewSession"
           @search-chat="searchOpen = true"
           @open-settings="openSettingsWindow"
-          @open-shortcuts="guideOpen = true"
           @select-session="onSelectSession"
           @reorder="onReorder"
           @delete-session="onDeleteSession"
@@ -49,7 +48,6 @@
       </div>
     </div>
 
-    <ShortcutGuide v-model:show="guideOpen" />
     <!-- Sidebar session search modal; picking a row routes like a sidebar click. -->
     <SearchSessionsModal
       v-if="coordinator"
@@ -73,7 +71,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import SideBar from '@/components/MainPage-components/SideBar.vue'
 import SearchSessionsModal from '@/components/MainPage-components/SearchSessionsModal.vue'
-import ShortcutGuide from '@/components/MainPage-components/ShortcutGuide.vue'
 import WorkspaceContent from '@/components/Workspace/WorkspaceContent.vue'
 import UpdateDialog from '@/components/Workspace/UpdateDialog.vue'
 import { useExternalStore } from '@/composables/useExternalStore.js'
@@ -82,6 +79,7 @@ import { openSettingsWindow, useSettingsChannel } from '@/composables/useSetting
 import { useShortcuts } from '@/composables/useShortcuts.js'
 import { adjacentTab } from '@/lib/shortcuts.js'
 import { readingSettings } from '@/lib/learning/reading-settings.js'
+import { UPLOAD_ACCEPT } from '@/lib/documents/kinds.js'
 import { createSessionCoordinator } from '@/lib/pdf/session.js'
 import { acknowledgeNativeDocument, onNativeDocumentsAvailable, pendingNativeDocuments, readNativeDocument } from '@/api/native-documents.js'
 import { nativeDocumentInbox } from '@/lib/learning/native-inbox.js'
@@ -113,7 +111,6 @@ let disposed = false
 
 const hovered = ref(false)
 const searchOpen = ref(false)
-const guideOpen = ref(false)
 
 const sidebarDisabled = computed(() => !app.value || !app.value.ready || Boolean(app.value.busy))
 const sidebarSlotStyle = computed(() => {
@@ -160,6 +157,19 @@ async function onReorder(ids) {
   if (app.value?.error) message.error(app.value.error)
 }
 
+function openDocuments() {
+  // Electron keeps its native multi-file dialog and ordered inbox. The browser uses the same upload path as a drop.
+  if (window.deckrush?.openDocuments) return window.deckrush.openDocuments()
+  const picker = document.createElement('input')
+  picker.type = 'file'
+  picker.accept = UPLOAD_ACCEPT
+  picker.onchange = async () => {
+    const file = picker.files[0]
+    if (file && !disposed) await openSession(await coordinator.value.upload(file))
+  }
+  picker.click()
+}
+
 function switchSession(step) {
   const next = adjacentTab(app.value.sessions, app.value.activeSessionId, step)
   if (next) onSelectSession(next)
@@ -178,7 +188,7 @@ async function toggleSidebar() {
 useShortcuts({
   settings: openSettingsWindow,
   search: () => { searchOpen.value = true },
-  help: () => { guideOpen.value = true },
+  open: openDocuments,
   sidebar: toggleSidebar,
   newSession: onNewSession,
   nextSession: () => switchSession(1),
@@ -187,7 +197,7 @@ useShortcuts({
 
 function onNavigationKey(event) {
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !app.value?.ready) return
-  if (hovered.value && !searchOpen.value && !guideOpen.value && !document.querySelector('[aria-modal="true"], .page-menu-trigger.open')) {
+  if (hovered.value && !searchOpen.value && !document.querySelector('[aria-modal="true"], .page-menu-trigger.open')) {
     void toggleSidebar()
   }
 }

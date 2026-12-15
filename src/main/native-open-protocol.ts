@@ -4,6 +4,8 @@
  */
 import type { NativeOpenItem } from '@/server/native-open';
 
+/** invoke：显示原生文件选择器，所选文件与菜单打开共用队列。 */
+export const NATIVE_OPEN_DIALOG_CHANNEL = 'deckrush:native-open:dialog';
 /** invoke：当前等待处理的文档（不会移除，处理完由 acknowledge 释放）。 */
 export const NATIVE_OPEN_PENDING_CHANNEL = 'deckrush:native-open:pending';
 /** invoke：页面处理成功或失败后释放一个文档 id。 */
