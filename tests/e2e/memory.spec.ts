@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { resetLearningData, uploadDocument } from './support';
+import { closeSettings, openSettings, resetLearningData, uploadDocument } from './support';
 
 /**
  * Learning memory with the model stand-in: on 「记住偏好」/「记住进度」 the stand-in calls profile_remember /
@@ -28,11 +28,6 @@ async function ask(page: Page, question: string) {
   await expect(answers.nth(before)).toHaveAttribute('data-status', 'completed', { timeout: 15_000 });
 }
 
-async function openMemoryTab(page: Page) {
-  await page.getByRole('button', { name: '设置' }).click();
-  await page.getByTestId('settings-tab-memory').click();
-}
-
 test.beforeEach(async ({ page }) => {
   await page.request.get('http://127.0.0.1:4010/reset');
   await page.goto('/');
@@ -56,25 +51,25 @@ test('the model saves a preference and a progress note through its tools; both s
 
   await ask(page, '记住进度：我在复习第 2 页');
 
-  await openMemoryTab(page);
-  await expect(page.getByTestId('memory-fact-row').filter({ hasText: '用户希望讲解时多举生活中的例子' })).toBeVisible();
-  await expect(page.getByTestId('memory-chunk-row').filter({ hasText: '用户正在复习第 2 页的推导过程' })).toBeVisible();
+  const settings = await openSettings(page, 'memory');
+  await expect(settings.getByTestId('memory-fact-row').filter({ hasText: '用户希望讲解时多举生活中的例子' })).toBeVisible();
+  await expect(settings.getByTestId('memory-chunk-row').filter({ hasText: '用户正在复习第 2 页的推导过程' })).toBeVisible();
 });
 
 test('turning memory off removes the write tools; turning personalization off removes the recall tools', async ({ page }) => {
   await uploadDocument(page, { name: '开关.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Switches') });
 
-  await openMemoryTab(page);
-  await page.getByTestId('settings-memory-enabled').click();
+  const settings = await openSettings(page, 'memory');
+  await settings.getByTestId('settings-memory-enabled').click();
   await expect.poll(async () => (await (await page.request.get('/api/settings')).json()).settings.capabilities.memory).toBe(false);
-  await page.keyboard.press('Escape');
+  await closeSettings(settings);
   await ask(page, '记住偏好：只用英文回答');
   expect(toolNames((await providerRequests(page)).at(-1)!)).toEqual(['memory_recall', 'profile_recall', 'read_pages']);
 
-  await openMemoryTab(page);
-  await page.getByTestId('settings-personalization-enabled').click();
+  const reopened = await openSettings(page, 'memory');
+  await reopened.getByTestId('settings-personalization-enabled').click();
   await expect.poll(async () => (await (await page.request.get('/api/settings')).json()).settings.capabilities.personalization).toBe(false);
-  await page.keyboard.press('Escape');
+  await closeSettings(reopened);
   await ask(page, '这一页讲了什么？');
   expect(toolNames((await providerRequests(page)).at(-1)!)).toEqual(['read_pages']);
 });

@@ -2,7 +2,7 @@ import { crc32 } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { chartPng } from './fixtures';
-import { E2E_BASE_URL, resetLearningData, uploadDocument } from './support';
+import { closeSettings, E2E_BASE_URL, openSettings, resetLearningData, uploadDocument } from './support';
 
 const SAME_ORIGIN = { Origin: E2E_BASE_URL };
 const PROVIDER_URL = 'http://127.0.0.1:4010';
@@ -130,11 +130,10 @@ async function explainFirstPage(page: Page): Promise<void> {
 }
 
 async function switchThemedDocuments(page: Page): Promise<void> {
-  await page.getByRole('button', { name: '设置' }).click();
-  await page.getByTestId('settings-tab-personalization').click();
-  await expect(page.getByTestId('settings-beta')).toHaveText('BETA');
-  await page.getByTestId('settings-reading-themedDocuments').click();
-  await page.keyboard.press('Escape');
+  const settings = await openSettings(page, 'personalization');
+  await expect(settings.getByTestId('settings-beta')).toHaveText('BETA');
+  await settings.getByTestId('settings-reading-themedDocuments').click();
+  await closeSettings(settings);
 }
 
 test.beforeEach(async ({ page }) => {

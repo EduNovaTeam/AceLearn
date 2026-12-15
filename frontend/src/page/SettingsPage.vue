@@ -1,14 +1,5 @@
 <template>
-  <AppModal
-    :show="show"
-    :title="t('settings.title')"
-    width="min(760px, 94vw)"
-    height="min(640px, 82vh)"
-    max-height="100%"
-    body-padding="0"
-    @update:show="(v) => emit('update:show', v)"
-    @close="emit('close')"
-  >
+  <main class="settings-window" :aria-label="t('settings.title')">
     <div class="settings-shell">
       <aside class="settings-tags">
         <button
@@ -18,6 +9,7 @@
           :class="{ active: activeTab === tab.key }"
           type="button"
           :data-testid="`settings-tab-${tab.key}`"
+          :aria-current="activeTab === tab.key ? 'page' : undefined"
           @click="activeTab = tab.key"
         >
           <n-icon :size="16" :component="tab.icon" />
@@ -79,7 +71,7 @@
                 :disabled="navigation.busy"
                 :aria-label="t('settings.navigation.position')"
                 data-testid="settings-navigation-position"
-                @update:value="(value) => emit('update:sidebar-position', value)"
+                @update:value="value => postSettings({ type: 'position', value })"
               />
             </div>
             <div class="setting-row">
@@ -92,7 +84,7 @@
                 :disabled="navigation.busy"
                 :aria-label="t('settings.navigation.autoHide')"
                 data-testid="settings-navigation-autoHide"
-                @update:value="(value) => emit('update:sidebar-pinned', !value)"
+                @update:value="value => postSettings({ type: 'pin', value: !value })"
               />
             </div>
           </template>
@@ -749,20 +741,20 @@
         </div>
       </section>
     </div>
-  </AppModal>
+  </main>
 </template>
 
 <script setup>
 import { t } from '@/i18n/Index.js'
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline, BanOutline, BookOutline, ChatbubblesOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
   GlobeOutline, OptionsOutline, PersonCircleOutline, ReorderThreeOutline, SparklesOutline, TrashOutline,
 } from '@vicons/ionicons5'
-import AppModal from '@/components/AppModal.vue'
 import ThemePicker from '@/components/MainPage-components/ThemePicker.vue'
-import { saveAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
+import { ensureAppSettings, saveAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
+import { useSettingsChannel } from '@/composables/useSettingsWindow.js'
 import { accountText } from '@/i18n/catalogs/AccountSettings.js'
 import { auditActionLabel, formatRelative, useUserSettings } from '@/composables/useUserSettings.js'
 import { profileSlotLabel } from '@/utils/ProfileLabels.js'
@@ -770,16 +762,13 @@ import { CHAT_LIMITS, chatSettings } from '@/lib/learning/chat-settings.js'
 import { MARKDOWN_HEADING_DEPTH, readingSettings } from '@/lib/learning/reading-settings.js'
 import { moveProvider, SEARCH_MAX_RESULTS, SEARCH_PROVIDERS, searchSettings } from '@/lib/learning/search-settings.js'
 
-const props = defineProps({
-  show: { type: Boolean, default: false },
-  navigation: { type: Object, default: null },
-})
-const emit = defineEmits(['update:show', 'close', 'update:sidebar-position', 'update:sidebar-pinned'])
 const message = useMessage()
-
-const { settings, loadError } = useAppSettings()
+const { settings, loadError, saving } = useAppSettings()
 const activeTab = ref('general')
-const saving = ref(false)
+const navigation = ref(null)
+const postSettings = useSettingsChannel(data => {
+  if (data.type === 'navigation') navigation.value = data
+})
 const navigationPositions = computed(() => [
   { value: 'left', label: t('settings.navigation.left') },
   { value: 'top', label: t('settings.navigation.top') },
@@ -803,7 +792,39 @@ const profileOpen = ref(true)
 const chunksOpen = ref(true)
 
 watch(activeTab, (tab) => {
-  if (props.show && tab === 'memory') void loadProfile()
+  if (tab === 'memory') void loadProfile()
+})
+
+// Native close and Escape must commit the focused field before disposing the renderer.
+const writing = computed(() => saving.value || Boolean(slotBusyId.value || deletingId.value || evidenceDeletingId.value))
+let closePending = false
+function deferClose() {
+  document.activeElement?.blur()
+  closePending = writing.value
+  return closePending
+}
+function beforeUnload(event) {
+  if (deferClose()) event.preventDefault()
+}
+function onKeydown(event) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
+  // NSelect keeps hidden menus mounted. Check its open state before it handles this same Escape.
+  if (document.querySelector('.n-base-selection--active')) return
+  event.preventDefault()
+  if (!deferClose()) window.close()
+}
+watch(writing, (busy) => {
+  if (!busy && closePending) window.close()
+}, { flush: 'post' })
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown, true)
+  window.addEventListener('beforeunload', beforeUnload)
+  postSettings({ type: 'ready' })
+  void ensureAppSettings()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown, true)
+  window.removeEventListener('beforeunload', beforeUnload)
 })
 
 async function saveCapability(key, value) {
@@ -1005,7 +1026,6 @@ const rows = ref([])
 const features = reactive(Object.fromEntries(FEATURE_KEYS.map(key => [key, 'default'])))
 const revealedKeys = ref(new Set())
 const confirmDeleteId = ref('')
-let rowsSynced = false
 
 function newRow(overrides = {}) {
   return {
@@ -1044,23 +1064,13 @@ function syncRows(value) {
     features[key] = value.features?.[key] || 'default'
   }
   for (const provider of SEARCH_PROVIDERS) searchKeys[provider] = value.search?.keys?.[provider] ?? ''
-  rowsSynced = true
 }
 
-watch(settings, (value) => {
-  if (props.show && !rowsSynced) syncRows(value)
-}, { immediate: true })
-
-watch(() => props.show, (open) => {
-  confirmDeleteId.value = ''
-  revealedKeys.value = new Set()
-  if (open) {
-    rowsSynced = false
-    syncRows(settings.value)
-  } else {
-    rowsSynced = false
-  }
-})
+// Seed drafts once per window. Subsequent saves must not overwrite another field being typed.
+watch(settings, (value, previous) => {
+  if (!previous) syncRows(value)
+  else postSettings({ type: 'saved' })
+}, { immediate: true, flush: 'sync' })
 
 const compactionEnabled = computed(() => settings.value?.capabilities?.contextCompaction !== false)
 
@@ -1087,22 +1097,13 @@ function serializeRows() {
   }))
 }
 
-// One write at a time: PUT /api/settings replaces the whole list, so conflicting
-// in-flight patches must not race.
-let writeQueue = Promise.resolve()
-function patch(payload) {
-  const run = writeQueue.then(async () => {
-    saving.value = true
-    try {
-      const result = await saveAppSettings(payload)
-      if (!result.ok) message.error(result.error || t('settings.model.saveFailed'))
-      return result
-    } finally {
-      saving.value = false
-    }
-  })
-  writeQueue = run.then(() => undefined, () => undefined)
-  return run
+async function patch(payload) {
+  const result = await saveAppSettings(payload)
+  if (!result.ok) {
+    closePending = false
+    message.error(result.error || t('settings.model.saveFailed'))
+  }
+  return result
 }
 
 async function saveLanguage(value) {
@@ -1177,6 +1178,11 @@ async function saveCompaction(value) {
 </script>
 
 <style scoped>
+.settings-window {
+  height: 100vh;
+  background: var(--nw-glass-bg);
+  backdrop-filter: var(--nw-glass-filter);
+}
 .settings-shell {
   display: grid;
   grid-template-columns: 168px minmax(0, 1fr);
@@ -1269,6 +1275,11 @@ async function saveCompaction(value) {
 .chat-range .chat-number {
   /* Leave two digits visible beside the localized unit and the stepper. */
   width: 144px;
+}
+@media (max-width: 720px) {
+  .settings-shell { grid-template-columns: 144px minmax(0, 1fr); }
+  .setting-row:has(.chat-range) { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .model-card :is(.model-fields, .model-capabilities) { grid-template-columns: minmax(0, 1fr); }
 }
 .state-row {
   min-height: 320px;

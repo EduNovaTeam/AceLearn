@@ -1,5 +1,5 @@
 /**
- * Electron main process: resolve the data directory, start the local server on 127.0.0.1 and show it in one window.
+ * Electron main process: start the local server on 127.0.0.1 and own the reader and its optional settings window.
  *
  * The server is the same one used by `npm run dev`; the window only loads its origin. External links open in the
  * system browser, everything else (new windows, permissions, foreign navigation) is denied. The preload script gives
@@ -17,6 +17,7 @@ import { createInstalledUpdateService } from './installed-update';
 import { NATIVE_OPEN_ACK_CHANNEL, NATIVE_OPEN_AVAILABLE_CHANNEL, NATIVE_OPEN_PENDING_CHANNEL } from './native-open-protocol';
 import { queueDocumentArguments } from './native-open';
 import { resolveDataDir } from './paths';
+import { OPEN_SETTINGS_CHANNEL } from './settings-protocol';
 import { checkForUpdate, UPDATE_CHANNEL } from './update';
 import { UPDATE_DOWNLOAD_CHANNEL, UPDATE_GET_STATE_CHANNEL, UPDATE_INSTALL_CHANNEL, UPDATE_STATE_CHANNEL } from './update-protocol';
 
@@ -39,6 +40,7 @@ app.setPath('sessionData', join(dataDir, 'browser'));
 
 let server: RunningServer | null = null;
 let window: BrowserWindow | null = null;
+let settingsWindow: BrowserWindow | null = null;
 /** 安装版更新：启动时检查一次，页面同意后才下载并安装；其他构建不提供。 */
 const installedUpdate = createInstalledUpdateService({
   platform: process.platform,
@@ -72,11 +74,11 @@ function queueArguments(argv: readonly string[], workingDirectory?: string): voi
   if (added.length > 0) notifyDocuments();
 }
 
-function focusWindow(): void {
-  if (!window) return;
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
+function focusWindow(target = window): void {
+  if (!target) return;
+  if (target.isMinimized()) target.restore();
+  target.show();
+  target.focus();
 }
 
 /** 反馈文案跟随设置里的界面语言（auto 时跟随系统）。 */
@@ -208,33 +210,40 @@ function installMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function openWindow(origin: string): void {
-  window = new BrowserWindow({
-    title: app.getName(),
-    width: 1440,
-    height: 900,
-    minWidth: 1024,
-    minHeight: 640,
+function createWindow(origin: string, page: 'reader' | 'settings'): BrowserWindow {
+  const settings = page === 'settings';
+  const target = new BrowserWindow({
+    title: settings ? localized('设置', 'Settings') : app.getName(),
+    width: settings ? 820 : 1440,
+    height: settings ? 640 : 900,
+    minWidth: settings ? 640 : 1024,
+    minHeight: settings ? 360 : 640,
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
-      preload: join(import.meta.dirname, 'preload.cjs'),
+      preload: settings ? undefined : join(import.meta.dirname, 'preload.cjs'),
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
     },
   });
   const isExternal = (url: string) => /^https?:/i.test(url) && !url.startsWith(`${origin}/`);
-  window.webContents.setWindowOpenHandler(({ url }) => {
+  target.webContents.setWindowOpenHandler(({ url }) => {
     if (isExternal(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
-  window.webContents.on('will-navigate', (event, url) => {
-    if (url.startsWith(`${origin}/`)) return;
+  target.webContents.on('will-navigate', (event, url) => {
+    if (url.startsWith(`${origin}/`) && (new URL(url).pathname === '/settings') === settings) return;
     event.preventDefault();
     if (isExternal(url)) void shell.openExternal(url);
   });
-  window.once('ready-to-show', () => window?.show());
-  window.on('closed', () => { window = null; });
-  void window.loadURL(`${origin}/`);
+  target.once('ready-to-show', () => target.show());
+  void target.loadURL(`${origin}/${settings ? 'settings' : ''}`);
+  return target;
+}
+
+function openSettings(origin: string): void {
+  if (settingsWindow) return focusWindow(settingsWindow);
+  settingsWindow = createWindow(origin, 'settings');
+  settingsWindow.once('closed', () => { settingsWindow = null; });
 }
 
 /** The bridge answers only the app page itself (main frame of our window, served from our origin). */
@@ -243,6 +252,9 @@ function handleBridge(origin: string): void {
     const frame = event.senderFrame;
     return Boolean(window && event.sender === window.webContents && frame && !frame.parent && frame.url.startsWith(`${origin}/`));
   };
+  ipcMain.handle(OPEN_SETTINGS_CHANNEL, (event) => {
+    if (fromAppPage(event)) openSettings(origin);
+  });
   ipcMain.handle(CAPTURE_CHANNEL, (event, rect: unknown) => {
     if (!fromAppPage(event)) throw new Error('Capture is not allowed here.');
     return captureRegion(event.sender, rect);
@@ -276,7 +288,11 @@ async function start(): Promise<void> {
   installMenu();
   server = await launchServer();
   handleBridge(server.url);
-  openWindow(server.url);
+  window = createWindow(server.url, 'reader');
+  window.once('closed', () => {
+    window = null;
+    settingsWindow?.close();
+  });
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -297,6 +313,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', (event) => {
     nativeOpen.clear();
+    ipcMain.removeHandler(OPEN_SETTINGS_CHANNEL);
     ipcMain.removeHandler(NATIVE_OPEN_PENDING_CHANNEL);
     ipcMain.removeHandler(NATIVE_OPEN_ACK_CHANNEL);
     ipcMain.removeHandler(UPDATE_GET_STATE_CHANNEL);

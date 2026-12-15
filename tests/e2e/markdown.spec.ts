@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { E2E_BASE_URL, resetLearningData, uploadInput } from './support';
+import { closeSettings, E2E_BASE_URL, openSettings, resetLearningData, uploadInput } from './support';
 
 /** A 2×2 PNG for the relative image next to the Markdown file. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==', 'base64');
@@ -148,11 +148,10 @@ test('Markdown draws mermaid diagrams in the theme colours, redraws them on a th
   await expect(page.locator('section.md-unit', { has: page.locator('#md-链接') }).locator('.katex')).toHaveCount(1);
 
   // Switching the theme in 「设置 → 个性化」 redraws the diagram in the new colours.
-  await page.getByRole('button', { name: '设置' }).click();
-  await page.getByTestId('settings-tab-personalization').click();
-  await page.locator('.theme-select').click();
-  await page.locator('.n-base-select-option', { hasText: 'Rosé Pine Moon' }).click();
-  await page.keyboard.press('Escape');
+  const settings = await openSettings(page, 'personalization');
+  await settings.locator('.theme-select').click();
+  await settings.locator('.n-base-select-option', { hasText: 'Rosé Pine Moon' }).click();
+  await closeSettings(settings);
   await expect(diagram).toHaveAttribute('data-theme', 'rose-pine-moon');
   expect(await nodeFill()).not.toBe(lightFill);
 

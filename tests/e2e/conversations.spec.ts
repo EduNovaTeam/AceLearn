@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { resetLearningData, uploadDocument } from './support';
+import { closeSettings, openSettings, resetLearningData, uploadDocument } from './support';
 
 type ProviderRequest = {
   messages: { role: string; content: unknown }[];
@@ -201,9 +201,8 @@ test('tabs that do not fit scroll sideways behind fades while 「+」 stays at t
 
 test('「设置 → 对话」 sets the courseware range sent with a question, and the limits survive reopening', async ({ page }) => {
   await uploadDocument(page, { name: '对话设置.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Chat settings') });
-  await page.getByRole('button', { name: '设置' }).click();
-  await page.getByTestId('settings-tab-chat').click();
-  const field = (key: string) => page.getByTestId(`settings-chat-${key}`).locator('input');
+  let settings = await openSettings(page, 'chat');
+  const field = (key: string) => settings.getByTestId(`settings-chat-${key}`).locator('input');
   await expect(field('pagesBefore')).toHaveValue('5');
   await expect(field('pagesAfter')).toHaveValue('5');
   await expect(field('imagesBefore')).toHaveValue('0');
@@ -232,8 +231,7 @@ test('「设置 → 对话」 sets the courseware range sent with a question, an
   await expect.poll(() => chatSettings(page)).toEqual({ pagesBefore: 0, pagesAfter: 1, imagesBefore: 0, imagesAfter: 1, maxScreenshots: 6, maxQuotes: 10, maxAgentRounds: 3 });
   await expect(field('imagesBefore')).toHaveValue('0');
   await expect(field('imagesAfter')).toHaveValue('1');
-  await page.keyboard.press('Escape');
-  await expect(page.getByTestId('settings-tab-chat')).toBeHidden();
+  await closeSettings(settings);
 
   await ask(page, '这一页和后一页是什么关系？');
   const readPages = (await providerRequests(page)).at(-1)!.tools?.find(tool => tool.function?.name === 'read_pages');
@@ -241,8 +239,7 @@ test('「设置 → 对话」 sets the courseware range sent with a question, an
 
   await page.reload();
   await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
-  await page.getByRole('button', { name: '设置' }).click();
-  await page.getByTestId('settings-tab-chat').click();
+  settings = await openSettings(page, 'chat');
   await expect(field('pagesBefore')).toHaveValue('0');
   await expect(field('imagesBefore')).toHaveValue('0');
   await expect(field('imagesAfter')).toHaveValue('1');

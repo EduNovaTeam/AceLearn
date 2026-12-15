@@ -230,7 +230,7 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
     }
   }
 
-  // The modal is persistent: every reload drops transient evidence/edit state so
+  // Every profile reload drops transient evidence/edit state so
   // old `superseded:<index>` refs can never roll back the wrong value.
   function resetSlotTransientState() {
     slotEvidenceGeneration += 1

@@ -1,6 +1,6 @@
 // App-wide settings (`/api/settings`): the single source of truth for theme,
 // language, model and capability toggles. Loaded once at boot; the settings
-// modal and the theme picker persist changes through `saveAppSettings`, which
+// window and the theme picker persist changes through `saveAppSettings`, which
 // keeps the in-memory copy in sync with what the server stored.
 import { readonly, ref } from 'vue'
 import { apiGetSettings, apiUpdateSettings } from '@/api/Index.js'
@@ -46,13 +46,33 @@ export function ensureAppSettings() {
   return pending
 }
 
-/** Persist a partial patch and apply the stored settings it returns. */
-export async function saveAppSettings(patch) {
-  const result = await apiUpdateSettings(patch)
+// Refresh in place: a late response must not undo a newer save or unmount a live reader on failure.
+let refreshId = 0
+export async function refreshAppSettings() {
+  const id = ++refreshId
+  if (pending) await pending
+  const result = await apiGetSettings()
+  if (id !== refreshId) return
   if (result.ok) applyAppSettings(result.settings)
-  return result
+  else return result.error
+}
+
+// Serialize all patches (including theme changes). Closing the window must also wait for blur-triggered writes.
+const saving = ref(false)
+let writeQueue = Promise.resolve()
+export function saveAppSettings(patch) {
+  saving.value = true
+  const run = writeQueue.then(async () => {
+    const result = await apiUpdateSettings(patch)
+    if (result.ok) applyAppSettings(result.settings)
+    return result
+  })
+  const finish = () => { if (writeQueue === tail) saving.value = false }
+  const tail = run.then(finish, finish)
+  writeQueue = tail
+  return run
 }
 
 export function useAppSettings() {
-  return { settings: readonly(settings), loadError: readonly(loadError), loading: readonly(loading) }
+  return { settings: readonly(settings), loadError: readonly(loadError), loading: readonly(loading), saving: readonly(saving) }
 }

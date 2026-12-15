@@ -30,7 +30,7 @@ import { saveAppSettings } from '@/composables/useAppSettings.js'
 
 const props = defineProps({
   // When true the picker renders only the dropdown (no internal header /
-  // "current: ..." line). The host settings modal provides its own label.
+  // "current: ..." line). The settings window provides its own label.
   compact: { type: Boolean, default: false },
 })
 

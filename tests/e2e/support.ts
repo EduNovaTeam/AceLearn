@@ -29,6 +29,22 @@ export async function savedLearningSettings(page: Page): Promise<{ chatPanel: { 
 }
 
 
+export async function openSettings(reader: Page, tab: string): Promise<Page> {
+  const opened = reader.waitForEvent('popup');
+  await reader.getByTestId('sidebar-settings').click();
+  const settings = await opened;
+  await expect(settings).toHaveURL('/settings');
+  await settings.getByTestId(`settings-tab-${tab}`).click();
+  return settings;
+}
+
+export async function closeSettings(settings: Page): Promise<void> {
+  const closed = settings.waitForEvent('close');
+  // The window can be destroyed between keydown and keyup.
+  await settings.keyboard.down('Escape');
+  await closed;
+}
+
 /** 课件标签；标题来自课件文件名或已有的会话名称。 */
 export function sessionRow(page: Page, title: string) {
   return page.getByTestId('session-row').filter({ hasText: title }).first();

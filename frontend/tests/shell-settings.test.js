@@ -1,6 +1,6 @@
 import { chatSettings } from '@/lib/learning/chat-settings.js'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { NInputNumber, NSelect, NSwitch } from 'naive-ui'
 
@@ -41,15 +41,19 @@ vi.mock('@/composables/useAppSettings.js', async () => {
       settings: readonly(mocks.state.settings),
       loadError: readonly(mocks.state.loadError),
       loading: readonly(mocks.state.loading),
+      saving: ref(false),
     }),
+    ensureAppSettings: async () => mocks.state.settings.value,
     saveAppSettings: (...args) => mocks.save(...args),
   }
 })
 
 import { languagePreference, locale, setLanguagePreference } from '@/i18n/Index.js'
 import { applyTheme, useThemeRuntime } from '@/theme/ThemeRuntime.js'
-import UserSettingsModal from '@/components/MainPage-components/UserSettingsModal.vue'
+import SettingsPage from '@/page/SettingsPage.vue'
 import ThemePicker from '@/components/MainPage-components/ThemePicker.vue'
+
+enableAutoUnmount(afterEach)
 
 const DEFAULT_ROW = {
   id: 'default',
@@ -145,8 +149,7 @@ function profilePayload(slots = SLOTS, chunks = CHUNKS) {
 
 function mountSettings(settings = makeSettings()) {
   mocks.state.settings.value = settings
-  return mount(UserSettingsModal, {
-    props: { show: true },
+  return mount(SettingsPage, {
     global: { stubs: { teleport: true } },
   })
 }
@@ -207,10 +210,10 @@ beforeEach(() => {
   mocks.deleteEvidence.mockResolvedValue({ ok: true, removed: { evidence_count: 1 } })
 })
 
-describe('UserSettingsModal', () => {
-  it('renders the six tabs, with 跟随系统 for auto, and saves the language through /api/settings', async () => {
+describe('SettingsPage', () => {
+  it('renders the settings window with 跟随系统 for auto, and saves the language through /api/settings', async () => {
     const wrapper = mountSettings()
-    expect(wrapper.find('.app-modal-card').exists()).toBe(true)
+    expect(wrapper.get('main').attributes('aria-label')).toBe('设置')
     expect(wrapper.findAll('.settings-tag').map((tab) => tab.text())).toEqual([
       '通用',
       '个性化',
@@ -519,7 +522,7 @@ describe('UserSettingsModal', () => {
 })
 
 
-describe('UserSettingsModal · 学习记忆 tab', () => {
+describe('SettingsPage · 学习记忆 tab', () => {
   it('loads /api/profile and lists switches, profile slots and memory chunks', async () => {
     const wrapper = mountSettings()
     await openMemoryTab(wrapper)

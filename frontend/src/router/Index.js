@@ -7,6 +7,7 @@ const MainPage = () => import('@/page/MainPage.vue')
 const routes = [
   { path: '/', name: 'main', component: MainPage },
   { path: '/read/:sessionId', name: 'read', component: MainPage },
+  { path: '/settings', name: 'settings', component: () => import('@/page/SettingsPage.vue') },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 

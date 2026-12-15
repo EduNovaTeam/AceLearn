@@ -29,7 +29,7 @@ import {
 import { useThemeRuntime } from '@/theme/ThemeRuntime.js'
 
 // Single reactive source of truth maintained by ThemeRuntime.applyTheme().
-// When the user picks a new theme inside the settings modal the runtime state
+// When the user picks a new theme inside the settings window the runtime state
 // updates, both `naiveTheme` and `themeOverrides` recompute, and Naive UI
 // re-renders the whole tree against the new palette.
 const theme = useThemeRuntime()

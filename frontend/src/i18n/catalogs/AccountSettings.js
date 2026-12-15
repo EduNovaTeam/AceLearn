@@ -1,4 +1,4 @@
-// Settings modal (general / personalization / model) plus the
+// Settings window (general / personalization / model) plus the
 // service-unavailable state of the main shell.
 const messages = {
   zh: {

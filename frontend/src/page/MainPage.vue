@@ -27,7 +27,7 @@
           @update:hovered="hovered = $event"
           @new-chat="onNewSession"
           @search-chat="searchOpen = true"
-          @open-settings="settingsOpen = true"
+          @open-settings="openSettingsWindow"
           @select-session="onSelectSession"
           @reorder="onReorder"
           @delete-session="onDeleteSession"
@@ -55,12 +55,6 @@
       :coordinator="coordinator"
       @select="onSelectSession"
     />
-    <UserSettingsModal
-      v-model:show="settingsOpen"
-      :navigation="app"
-      @update:sidebar-position="onSidebarPosition"
-      @update:sidebar-pinned="onPin"
-    />
     <!-- Windows NSIS 更新：挂在页面外壳上，不随路由变化。 -->
     <UpdateDialog
       v-if="coordinator && startupReady"
@@ -76,12 +70,12 @@ import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRe
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import SideBar from '@/components/MainPage-components/SideBar.vue'
-import UserSettingsModal from '@/components/MainPage-components/UserSettingsModal.vue'
 import SearchSessionsModal from '@/components/MainPage-components/SearchSessionsModal.vue'
 import WorkspaceContent from '@/components/Workspace/WorkspaceContent.vue'
 import UpdateDialog from '@/components/Workspace/UpdateDialog.vue'
 import { useExternalStore } from '@/composables/useExternalStore.js'
-import { ensureAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
+import { ensureAppSettings, refreshAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
+import { openSettingsWindow, useSettingsChannel } from '@/composables/useSettingsWindow.js'
 import { readingSettings } from '@/lib/learning/reading-settings.js'
 import { createSessionCoordinator } from '@/lib/pdf/session.js'
 import { acknowledgeNativeDocument, onNativeDocumentsAvailable, pendingNativeDocuments, readNativeDocument } from '@/api/native-documents.js'
@@ -113,7 +107,6 @@ let unsubscribeDocuments = null
 let disposed = false
 
 const hovered = ref(false)
-const settingsOpen = ref(false)
 const searchOpen = ref(false)
 
 const sidebarDisabled = computed(() => !app.value || !app.value.ready || Boolean(app.value.busy))
@@ -122,6 +115,24 @@ const sidebarSlotStyle = computed(() => {
   const size = app.value?.sidebarPinned ? (top ? '52px' : '240px') : '0px'
   return { width: top ? '100%' : size, height: top ? size : '100%', flex: `0 0 ${size}`, position: 'relative' }
 })
+
+// Don't initialize a second session coordinator in Settings: restoring sessions also stops interrupted generations.
+const postSettings = useSettingsChannel(async (data) => {
+  if (data.type === 'saved') {
+    const error = await refreshAppSettings()
+    if (error && !disposed) message.error(error)
+  } else if (data.type === 'ready') {
+    sendNavigation()
+  } else if (app.value?.ready) {
+    if (data.type === 'pin' && typeof data.value === 'boolean') onPin(data.value)
+    if (data.type === 'position' && ['left', 'top'].includes(data.value)) onSidebarPosition(data.value)
+  }
+})
+function sendNavigation() {
+  const { ready, busy, sidebarPinned, sidebarPosition } = app.value || {}
+  postSettings({ type: 'navigation', ready, busy, sidebarPinned, sidebarPosition })
+}
+watch([() => app.value?.ready, () => app.value?.busy, () => app.value?.sidebarPinned, sidebarPosition], sendNavigation)
 
 function onPin(value) {
   hovered.value = false
@@ -154,7 +165,7 @@ async function onNavigationKey(event) {
       await nextTick()
       sidebarSlot.value?.querySelector('button:not([disabled])')?.focus()
     } else if (sidebarSlot.value?.contains(document.activeElement)) document.activeElement?.blur()
-  } else if (event.key === 'Escape' && !app.value.sidebarPinned && hovered.value && !settingsOpen.value && !searchOpen.value) {
+  } else if (event.key === 'Escape' && !app.value.sidebarPinned && hovered.value && !searchOpen.value) {
     if (sidebarSlot.value?.contains(document.activeElement)) document.activeElement?.blur()
     hovered.value = false
   }

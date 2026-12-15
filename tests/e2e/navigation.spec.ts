@@ -1,10 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { resetLearningData, sessionRow, uploadDocument } from './support';
+import { closeSettings, openSettings, resetLearningData, sessionRow, uploadDocument } from './support';
 
-async function settings(page: Page) {
-  await page.getByRole('button', { name: '设置', exact: true }).click();
-  await page.getByTestId('settings-tab-personalization').click();
+async function moveToTop(page: Page) {
+  const settings = await openSettings(page, 'personalization');
+  await settings.getByTestId('settings-navigation-position').click();
+  await settings.getByText('顶部栏', { exact: true }).click();
+  await expect(page.getByTestId('session-tabs')).toHaveAttribute('aria-orientation', 'horizontal');
+  await closeSettings(settings);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -35,10 +38,7 @@ test('left and top tabs keep actions at opposite ends, reorder persistently and 
   expect((await gear.boundingBox())!.y).toBeGreaterThan((await sessionRow(page, 'Gamma.pdf').boundingBox())!.y);
   await page.screenshot({ path: 'test-results/navigation-left.png', fullPage: true });
 
-  await settings(page);
-  await page.getByTestId('settings-navigation-position').click();
-  await page.getByText('顶部栏', { exact: true }).click();
-  await page.keyboard.press('Escape');
+  await moveToTop(page);
   await expect(page.getByTestId('sidebar-slot')).toHaveCSS('height', '52px');
   await expect(page.getByTestId('sidebar-autohide')).toHaveCount(0);
   expect((await page.locator('.brand-logo').boundingBox())!.x).toBeLessThan((await create.boundingBox())!.x);
@@ -54,11 +54,11 @@ test('left and top tabs keep actions at opposite ends, reorder persistently and 
   await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
   await page.screenshot({ path: 'test-results/navigation-top.png', fullPage: true });
 
-  await settings(page);
-  await expect(page.getByRole('switch', { name: '隐藏工具栏', exact: true })).toBeVisible();
-  await page.getByTestId('settings-navigation-autoHide').click();
-  await page.keyboard.press('Escape');
-  await expect(page.getByTestId('settings-tab-personalization')).toBeHidden();
+  const settings = await openSettings(page, 'personalization');
+  await expect(settings.getByRole('switch', { name: '隐藏工具栏', exact: true })).toBeVisible();
+  await settings.getByTestId('settings-navigation-autoHide').click();
+  await expect(settings.getByTestId('settings-navigation-autoHide')).toHaveAttribute('aria-checked', 'true');
+  await closeSettings(settings);
   await page.mouse.move(700, 400);
   await expect(page.getByTestId('sidebar-slot')).toHaveCSS('height', '0px');
   await expect.poll(async () => Math.round((await page.locator('aside.sidebar').boundingBox())!.y)).toBe(-52);
@@ -108,10 +108,7 @@ test('courseware fades only on overflowing edges, vertically on the left and hor
   for (const top of [false, true]) {
     await page.setViewportSize({ width: 1680, height: 830 });
     if (top) {
-      await settings(page);
-      await page.getByTestId('settings-navigation-position').click();
-      await page.getByText('顶部栏', { exact: true }).click();
-      await page.keyboard.press('Escape');
+      await moveToTop(page);
       await expect(strip).toHaveAttribute('aria-orientation', 'horizontal');
     }
     await expect(strip).toHaveCSS('mask-image', 'none');
@@ -142,10 +139,7 @@ for (const position of ['left', 'top'] as const) {
     }
     const active = page.url();
     if (position === 'top') {
-      await settings(page);
-      await page.getByTestId('settings-navigation-position').click();
-      await page.getByText('顶部栏', { exact: true }).click();
-      await page.keyboard.press('Escape');
+      await moveToTop(page);
       await expect(page.getByTestId('sidebar-slot')).toHaveCSS('height', '52px');
     }
     await page.evaluate(async () => { await document.fonts.ready; });
@@ -204,11 +198,7 @@ for (const position of ['left', 'top'] as const) {
     const name = 'zen-browser-desktop-courseware-tabs-and-close-button-hover.md';
     await uploadDocument(page, { name, mimeType: 'text/markdown', buffer: Buffer.from('# Courseware\n\nA small local document.\n') });
     if (position === 'top') {
-      await settings(page);
-      await page.getByTestId('settings-navigation-position').click();
-      await page.getByText('顶部栏', { exact: true }).click();
-      await page.keyboard.press('Escape');
-      await expect(page.getByTestId('settings-tab-personalization')).toBeHidden();
+      await moveToTop(page);
     }
     await page.evaluate(async () => { await document.fonts.ready; });
     const row = sessionRow(page, name);

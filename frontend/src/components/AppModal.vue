@@ -85,10 +85,6 @@ const props = defineProps({
   show: { type: Boolean, default: false },
   width: { type: String, default: 'min(560px, 92vw)' },
   maxHeight: { type: String, default: '80vh' },
-  // When set, the modal is rendered at a fixed height (overrides maxHeight
-  // for sizing). Used by host modals that want a stable shell so internal
-  // expand/collapse sections don't make the whole card resize.
-  height: { type: String, default: '' },
   closeOnMask: { type: Boolean, default: true },
   closeOnEsc: { type: Boolean, default: true },
   showClose: { type: Boolean, default: true },
@@ -99,15 +95,7 @@ const emit = defineEmits(['update:show', 'close'])
 
 const slots = useSlots()
 const hasHeader = computed(() => Boolean(props.title || slots.header || props.showClose))
-const cardStyle = computed(() => {
-  const style = { width: props.width, maxHeight: props.maxHeight }
-  if (props.height) {
-    style.height = props.height
-    // `maxHeight` is redundant once `height` is set; keep it as a safety
-    // ceiling for very small viewports where `height` could overflow.
-  }
-  return style
-})
+const cardStyle = computed(() => ({ width: props.width, maxHeight: props.maxHeight }))
 
 function emitClose(reason) {
   emit('update:show', false)

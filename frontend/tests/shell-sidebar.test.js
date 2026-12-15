@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { effectScope, nextTick } from 'vue'
 
 enableAutoUnmount(afterEach)
 
@@ -107,7 +107,7 @@ vi.mock('@/lib/pdf/session.js', () => ({
 import { locale } from '@/i18n/Index.js'
 import SideBar from '@/components/MainPage-components/SideBar.vue'
 import SessionList from '@/components/MainPage-components/SessionList.vue'
-import UserSettingsModal from '@/components/MainPage-components/UserSettingsModal.vue'
+import { useSettingsChannel } from '@/composables/useSettingsWindow.js'
 import MainPage from '@/page/MainPage.vue'
 
 const coordinator = coordinatorState.coordinator
@@ -476,9 +476,14 @@ describe('MainPage shell', () => {
     expect(sidebar().props('pinned')).toBe(true)
     expect(wrapper.find('[data-testid="sidebar-slot"]').attributes('style')).toContain('width: 240px')
 
-    wrapper.findComponent(UserSettingsModal).vm.$emit('update:sidebar-pinned', false)
-    await flushPromises()
-    expect(coordinator.setPinned).toHaveBeenCalledWith(false)
+    const scope = effectScope()
+    try {
+      const post = scope.run(() => useSettingsChannel(() => {}))
+      post({ type: 'pin', value: false })
+      await vi.waitFor(() => expect(coordinator.setPinned).toHaveBeenCalledWith(false))
+    } finally {
+      scope.stop()
+    }
 
     coordinatorState.setSnapshot({ sidebarPosition: 'top' })
     await nextTick()
@@ -569,15 +574,21 @@ describe('MainPage shell', () => {
     wrapper.unmount()
   })
 
-  it('opens the settings modal from the sidebar entry', async () => {
+  it('opens settings in a separate window without changing the active session', async () => {
+    const openSettings = vi.fn()
     const wrapper = mountMain()
     await flushPromises()
-    expect(wrapper.findComponent(UserSettingsModal).props('show')).toBe(false)
-
-    await wrapper.find('[data-testid="sidebar-settings"]').trigger('click')
-    await nextTick()
-    expect(wrapper.findComponent(UserSettingsModal).props('show')).toBe(true)
-    wrapper.unmount()
+    window.deckrush = { openSettings }
+    try {
+      coordinator.open.mockClear()
+      await wrapper.get('[data-testid="sidebar-settings"]').trigger('click')
+      expect(openSettings).toHaveBeenCalledOnce()
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(coordinator.open).not.toHaveBeenCalled()
+      expect(coordinator.close).not.toHaveBeenCalled()
+    } finally {
+      delete window.deckrush
+    }
   })
 
   it('renders the unavailable state when the settings load failed', async () => {
