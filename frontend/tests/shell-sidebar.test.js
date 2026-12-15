@@ -107,7 +107,7 @@ vi.mock('@/lib/pdf/session.js', () => ({
 import { locale } from '@/i18n/Index.js'
 import SideBar from '@/components/MainPage-components/SideBar.vue'
 import SessionList from '@/components/MainPage-components/SessionList.vue'
-import { useSettingsChannel } from '@/composables/useSettingsWindow.js'
+import { useWindowChannel } from '@/composables/useAppWindows.js'
 import MainPage from '@/page/MainPage.vue'
 
 const coordinator = coordinatorState.coordinator
@@ -478,7 +478,7 @@ describe('MainPage shell', () => {
 
     const scope = effectScope()
     try {
-      const post = scope.run(() => useSettingsChannel(() => {}))
+      const post = scope.run(() => useWindowChannel(() => {}))
       post({ type: 'pin', value: false })
       await vi.waitFor(() => expect(coordinator.setPinned).toHaveBeenCalledWith(false))
     } finally {

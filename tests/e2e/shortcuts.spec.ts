@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { closeSettings, E2E_BASE_URL, openSettings, pageOffsetFromCentre, resetLearningData, sessionRow, uploadDocument } from './support';
+import { closeSearch, closeSettings, E2E_BASE_URL, openSearch, openSettings, pageOffsetFromCentre, resetLearningData, sessionRow, uploadDocument } from './support';
 
 const provider = 'http://127.0.0.1:4010';
 const mod = 'ControlOrMeta';
@@ -42,13 +42,12 @@ test('shortcuts open settings and search without the old guide; session cycling 
     await expect(sessionRow(page, titles[(current + step + 3) % 3])).toHaveClass(/active/);
     await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
   }
-  await press(page, 'k');
-  await expect(page.getByTestId('session-search-input')).toBeFocused();
+  const search = await openSearch(page, `${mod}+k`);
   const url = page.url();
-  await press(page, 'n');
-  await page.keyboard.press('Control+Tab');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toBeHidden();
+  await press(search, 'n');
+  await search.keyboard.press('Control+Tab');
+  await closeSearch(search);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page).toHaveURL(url);
   await press(page, 'n');
   await expect(page.getByTestId('upload-dragger')).toBeVisible();
@@ -83,11 +82,10 @@ test('custom shortcuts reject conflicts, cancel, persist, unbind, restore and up
     await readerSearch.hover();
     await expect(page.getByRole('tooltip').locator('kbd')).toHaveText(`${prefix} + J`);
     await press(page, 'k');
-    await expect(page.getByTestId('session-search-input')).toHaveCount(0);
-    await press(page, 'j');
-    await expect(page.getByTestId('session-search-input')).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expect(page.getByRole('dialog')).toBeHidden();
+    expect(page.context().pages()).toHaveLength(2);
+    const searchWindow = await openSearch(page, `${mod}+j`);
+    await closeSearch(searchWindow);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await closeSettings(settings);
     await page.reload();
     settings = await openSettings(page, 'shortcuts');
@@ -98,7 +96,7 @@ test('custom shortcuts reject conflicts, cancel, persist, unbind, restore and up
     await readerSearch.hover();
     await expect(page.getByRole('tooltip')).toHaveText('搜索会话');
     await press(page, 'j');
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(page.context().pages()).toHaveLength(2);
     await settings.getByTestId('shortcut-restore-search').click();
     await expect(key('search')).toHaveText(`${prefix} + K`);
     await key('open').click();

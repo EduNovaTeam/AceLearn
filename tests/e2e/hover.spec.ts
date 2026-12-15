@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { closeSettings, E2E_BASE_URL, openSettings, resetLearningData, uploadDocument } from './support';
+import { closeSearch, closeSettings, E2E_BASE_URL, openSearch, openSettings, resetLearningData, uploadDocument } from './support';
 
 async function surface(element: Locator) {
   return element.evaluate(el => {
@@ -92,10 +92,9 @@ test('reader, settings and interactive translation options share the theme surfa
   expect(expected.boxShadow).not.toBe('none');
   await expect(page.getByRole('tooltip')).toHaveCSS('pointer-events', 'none');
   await hint(page, page.getByTestId('sidebar-new-chat'), '新建会话', `${mod} + N`);
-  await search.click();
-  await expect(page.getByTestId('session-search-input')).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toBeHidden();
+  const searchWindow = await openSearch(page);
+  await closeSearch(searchWindow);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await hint(page, page.getByTestId('session-row').getByRole('tab'), name)).toEqual(expected);
   expect(await hint(page, page.getByTestId('chat-tab-new'), '新对话', `${mod} + T`)).toEqual(expected);
   expect(await hint(page, page.getByTestId('document-zoom'), /适配/, `${mod} + 0`)).toEqual(expected);

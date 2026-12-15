@@ -110,7 +110,9 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - Switching courseware lets the current generations finish and saves their results before releasing the previous courseware. The stop button still cancels immediately.
 - Only **Settings → Personalization → Hide toolbar** changes whether the bar stays pinned. Neither the sidebar nor the top bar has pin/hide buttons. In auto-hide mode, hover the left or top edge, or use Ctrl/⌘ + B to reveal an overlay temporarily; the shortcut never changes the saved mode. The top bar starts with the logo. Tab order and layout preferences survive a restart.
 - Reopening a session returns to the page you left. With **Settings → General → Reopen the last session at startup** (off by default) the app starts on the session it was closed on
-- **Settings → General → Hover hints** is on by default. Turn it off to hide tooltips in both windows. Use the arrow next to Translate to open its options instead.
+- In **Settings → Personalization → Interface text size**, choose 12, 13, 14, 15 or 16 px (default: 14 px), or enter any size in that range with up to two decimal places. This does not change courseware text or preview zoom.
+- **Search sessions** opens a separate window. Search by session title, filename or message text. Use the arrow keys and Enter, or click a result, to open it in the reader. Esc closes the search window.
+- **Settings → General → Hover hints** is on by default. Turn it off to hide tooltips in all windows. Use the arrow next to Translate to open its options instead.
 
 ### Keyboard shortcuts
 

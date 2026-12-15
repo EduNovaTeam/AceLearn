@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { E2E_BASE_URL, resetLearningData, sessionRow, uploadDocument } from './support';
+import { closeSearch, closeSettings, E2E_BASE_URL, openSearch, openSettings, resetLearningData, sessionRow, uploadDocument } from './support';
 
 async function provider(page: Page): Promise<{ requests: unknown[]; aborted: number }> {
   const response = await page.request.get('http://127.0.0.1:4010/state');
@@ -135,13 +135,14 @@ test('the sidebar search finds sessions by name, courseware or message text and 
   await newSession(page);
   await uploadDocument(page, { name: 'Beta.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'SearchB') });
 
-  await page.getByTestId('sidebar-search').click();
-  const input = page.getByTestId('session-search-input');
-  await expect(input).toBeFocused();
-  const dialog = page.getByRole('dialog');
+  const search = await openSearch(page);
+  const input = search.getByTestId('session-search-input');
+  await expect(search).toHaveTitle('搜索会话 · AceLearn');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const dialog = search.getByRole('main');
   await expect(dialog).toHaveCSS('background-color', /^rgba\(.*0\.\d+\)$/);
   await expect(dialog).toHaveCSS('backdrop-filter', /blur\([1-9]/);
-  const results = page.getByTestId('session-search-result');
+  const results = search.getByTestId('session-search-result');
   // 空查询列出最近会话（最新在前）。
   await expect(results).toHaveCount(2);
   await expect(results.first()).toContainText('Beta.pdf');
@@ -157,16 +158,77 @@ test('the sidebar search finds sessions by name, courseware or message text and 
   await expect(results).toHaveCount(1);
   await expect(results.first().locator('.search-row-snippet mark.search-hit')).toHaveText('能量');
   await input.fill('不存在的内容');
-  await expect(page.getByText('未找到匹配的会话')).toBeVisible();
+  await expect(search.getByText('未找到匹配的会话')).toBeVisible();
 
   // 按名称命中，回车 / 点击打开对应会话。
   await input.fill('alpha');
   await expect(results).toHaveCount(1);
   await expect(results.first().locator('.search-row-title mark.search-hit')).toHaveText('Alpha');
+  const closed = search.waitForEvent('close');
   await results.first().click();
+  await closed;
   await expect(page).toHaveURL(alphaUrl);
   await expect(sessionRow(page, 'Alpha.pdf')).toHaveClass(/active/);
-  await expect(input).toBeHidden();
+  expect(search.isClosed()).toBe(true);
+});
+
+test('independent search preserves the query, follows new sessions and changes size with both windows', async ({ page }) => {
+  const original = (await (await page.request.get('/api/settings')).json()).settings.uiFontSize;
+  const extraStateRequests: string[] = [];
+  page.context().on('request', req => {
+    if (req.url().endsWith('/api/learning/state') && req.frame().url().endsWith('/search')) extraStateRequests.push(req.url());
+  });
+  const file = (name: string) => ({ name, mimeType: 'text/markdown', buffer: Buffer.from('# One\n\nA paragraph.') });
+  try {
+    await uploadDocument(page, file('Alpha.md'));
+    const alpha = page.url();
+    const draft = page.getByRole('textbox', { name: '你的问题' });
+    await draft.fill('保留搜索前的草稿');
+    const search = await openSearch(page);
+    const input = search.getByTestId('session-search-input');
+    const results = search.getByTestId('session-search-result');
+    await input.fill('Alpha');
+    await expect(results).toHaveCount(1);
+    await input.press('ArrowDown');
+    await expect(results.first()).toBeFocused();
+    await page.getByTestId('sidebar-search').click();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('Alpha');
+    expect(page.context().pages()).toHaveLength(2);
+    await expect(draft).toHaveValue('保留搜索前的草稿');
+    const settings = await openSettings(page, 'personalization');
+    expect(page.context().pages()).toHaveLength(3);
+    const field = settings.getByTestId('settings-font-number').locator('input');
+    await field.fill('15.25');
+    await field.press('Enter');
+    await expect(results.first().locator('.search-row-title')).toHaveCSS('font-size', '15.25px');
+    await expect(page.getByTestId('sidebar-search')).toHaveCSS('font-size', '15.25px');
+    await expect(input).toHaveValue('Alpha');
+    await closeSettings(settings);
+    await search.setViewportSize({ width: 640, height: 410 });
+    await search.screenshot({ path: 'test-results/session-search.png', animations: 'disabled' });
+    await search.getByRole('button', { name: '清空搜索' }).click();
+    await expect(input).toHaveValue('');
+    await newSession(page);
+    await uploadDocument(page, file('Beta.md'));
+    await expect(results).toHaveCount(2);
+    await input.fill('Alpha');
+    await expect(results).toHaveCount(1);
+    await input.press('ArrowDown');
+    await expect(results.first()).toBeFocused();
+    const selected = search.waitForEvent('close');
+    await search.keyboard.down('Enter');
+    await selected;
+    await expect(page).toHaveURL(alpha);
+    await expect(sessionRow(page, 'Alpha.md')).toHaveClass(/active/);
+    const again = await openSearch(page);
+    await expect(again.getByTestId('session-search-input')).toHaveValue('');
+    await closeSearch(again);
+    await expect(page).toHaveURL(alpha);
+    expect(extraStateRequests).toEqual([]);
+  } finally {
+    await page.request.put('/api/settings', { headers: { Origin: E2E_BASE_URL }, data: { uiFontSize: original } });
+  }
 });
 
 test('「启动时恢复上次的会话」 reopens the session the app was left on; the new-session page and the switch off start on /', async ({ page }) => {

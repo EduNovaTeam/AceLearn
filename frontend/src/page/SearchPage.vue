@@ -1,59 +1,35 @@
-<!--
-  SearchSessionsModal.vue
-  -----------------------
-  Sidebar 「搜索聊天」 modal:
-    - top input row (auto-focus on open),
-    - empty query lists the latest sessions,
-    - typing debounces 200ms, then matches session titles, courseware file
-      names and message text, highlighting the match via HighlightMatch.js.
-  Sessions live on the server (SQLite), so SessionCoordinator.search()
-  calls GET /api/learning/sessions/search.
-
-  Emits:
-    update:show — v-model:show on the parent.
-    select(row) — the parent routes to /read/<id>.
--->
 <template>
-  <AppModal
-    :show="show"
-    width="min(640px, 92vw)"
-    max-height="560px"
-    :show-close="true"
-    body-padding="0"
-    @update:show="(v) => emit('update:show', v)"
-  >
-    <template #header>
-      <div class="search-header nw-field">
-        <span class="search-icon" aria-hidden="true">
-          <n-icon :size="16" :component="SearchOutline" />
-        </span>
-        <input
-          ref="inputRef"
-          v-model="query"
-          class="search-input"
-          type="text"
-          :placeholder="t('nav.searchPlaceholder')"
-          :aria-label="t('nav.search')"
-          autocomplete="off"
-          spellcheck="false"
-          data-testid="session-search-input"
-          @keydown.escape.prevent="emit('update:show', false)"
-          @keydown.down.prevent="focusRow(0)"
-        />
-        <n-button
-          v-if="query"
-          text
-          class="search-clear"
-          :aria-label="t('nav.clearSearch')"
-          data-tooltip
-          @click="onClear"
-        >
-          <template #icon><n-icon :size="14" :component="CloseCircleOutline" /></template>
-        </n-button>
-      </div>
-    </template>
-
-    <div class="search-body">
+  <main class="search-window" :aria-label="t('nav.search')">
+    <div class="search-header nw-field">
+      <span class="search-icon" aria-hidden="true">
+        <n-icon :size="16" :component="SearchOutline" />
+      </span>
+      <input
+        ref="inputRef"
+        v-model="query"
+        class="search-input"
+        type="text"
+        :placeholder="t('nav.searchPlaceholder')"
+        :aria-label="t('nav.search')"
+        autocomplete="off"
+        spellcheck="false"
+        data-testid="session-search-input"
+        @keydown.enter="onInputEnter"
+        @keydown.down="onInputDown"
+      />
+      <n-button
+        v-if="query"
+        text
+        class="search-clear"
+        :aria-label="t('nav.clearSearch')"
+        data-tooltip
+        @click="onClear"
+      >
+        <template #icon><n-icon :size="14" :component="CloseCircleOutline" /></template>
+      </n-button>
+    </div>
+    <p v-if="notice" class="search-notice" role="status">{{ notice }}</p>
+    <div class="search-body" :aria-busy="loading">
       <div v-if="loading" class="search-state">
         {{ trimmedQuery ? t('nav.searching') : t('nav.loading') }}
       </div>
@@ -89,78 +65,98 @@
         </li>
       </ul>
     </div>
-  </AppModal>
+  </main>
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import { CloseCircleOutline, SearchOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
-import AppModal from '@/components/AppModal.vue'
+import { ensureAppSettings, refreshAppSettings } from '@/composables/useAppSettings.js'
+import { useWindowChannel } from '@/composables/useAppWindows.js'
+import { LearningStore } from '@/lib/storage/learning-store.js'
 import { highlightMatches } from '@/utils/HighlightMatch.js'
 import { formatDate } from '@/utils/DateTime.js'
 
-const KIND_LABELS = { pdf: 'PDF', pptx: 'PPT', docx: 'Word' }
-
-const props = defineProps({
-  show: { type: Boolean, default: false },
-  coordinator: { type: Object, required: true },
-})
-const emit = defineEmits(['update:show', 'select'])
-
+// This window only queries the store. Restoring a second reader would stop unfinished answers.
+const store = new LearningStore()
+const KIND_LABELS = { pdf: 'PDF', pptx: 'PPT', docx: 'Word', md: 'Markdown' }
 const inputRef = ref(null)
 const listRef = ref(null)
 const query = ref('')
 const trimmedQuery = computed(() => query.value.trim())
 const rows = ref([])
-const loading = ref(false)
+const loading = ref(true)
 const error = ref('')
-
-let debounceTimer = null
+const notice = ref('')
+let debounceTimer
 let sequence = 0
+let selectedId = ''
 
-function clearDebounce() {
+const postWindow = useWindowChannel(async data => {
+  if (data.type === 'saved') {
+    const failure = await refreshAppSettings()
+    if (failure) notice.value = failure
+  } else if (data.type === 'focus-search') {
+    inputRef.value?.focus()
+  } else if (data.type === 'sessions-changed') {
+    scheduleSearch(0)
+  } else if (data.type === 'reader-busy') {
+    notice.value = t('nav.readerBusy')
+  } else if (data.type === 'session-picked' && data.id === selectedId) {
+    window.opener?.focus()
+    window.close()
+  }
+})
+
+// Invalidate old requests immediately, including the interval before the next debounced search.
+function scheduleSearch(delay) {
   clearTimeout(debounceTimer)
-  debounceTimer = null
-}
-
-async function run(q) {
   const current = ++sequence
+  const q = trimmedQuery.value
   loading.value = true
+  notice.value = ''
   error.value = ''
-  try {
-    const found = await props.coordinator.search(q)
-    if (current === sequence) rows.value = found
-  } catch {
-    if (current === sequence) {
-      rows.value = []
-      error.value = q ? t('nav.searchFailed') : t('nav.loadFailed')
+  debounceTimer = setTimeout(async () => {
+    try {
+      const found = await store.search(q)
+      if (current === sequence) rows.value = found
+    } catch {
+      if (current === sequence) error.value = t(q ? 'nav.searchFailed' : 'nav.loadFailed')
+    } finally {
+      if (current === sequence) loading.value = false
     }
-  } finally {
-    if (current === sequence) loading.value = false
-  }
+  }, delay)
 }
+watch(trimmedQuery, q => scheduleSearch(q ? 200 : 0))
 
-watch(trimmedQuery, (q) => {
-  clearDebounce()
-  debounceTimer = setTimeout(() => run(q), q ? 200 : 0)
+function onEscape(event) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  window.close()
+}
+onMounted(() => {
+  window.addEventListener('keydown', onEscape)
+  void ensureAppSettings()
+  inputRef.value?.focus()
+  scheduleSearch(0)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onEscape)
+  clearTimeout(debounceTimer)
+  sequence++
 })
 
-watch(() => props.show, (open) => {
-  clearDebounce()
-  if (!open) {
-    sequence += 1 // drop any search still in flight
-    return
-  }
-  query.value = ''
-  rows.value = []
-  void run('')
-  nextTick(() => inputRef.value?.focus())
-})
-
-onBeforeUnmount(clearDebounce)
-
+function onInputDown(event) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  focusRow(0)
+}
+function onInputEnter(event) {
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return
+  if (rows.value.length && !loading.value && !error.value) onPick(rows.value[0])
+}
 function focusRow(index) {
   listRef.value?.querySelectorAll('.search-row')[index]?.focus()
 }
@@ -171,8 +167,8 @@ function onClear() {
 }
 
 function onPick(row) {
-  emit('select', row)
-  emit('update:show', false)
+  selectedId = row.id
+  postWindow({ type: 'pick-session', id: row.id })
 }
 
 function formatTimestamp(value) {
@@ -184,13 +180,21 @@ function formatTimestamp(value) {
 </script>
 
 <style scoped>
+.search-window {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--nw-glass-bg);
+  backdrop-filter: var(--nw-glass-filter);
+}
 .search-header {
+  flex: none;
+  margin: 14px 16px 6px;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
   padding: 0 10px;
-  width: 100%;
 }
 .search-icon {
   flex: 0 0 auto;
@@ -205,18 +209,22 @@ function formatTimestamp(value) {
   outline: none;
   background: transparent;
   font: inherit;
-  font-size: 15px;
+  font-size: calc(15px * var(--nw-ui-scale, 1));
   color: var(--nw-text-primary, #1f2329);
   min-width: 0;
 }
 .search-input::placeholder { color: var(--nw-text-tertiary, #8a94a6); }
 .search-clear { flex: 0 0 auto; color: var(--nw-text-tertiary, #8a94a6); }
 
-/* Fixed-size body so the popup keeps a stable footprint while typing. */
+.search-notice {
+  margin: 4px 16px;
+  color: var(--nw-warning);
+  font-size: calc(13px * var(--nw-ui-scale, 1));
+}
 .search-body {
   padding: 8px 0 12px;
-  height: 420px;
-  max-height: 420px;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   box-sizing: border-box;
 }
@@ -226,7 +234,7 @@ function formatTimestamp(value) {
   text-align: center;
   height: 100%;
   padding: 18px 22px;
-  font-size: 13px;
+  font-size: calc(13px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
   box-sizing: border-box;
 }
@@ -243,6 +251,7 @@ function formatTimestamp(value) {
 .search-row {
   padding: 10px;
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
 .search-row:focus-visible { background: var(--nw-bg-hover); }
 .search-row-head {
@@ -252,7 +261,7 @@ function formatTimestamp(value) {
 }
 .search-row-title {
   flex: 1 1 auto;
-  font-size: 14px;
+  font-size: calc(14px * var(--nw-ui-scale, 1));
   font-weight: 500;
   color: var(--nw-text-primary, #1f2329);
   overflow: hidden;
@@ -262,13 +271,13 @@ function formatTimestamp(value) {
 }
 .search-row-meta {
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: calc(12px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
   font-variant-numeric: tabular-nums;
 }
 .search-row-snippet {
   margin-top: 4px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--nw-ui-scale, 1));
   color: var(--nw-text-secondary, #5a6470);
   line-height: 1.55;
   overflow: hidden;
@@ -283,7 +292,7 @@ function formatTimestamp(value) {
   gap: 8px;
 }
 .search-row-tag {
-  font-size: 11px;
+  font-size: calc(11px * var(--nw-ui-scale, 1));
   padding: 2px 7px;
   border-radius: var(--nw-radius);
   background: var(--nw-bg-info-panel, #f0f2f5);
@@ -293,7 +302,7 @@ function formatTimestamp(value) {
 .search-row-tag.tag-pptx { background: var(--nw-callout-warning-bg, #fff7ed); color: var(--nw-warning, #b45309); }
 .search-row-tag.tag-docx { background: var(--nw-canvas-tag-svg-bg, #eaf1ff); color: var(--nw-canvas-tag-svg-fg, #2f6bff); }
 .search-row-count {
-  font-size: 11px;
+  font-size: calc(11px * var(--nw-ui-scale, 1));
   color: var(--nw-text-tertiary, #8a94a6);
 }
 </style>

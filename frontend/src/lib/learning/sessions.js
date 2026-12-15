@@ -278,11 +278,6 @@ export class SessionCoordinator {
     return true
   }
 
-  /** Sidebar search: recent sessions for an empty query, otherwise title / file / message matches (server-side). */
-  async search(query) {
-    return this.database.search(query)
-  }
-
   /**
    * Runs one storage transition after the previous one finished (route changes may arrive while an
    * upload is still being saved). Resolves to the action's result, or undefined when it failed.

@@ -29,6 +29,22 @@ export async function savedLearningSettings(page: Page): Promise<{ chatPanel: { 
 }
 
 
+export async function openSearch(reader: Page, shortcut?: string): Promise<Page> {
+  const opened = reader.waitForEvent('popup');
+  if (shortcut) await reader.keyboard.press(shortcut);
+  else await reader.getByTestId('sidebar-search').click();
+  const search = await opened;
+  await expect(search).toHaveURL('/search');
+  await expect(search.getByTestId('session-search-input')).toBeFocused();
+  return search;
+}
+
+export async function closeSearch(search: Page): Promise<void> {
+  const closed = search.waitForEvent('close');
+  await search.keyboard.down('Escape');
+  await closed;
+}
+
 export async function openSettings(reader: Page, tab: string): Promise<Page> {
   const opened = reader.waitForEvent('popup');
   await reader.getByTestId('sidebar-settings').click();

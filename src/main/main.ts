@@ -1,5 +1,5 @@
 /**
- * Electron main process: start the local server on 127.0.0.1 and own the reader and its optional settings window.
+ * Electron main process: start the local server on 127.0.0.1 and own the reader, settings and search windows.
  *
  * The server is the same one used by `npm run dev`; the window only loads its origin. External links open in the
  * system browser, everything else (new windows, permissions, foreign navigation) is denied. The preload script gives
@@ -17,7 +17,7 @@ import { createInstalledUpdateService } from './installed-update';
 import { NATIVE_OPEN_ACK_CHANNEL, NATIVE_OPEN_AVAILABLE_CHANNEL, NATIVE_OPEN_DIALOG_CHANNEL, NATIVE_OPEN_PENDING_CHANNEL } from './native-open-protocol';
 import { queueDocumentArguments } from './native-open';
 import { resolveDataDir } from './paths';
-import { OPEN_SETTINGS_CHANNEL } from './settings-protocol';
+import { OPEN_SEARCH_CHANNEL, OPEN_SETTINGS_CHANNEL } from './window-protocol';
 import { checkForUpdate, UPDATE_CHANNEL } from './update';
 import { UPDATE_DOWNLOAD_CHANNEL, UPDATE_GET_STATE_CHANNEL, UPDATE_INSTALL_CHANNEL, UPDATE_STATE_CHANNEL } from './update-protocol';
 
@@ -40,7 +40,8 @@ app.setPath('sessionData', join(dataDir, 'browser'));
 
 let server: RunningServer | null = null;
 let window: BrowserWindow | null = null;
-let settingsWindow: BrowserWindow | null = null;
+type AuxiliaryPage = 'settings' | 'search';
+const auxiliary: Partial<Record<AuxiliaryPage, BrowserWindow>> = {};
 /** 安装版更新：启动时检查一次，页面同意后才下载并安装；其他构建不提供。 */
 const installedUpdate = createInstalledUpdateService({
   platform: process.platform,
@@ -204,7 +205,7 @@ function installMenu(): void {
       ],
     },
     { role: 'editMenu' },
-    // Electron's default zoom accelerators resize both windows. The reader handles zoom on its preview only.
+    // Electron's default zoom accelerators resize the whole interface. The reader handles zoom on its preview only.
     { role: 'viewMenu', submenu: [
       { role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' },
       { type: 'separator' }, { role: 'togglefullscreen' },
@@ -214,18 +215,21 @@ function installMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function createWindow(origin: string, page: 'reader' | 'settings'): BrowserWindow {
-  const settings = page === 'settings';
+const windowSizes = {
+  reader: { width: 1440, height: 900, minWidth: 1024, minHeight: 640 },
+  settings: { width: 820, height: 640, minWidth: 640, minHeight: 360 },
+  search: { width: 640, height: 520, minWidth: 380, minHeight: 240 },
+};
+
+function createWindow(origin: string, page: 'reader' | AuxiliaryPage): BrowserWindow {
+  const path = page === 'reader' ? '/' : `/${page}`;
   const target = new BrowserWindow({
-    title: settings ? localized('设置', 'Settings') : app.getName(),
-    width: settings ? 820 : 1440,
-    height: settings ? 640 : 900,
-    minWidth: settings ? 640 : 1024,
-    minHeight: settings ? 360 : 640,
+    title: page === 'reader' ? app.getName() : page === 'settings' ? localized('设置', 'Settings') : localized('搜索会话', 'Search sessions'),
+    ...windowSizes[page],
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
-      preload: settings ? undefined : join(import.meta.dirname, 'preload.cjs'),
+      preload: page === 'reader' ? join(import.meta.dirname, 'preload.cjs') : undefined,
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
     },
   });
@@ -235,19 +239,27 @@ function createWindow(origin: string, page: 'reader' | 'settings'): BrowserWindo
     return { action: 'deny' };
   });
   target.webContents.on('will-navigate', (event, url) => {
-    if (url.startsWith(`${origin}/`) && (new URL(url).pathname === '/settings') === settings) return;
+    if (url.startsWith(`${origin}/`)) {
+      const destination = new URL(url).pathname;
+      if (destination === path || (page === 'reader' && destination.startsWith('/read/'))) return;
+    }
     event.preventDefault();
     if (isExternal(url)) void shell.openExternal(url);
   });
   target.once('ready-to-show', () => target.show());
-  void target.loadURL(`${origin}/${settings ? 'settings' : ''}`);
+  void target.loadURL(origin + path);
   return target;
 }
 
-function openSettings(origin: string): void {
-  if (settingsWindow) return focusWindow(settingsWindow);
-  settingsWindow = createWindow(origin, 'settings');
-  settingsWindow.once('closed', () => { settingsWindow = null; });
+function openAuxiliary(origin: string, page: AuxiliaryPage): void {
+  const existing = auxiliary[page];
+  if (existing) return focusWindow(existing);
+  const child = createWindow(origin, page);
+  auxiliary[page] = child;
+  child.once('closed', () => {
+    delete auxiliary[page];
+    if (page === 'search' && window && !window.isDestroyed()) focusWindow();
+  });
 }
 
 /** The bridge answers only the app page itself (main frame of our window, served from our origin). */
@@ -260,7 +272,10 @@ function handleBridge(origin: string): void {
     if (fromAppPage(event)) return openDocumentsFromDialog();
   });
   ipcMain.handle(OPEN_SETTINGS_CHANNEL, (event) => {
-    if (fromAppPage(event)) openSettings(origin);
+    if (fromAppPage(event)) openAuxiliary(origin, 'settings');
+  });
+  ipcMain.handle(OPEN_SEARCH_CHANNEL, (event) => {
+    if (fromAppPage(event)) openAuxiliary(origin, 'search');
   });
   ipcMain.handle(CAPTURE_CHANNEL, (event, rect: unknown) => {
     if (!fromAppPage(event)) throw new Error('Capture is not allowed here.');
@@ -298,7 +313,7 @@ async function start(): Promise<void> {
   window = createWindow(server.url, 'reader');
   window.once('closed', () => {
     window = null;
-    settingsWindow?.close();
+    for (const child of Object.values(auxiliary)) child.close();
   });
 }
 
@@ -321,6 +336,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', (event) => {
     nativeOpen.clear();
     ipcMain.removeHandler(OPEN_SETTINGS_CHANNEL);
+    ipcMain.removeHandler(OPEN_SEARCH_CHANNEL);
     ipcMain.removeHandler(NATIVE_OPEN_DIALOG_CHANNEL);
     ipcMain.removeHandler(NATIVE_OPEN_PENDING_CHANNEL);
     ipcMain.removeHandler(NATIVE_OPEN_ACK_CHANNEL);

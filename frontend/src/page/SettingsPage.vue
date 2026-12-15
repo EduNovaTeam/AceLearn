@@ -813,7 +813,7 @@ import {
 import ThemePicker from '@/components/MainPage-components/ThemePicker.vue'
 import ShortcutSettings from '@/components/MainPage-components/ShortcutSettings.vue'
 import { ensureAppSettings, saveAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
-import { useSettingsChannel } from '@/composables/useSettingsWindow.js'
+import { useWindowChannel } from '@/composables/useAppWindows.js'
 import { accountText } from '@/i18n/catalogs/AccountSettings.js'
 import { auditActionLabel, formatRelative, useUserSettings } from '@/composables/useUserSettings.js'
 import { profileSlotLabel } from '@/utils/ProfileLabels.js'
@@ -825,7 +825,7 @@ const message = useMessage()
 const { settings, loadError, saving } = useAppSettings()
 const activeTab = ref('general')
 const navigation = ref(null)
-const postSettings = useSettingsChannel(data => {
+const postSettings = useWindowChannel(data => {
   if (data.type === 'navigation') navigation.value = data
 })
 const navigationPositions = computed(() => [

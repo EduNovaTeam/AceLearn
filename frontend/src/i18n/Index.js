@@ -65,9 +65,9 @@ export function setLocale(value) {
   locale.value = normalizeLocale(value)
   if (typeof document === 'undefined') return
   document.documentElement.lang = locale.value
-  document.title = document.location.pathname === '/settings'
-    ? `${t('settings.title')} · ${t('common.appName')}`
-    : t('common.appName')
+  const path = document.location.pathname
+  const title = path === '/settings' ? t('settings.title') : path === '/search' ? t('nav.search') : ''
+  document.title = title ? `${title} · ${t('common.appName')}` : t('common.appName')
 }
 
 function persistPreference(value) {

@@ -26,7 +26,7 @@
           :disabled="sidebarDisabled"
           @update:hovered="hovered = $event"
           @new-chat="onNewSession"
-          @search-chat="searchOpen = true"
+          @search-chat="showSearch"
           @open-settings="openSettingsWindow"
           @select-session="onSelectSession"
           @reorder="onReorder"
@@ -48,13 +48,6 @@
       </div>
     </div>
 
-    <!-- Sidebar session search modal; picking a row routes like a sidebar click. -->
-    <SearchSessionsModal
-      v-if="coordinator"
-      v-model:show="searchOpen"
-      :coordinator="coordinator"
-      @select="onSelectSession"
-    />
     <!-- Windows NSIS 更新：挂在页面外壳上，不随路由变化。 -->
     <UpdateDialog
       v-if="coordinator && startupReady"
@@ -70,12 +63,11 @@ import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRe
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import SideBar from '@/components/MainPage-components/SideBar.vue'
-import SearchSessionsModal from '@/components/MainPage-components/SearchSessionsModal.vue'
 import WorkspaceContent from '@/components/Workspace/WorkspaceContent.vue'
 import UpdateDialog from '@/components/Workspace/UpdateDialog.vue'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import { ensureAppSettings, refreshAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
-import { openSettingsWindow, useSettingsChannel } from '@/composables/useSettingsWindow.js'
+import { openSearchWindow, openSettingsWindow, useWindowChannel } from '@/composables/useAppWindows.js'
 import { useShortcuts } from '@/composables/useShortcuts.js'
 import { adjacentTab } from '@/lib/shortcuts.js'
 import { readingSettings } from '@/lib/learning/reading-settings.js'
@@ -110,7 +102,6 @@ let unsubscribeDocuments = null
 let disposed = false
 
 const hovered = ref(false)
-const searchOpen = ref(false)
 
 const sidebarDisabled = computed(() => !app.value || !app.value.ready || Boolean(app.value.busy))
 const sidebarSlotStyle = computed(() => {
@@ -119,11 +110,20 @@ const sidebarSlotStyle = computed(() => {
   return { width: top ? '100%' : size, height: top ? size : '100%', flex: `0 0 ${size}`, position: 'relative' }
 })
 
-// Don't initialize a second session coordinator in Settings: restoring sessions also stops interrupted generations.
-const postSettings = useSettingsChannel(async (data) => {
+// Auxiliary windows must not restore sessions: initialization also stops interrupted generations.
+const postWindow = useWindowChannel(async (data) => {
   if (data.type === 'saved') {
     const error = await refreshAppSettings()
     if (error && !disposed) message.error(error)
+  } else if (data.type === 'pick-session' && typeof data.id === 'string') {
+    if (sidebarDisabled.value || document.querySelector('[aria-modal="true"], .region-shot, .question-editor')) {
+      postWindow({ type: 'reader-busy' })
+    } else if (app.value.sessions.some(session => session.id === data.id)) {
+      await openSession(data.id)
+      if (!disposed) postWindow({ type: 'session-picked', id: data.id })
+    } else {
+      postWindow({ type: 'sessions-changed' })
+    }
   } else if (data.type === 'ready') {
     sendNavigation()
   } else if (app.value?.ready) {
@@ -133,9 +133,16 @@ const postSettings = useSettingsChannel(async (data) => {
 })
 function sendNavigation() {
   const { ready, busy, sidebarPinned, sidebarPosition } = app.value || {}
-  postSettings({ type: 'navigation', ready, busy, sidebarPinned, sidebarPosition })
+  postWindow({ type: 'navigation', ready, busy, sidebarPinned, sidebarPosition })
 }
 watch([() => app.value?.ready, () => app.value?.busy, () => app.value?.sidebarPinned, sidebarPosition], sendNavigation)
+
+watch(() => app.value?.sessions, () => postWindow({ type: 'sessions-changed' }))
+
+function showSearch() {
+  openSearchWindow()
+  postWindow({ type: 'focus-search' })
+}
 
 function onPin(value) {
   hovered.value = false
@@ -187,7 +194,7 @@ async function toggleSidebar() {
 
 useShortcuts({
   settings: openSettingsWindow,
-  search: () => { searchOpen.value = true },
+  search: showSearch,
   open: openDocuments,
   sidebar: toggleSidebar,
   newSession: onNewSession,
@@ -197,7 +204,7 @@ useShortcuts({
 
 function onNavigationKey(event) {
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !app.value?.ready) return
-  if (hovered.value && !searchOpen.value && !document.querySelector('[aria-modal="true"], .page-menu-trigger.open')) {
+  if (hovered.value && !document.querySelector('[aria-modal="true"], .page-menu-trigger.open')) {
     void toggleSidebar()
   }
 }
