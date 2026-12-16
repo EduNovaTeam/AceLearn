@@ -79,7 +79,8 @@ describe('courseware translation route', () => {
     expect((await translated(sessionId, page({ target: 'xx' }))).status).toBe(400);
     expect((await translated(sessionId, page({ source: 'xx' }))).status).toBe(400);
     expect((await translated(sessionId, page({ blocks: blocksOf(['x'.repeat(4_001)]) }))).status).toBe(400);
-    expect((await translated(sessionId, page({ blocks: blocksOf(Array.from({ length: 8 }, () => 'x'.repeat(4_000))) }))).status).toBe(400);
+    expect((await translated(sessionId, page({ blocks: blocksOf([...Array<string>(75).fill('x'.repeat(4_000)), 'x']) }))).status).toBe(400);
+    expect((await translated(sessionId, page({ blocks: blocksOf(Array<string>(10_001).fill('x')) }))).status).toBe(400);
     const invalid = await translated(sessionId, page({ blocks: [] }));
     expect(invalid.status).toBe(400);
     expect((await invalid.json() as { error: string }).error).toBe('翻译内容无效。');
@@ -113,6 +114,41 @@ describe('courseware translation route', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ complete: true, blocks: translatedBlocks(blocks) });
     expect(batches.map(batch => batch.length)).toEqual([3, 2]);
+  });
+
+  it('bounds dense table requests, persists a full-page digest and retries only the unfinished cell', async () => {
+    const cells = blocksOf(['Input', 'Output', ...Array.from({ length: 200 }, (_, row) => [`Input ${row}`, `Output ${row}`]).flat()]);
+    const { modelStub, batches } = await startStub((blocks, index) => ({
+      text: JSON.stringify({ translations: translatedBlocks(blocks.filter(block => index !== 1 || block !== blocks[0])).reverse() }),
+    }));
+    configure(modelStub.url);
+    const { meta } = await upload();
+    const id = String(meta.id);
+    const input = page({ blocks: cells });
+    expect(await (await translated(id, input)).json()).toMatchObject({ complete: false });
+    expect(batches.flat()).toEqual(cells);
+    expect(batches.every(batch => batch.length <= 64)).toBe(true);
+    const remaining = batches[1][0];
+    const checkpoint = server.db.get<{ source_hash: string }>('SELECT source_hash FROM translations WHERE session_id = ?', [id]);
+    expect(checkpoint?.source_hash).toBe(createHash('sha256').update(JSON.stringify(['auto', cells])).digest('hex'));
+    const calls = batches.length;
+    expect(await (await translated(id, input)).json()).toMatchObject({ complete: true, cached: false, blocks: translatedBlocks(cells) });
+    expect(batches.slice(calls)).toEqual([[remaining]]);
+    expect(await (await translated(id, input)).json()).toMatchObject({ complete: true, cached: true, blocks: translatedBlocks(cells) });
+    expect(batches).toHaveLength(calls + 1);
+  });
+
+  it('keeps a long section over 30000 characters in one cache entry while bounding each model call', async () => {
+    const { modelStub, batches } = await startStub();
+    configure(modelStub.url);
+    const { meta } = await upload();
+    const blocks = blocksOf(Array.from({ length: 16 }, (_, index) => `${index}: ${'a'.repeat(2000)}`));
+    const first = await translated(String(meta.id), page({ blocks }));
+    expect(await first.json()).toMatchObject({ complete: true, blocks: translatedBlocks(blocks) });
+    expect(batches.flat()).toEqual(blocks);
+    expect(batches.every(batch => batch.reduce((total, block) => total + block.text.length, 0) <= 3000)).toBe(true);
+    expect(await (await translated(String(meta.id), page({ blocks }))).json()).toMatchObject({ cached: true, blocks: translatedBlocks(blocks) });
+    expect(server.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM translations')?.count).toBe(1);
   });
 
   it('persists valid blocks and retries only missing/invalid blocks without caching original fallbacks', async () => {

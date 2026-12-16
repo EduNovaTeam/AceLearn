@@ -11,12 +11,13 @@ import { LearningInputError, LearningNotFoundError, SESSION_MISSING, isUuid, par
 
 export const TRANSLATION_FAILURE = '翻译失败，请稍后重试。';
 const INPUT_INVALID = '翻译内容无效。';
-/** 一页最多的文本块数与字数（远大于课件常见的页面；更大的页面由浏览器拆开提交不现实，直接拒绝）。 */
-export const MAX_TRANSLATION_BLOCKS = 400;
-export const MAX_TRANSLATION_CHARS = 30_000;
+/** Markdown 整节共用一次来源校验；表格单元格、公式两侧的文字与超长段落的分片各占一块。 */
+export const MAX_TRANSLATION_BLOCKS = 10_000;
+export const MAX_TRANSLATION_CHARS = 300_000;
 const MAX_BLOCK_CHARS = 4_000;
-/** 一次模型请求的原文字数上限：更长的页面拆成几次请求，每次的输出都在默认的输出预算内。 */
+/** 每批既限制文字量，又给密集短块的 JSON、ID 与状态留出输出预算。 */
 const CHUNK_CHARS = 3_000;
+const CHUNK_BLOCKS = 64;
 
 const Language = z.string().refine(isTranslationLanguage);
 const TranslationInput = z.object({
@@ -28,7 +29,8 @@ const TranslationInput = z.object({
     text: z.string().trim().min(1).max(MAX_BLOCK_CHARS),
   })).min(1).max(MAX_TRANSLATION_BLOCKS),
 }).refine(input => input.blocks.reduce((total, block) => total + block.text.length, 0) <= MAX_TRANSLATION_CHARS
-  && new Set(input.blocks.map(block => block.id)).size === input.blocks.length);
+  && new Set(input.blocks.map(block => block.id)).size === input.blocks.length)
+  .transform(input => ({ ...input, hash: createHash('sha256').update(JSON.stringify([input.source, input.blocks])).digest('hex') }));
 
 export type TranslationInput = z.output<typeof TranslationInput>;
 
@@ -42,6 +44,7 @@ const CompletedBlock = z.discriminatedUnion('status', [
   z.object({ id: z.string(), status: z.literal('translated'), text: z.string().trim().min(1) }),
   z.object({ id: z.string(), status: z.literal('unchanged'), text: z.string().optional() }),
 ]);
+const CachedPage = z.object({ version: z.literal(2), blocks: z.array(CompletedBlock) });
 
 function settled(block: TranslationBlock): boolean {
   return block.status === 'translated' || block.status === 'unchanged';
@@ -68,19 +71,16 @@ function restorePage(input: TranslationInput, raw: unknown, hash: string): Trans
   try { saved = JSON.parse(String(raw)); } catch { saved = null; }
   const legacy = Array.isArray(saved) && saved.length === input.blocks.length && hash === createHash('sha256')
     .update(JSON.stringify([input.source, input.blocks.map(block => block.text)])).digest('hex') ? saved : null;
-  const parsed = z.object({ version: z.literal(2), blocks: z.array(CompletedBlock) }).safeParse(saved);
-  const byId = new Map(hash === sourceHash(input) && parsed.success ? parsed.data.blocks.map(block => [block.id, block]) : []);
+  const parsed = hash === input.hash ? CachedPage.safeParse(saved) : null;
+  const byId = new Map(parsed?.success ? parsed.data.blocks.map(block => [block.id, block]) : []);
   return pageState(input.blocks.map((source, index) => {
     // Legacy original-text fallbacks are ambiguous: only reuse actual non-empty translations.
     const text = legacy?.[index];
     const value = typeof text === 'string' && text.trim() && text !== source.text
       ? { id: source.id, status: 'translated', text } : byId.get(source.id);
-    return acceptedBlock(value, source) ?? { id: source.id, status: 'missing' };
+    // Unfinished cells are absent from every checkpoint; avoid generating a validation error for each one.
+    return (value && acceptedBlock(value, source)) ?? { id: source.id, status: 'missing' };
   }));
-}
-
-function sourceHash(input: TranslationInput): string {
-  return createHash('sha256').update(JSON.stringify([input.source, input.blocks])).digest('hex');
 }
 
 /** 校验会话与原文摘要，恢复已完成块；缺失块保留 missing 状态。 */
@@ -110,21 +110,19 @@ export function translationSystem(source: TranslationInput['source'], target: st
 输出格式：{"translations": [{"id":"b0","status":"translated","text":"译文"}]}。`;
 }
 
-/** 按原文字数把文本块分成几次请求（保持顺序；单个超长块独占一次）。 */
-function chunked(blocks: TranslationInput['blocks']): TranslationInput['blocks'][] {
-  const chunks: TranslationInput['blocks'][] = [];
+/** 保持原始顺序与 ID；原先支持的 3001–4000 字单块仍可独占一批。 */
+function* chunked(blocks: TranslationInput['blocks']) {
   let current: TranslationInput['blocks'] = [], size = 0;
   for (const block of blocks) {
-    if (current.length && size + block.text.length > CHUNK_CHARS) {
-      chunks.push(current);
+    if (current.length === CHUNK_BLOCKS || (current.length && size + block.text.length > CHUNK_CHARS)) {
+      yield current;
       current = [];
       size = 0;
     }
     current.push(block);
     size += block.text.length;
   }
-  if (current.length) chunks.push(current);
-  return chunks;
+  if (current.length) yield current;
 }
 
 /** 仅生成未完成块，每批校验后立即保存，后续失败不会丢掉已完成结果。 */
@@ -193,7 +191,7 @@ export function saveTranslation(db: Db, sessionId: string, input: TranslationInp
        VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (session_id, page_number, target_language)
        DO UPDATE SET source_hash = excluded.source_hash, content = excluded.content, updated_at = excluded.updated_at`,
-      [sessionId, input.page, input.target, sourceHash(input), JSON.stringify({ version: 2, blocks: [...merged.values()] }), now],
+      [sessionId, input.page, input.target, input.hash, JSON.stringify({ version: 2, blocks: [...merged.values()] }), now],
     );
   });
 }

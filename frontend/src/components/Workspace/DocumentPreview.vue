@@ -393,7 +393,9 @@ const nearbyPages = computed(() => {
 })
 // Pages only passed by while scrolling are not translated: wait until the view rests for a moment.
 let translateTimer = null
-watch(() => [nearbyPages.value, translationState.value?.pages.size === 0], ([list]) => {
+watch([nearbyPages, () => translationState.value?.pages.size === 0], ([list, empty], [previous]) => {
+  // Restart after a language/filter reset, not when the request itself fills the queue.
+  if (list === previous && !empty) return
   clearTimeout(translateTimer)
   if (!list) return
   translateTimer = setTimeout(() => props.translator?.request(list.split(',').map(Number)), 250)
@@ -500,6 +502,7 @@ watch(placed, (next, previous) => {
   const point = anchorPoint(inTranslation && next.twins ? next.twins : next.pages, anchor)
   if (!point) return
   setScroll(point.x - to.x, point.y - to.y)
+  if (pointer) updateHover(pointer)
   held = { anchor, inTranslation, to, left: scroll.value.left, top: scroll.value.top }
 }, { flush: 'post' })
 
@@ -565,7 +568,8 @@ function hostPoint(event) {
 }
 function contentPoint(event) {
   const point = hostPoint(event)
-  return { x: point.x + scroll.value.left, y: point.y + scroll.value.top }
+  // Focus or scrollIntoView may have scrolled the page before the next scroll event.
+  return { x: point.x + host.value.scrollLeft, y: point.y + host.value.scrollTop }
 }
 
 function onWheel(event) {
@@ -715,8 +719,8 @@ async function revealQuote(quote) {
   const dy = rect.top + rect.height / 2 - (box.top + box.height / 2)
   const dx = rect.right < box.left + 24 || rect.left > box.right - 24 ? rect.left + rect.width / 2 - (box.left + box.width / 2) : 0
   await animateScroll(scroll.value.left + dx, scroll.value.top + dy)
-  // Pages far from the view release their text layer; re-resolve after moving.
-  return (host.value && resolveQuote(host.value, quote)) ?? range
+  // A translated layer can be replaced during the scroll. Never flash a stale range from another translation.
+  return (host.value && resolveQuote(host.value, quote)) ?? (quote.layer === 'translation' ? null : range)
 }
 
 defineExpose({ revealPage, revealQuote })

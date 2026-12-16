@@ -70,13 +70,13 @@ export function letterCount(text) {
 }
 
 /**
- * 需要送去翻译的文本块。没有文字（编号、公式、符号）的不翻译；目标为简体中文、日语、韩语时，
- * 文字已全部是该语言独有的书写系统的也不翻译（目标为繁体中文时汉字可能是简体，仍要翻译）。
+ * 没有文字（编号、公式、符号）的不翻译。汉字本身不能区分简繁与日语：未明确同为中文同一书写系统时，
+ * 交给翻译引擎判断。即使指定相同的源与目标语言，夹杂其它文字的块也可能需要翻译。
  */
-export function needsTranslation(text, target) {
+export function needsTranslation(text, target, source = AUTO_SOURCE) {
   const letters = String(text ?? '').match(LETTER) ?? []
   if (!letters.length) return false
-  if (target === 'zh-Hans') return !letters.every(char => HAN.test(char))
+  if (target === 'zh-Hans' || target === 'zh-Hant') return source !== target || !letters.every(char => HAN.test(char))
   if (target === 'ja') return !(letters.some(char => KANA.test(char)) && letters.every(char => KANA.test(char) || HAN.test(char)))
   if (target === 'ko') return !letters.every(char => HANGUL.test(char))
   return true

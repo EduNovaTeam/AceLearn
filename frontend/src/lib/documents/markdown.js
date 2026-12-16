@@ -41,7 +41,8 @@ function anchorTarget(container, fragment) {
  * Links inside the courseware: `#anchors` scroll the preview (DocumentPreview listens for `deckrush-anchor`), links to
  * local files stay inert (following them would replace the app page); web links open in the system browser.
  */
-function onDocumentClick(container, event) {
+function onDocumentClick(event) {
+  const container = event.currentTarget
   const link = event.target.closest?.('a[href]')
   if (!link || !container.contains(link)) {
     void copyCode(event)
@@ -175,7 +176,7 @@ export class MarkdownDocument {
     const container = document.createElement('div')
     container.className = 'office-document office-md markdown'
     container.style.width = `${NATURAL_WIDTH}px`
-    container.addEventListener('click', event => onDocumentClick(container, event))
+    container.addEventListener('click', onDocumentClick)
     const nodes = [...template.content.childNodes]
     const sections = []
     let current = null
@@ -211,6 +212,13 @@ export class MarkdownDocument {
   async renderDiagrams() {
     const run = ++this.diagramRun
     await renderDiagrams(this.container, theme, () => run === this.diagramRun && this.container.isConnected)
+  }
+
+  /** cloneNode keeps markup but not the copy / anchor / local-link handler. Resolve targets in the clicked column. */
+  cloneForTranslation() {
+    const copy = this.container.cloneNode(true)
+    copy.addEventListener('click', onDocumentClick)
+    return copy
   }
 
   get pages() { return this.pagesOf(this.container) }

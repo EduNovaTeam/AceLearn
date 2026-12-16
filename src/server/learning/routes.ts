@@ -22,8 +22,8 @@ import { TRANSLATION_FAILURE, cachedTranslation, saveTranslation, translateBlock
 
 /** 消息批量写入的请求体上限（一轮问答或一条长讲解远小于它）。 */
 const MESSAGES_BODY_BYTES = 4 * 1024 * 1024;
-/** 一页文本块（最多 3 万字）的请求体上限。 */
-const TRANSLATION_BODY_BYTES = 256 * 1024;
+/** 整页原文（含 Markdown 长节）、稳定块 ID 与 JSON 转义的总请求体上限。 */
+const TRANSLATION_BODY_BYTES = 4 * 1024 * 1024;
 /** 截图上传只收图片本身（请求体就是 PNG / JPEG 字节）。 */
 const SCREENSHOT_TYPES: Record<string, true> = { 'image/png': true, 'image/jpeg': true };
 

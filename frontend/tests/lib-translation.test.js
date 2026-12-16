@@ -7,6 +7,8 @@ import { formulaSegments, isPureFormula, mathSpans, planFormula } from '@/lib/tr
 import { blockPaint } from '@/lib/translation/paint.js'
 import { shrinkToFit } from '@/lib/translation/fit.js'
 import { OfficeTranslation, paragraphText } from '@/lib/translation/office.js'
+import { MarkdownDocument } from '@/lib/documents/markdown.js'
+import { builtinTranslate } from '@/lib/translation/builtin.js'
 import { PreviewTranslator } from '@/lib/translation/translator.js'
 import { COLUMN_GAP, pageRows, pairColumn, pairedBase, placeColumn, stackPages } from '@/lib/layout/preview.js'
 
@@ -44,7 +46,12 @@ describe('translation languages', () => {
   it('skips blocks without letters and blocks already written in the target script', () => {
     expect(needsTranslation('x^2 + y^2 = 1', 'en')).toBe(true)
     expect(needsTranslation('12.5 %  →  3', 'en')).toBe(false)
-    expect(needsTranslation('信号与系统', 'zh-Hans')).toBe(false)
+    expect(needsTranslation('信号与系统', 'zh-Hans', 'zh-Hans')).toBe(false)
+    expect(needsTranslation('信号与系统', 'zh-Hans', 'auto')).toBe(true)
+    expect(needsTranslation('電腦與網路', 'zh-Hans', 'auto')).toBe(true)
+    expect(needsTranslation('電腦與網路', 'zh-Hans', 'zh-Hant')).toBe(true)
+    expect(needsTranslation('情報処理', 'zh-Hans', 'ja')).toBe(true)
+    expect(needsTranslation('Signals 信号', 'zh-Hans', 'zh-Hans')).toBe(true)
     expect(needsTranslation('Signals 信号', 'zh-Hans')).toBe(true)
     // 繁体目标：汉字可能是简体，仍然翻译。
     expect(needsTranslation('信号与系统', 'zh-Hant')).toBe(true)
@@ -98,6 +105,18 @@ describe('PDF text blocks', () => {
       item('putable in closed form.', 300, 315, 12, 120),
     ], viewport)
     expect(blocks.map(block => block.text)).toEqual(['傅里叶级数把周期信号分解为正弦分量', 'The transform is computable in closed form.'])
+  })
+
+  it('matches user-space widths to the viewport and excludes native vertical runs even with a horizontal matrix', () => {
+    const items = [
+      item('Important', 60, 100, 12, 100), item('note', 165, 100, 12, 30),
+      item('縦書', 240, 100, 12, 36, { dir: 'ttb' }),
+    ]
+    const double = { width: 1200, height: 1600, transform: [2, 0, 0, -2, 0, 1600] }
+    const blocks = pdfBlocks(items, double)
+    expect(blocks.map(block => block.text)).toEqual(['Important note'])
+    expect(blocks[0].width).toBeCloseTo(135 / 600)
+    expect(blocks).toEqual(pdfBlocks(items, viewport))
   })
 
   it('separates table cells on one line and text of a different size', () => {
@@ -212,8 +231,7 @@ function markdownDocument() {
     </section>
     <section class="md-unit"><h2>Second section</h2></section>`
   document.body.append(container)
-  const pagesOf = root => [...root.querySelectorAll('section.md-unit')]
-  return { kind: 'md', container, pagesOf, page: n => pagesOf(container)[n - 1] ?? null }
+  return new MarkdownDocument(container, [{}, {}], [])
 }
 
 /** 节里自己这一层可见的文本节点（不含代码 / 公式 / 图片等结构）。 */
@@ -286,6 +304,28 @@ describe('Markdown translation copy', () => {
     expect(view.texts(2)).toEqual(['Second section'])
     view.destroy()
     office.container.remove()
+  })
+
+  it('resolves custom heading IDs within the translated column and leaves local file links inert', async () => {
+    const source = '[Next](#custom) [Local](other.md)\n\n# Destination {#custom}'
+    const office = await MarkdownDocument.render({ arrayBuffer: async () => new TextEncoder().encode(source).buffer })
+    const view = new OfficeTranslation(office)
+    try {
+      view.apply(2, ['终点'])
+      const destinations = []
+      view.container.addEventListener('deckrush-anchor', event => destinations.push(event.detail.target))
+      for (const link of view.container.querySelectorAll('a')) {
+        const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+        link.dispatchEvent(click)
+        expect(click.defaultPrevented).toBe(true)
+      }
+      expect(destinations).toEqual([view.pages[1].querySelector('h1')])
+      expect(destinations[0].textContent).toBe('终点')
+      expect(office.page(2).querySelector('h1').textContent).toBe('Destination')
+    } finally {
+      view.destroy()
+      office.destroy()
+    }
   })
 
   it('writes translations into the copy while keeping links, anchors, emphasis, images, code and formulas intact', () => {
@@ -364,6 +404,27 @@ describe('Markdown translation copy', () => {
   })
 })
 
+describe('browser translation fallback', () => {
+  it('detects each missing block, reuses a language pair and leaves unidentified or unavailable blocks retryable', async () => {
+    const english = 'English text '.repeat(180)
+    const languages = new Map([[english, 'en'], ['Bonjour', 'fr'], ['Inconnu', 'und'], ['Merci', 'fr'], ['Hola', 'es']])
+    const detector = { detect: async text => [{ detectedLanguage: languages.get(text) }], destroy: vi.fn() }
+    const pair = { translate: async text => text === 'Bonjour' ? 'Hello' : 'Thanks', destroy: vi.fn() }
+    const create = vi.fn(async () => pair)
+    vi.stubGlobal('LanguageDetector', { create: async () => detector })
+    vi.stubGlobal('Translator', { availability: async ({ sourceLanguage }) => sourceLanguage === 'fr' ? 'available' : 'unavailable', create })
+    try {
+      const result = await builtinTranslate([...languages.keys()], { source: 'auto', target: 'en' })
+      expect(result).toEqual([english, 'Hello', null, 'Thanks', null])
+      expect(create).toHaveBeenCalledTimes(1)
+      expect(pair.destroy).toHaveBeenCalledOnce()
+      expect(detector.destroy).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 /** 假 PDF：每页的文本块由 items(page) 给出。 */
 function fakePdf(items, numPages = 3) {
   return {
@@ -401,12 +462,59 @@ const spacedPage = page => [
 ]
 
 describe('PreviewTranslator', () => {
+  it.each([['zh-Hant', '電腦與網路課程介紹'], ['ja', '情報処理技術者試験']])('translates Han-only blocks from %s into simplified Chinese', async (source, title) => {
+    const { instance, translate } = translator({ items: () => [item(title, 60, 60)] })
+    instance.configure({ source, target: 'zh-Hans' })
+    await instance.check()
+    instance.setEnabled(true)
+    instance.request([1])
+    await instance.settle()
+    expect(translate.mock.calls[0][1]).toMatchObject({ source, blocks: [{ id: 'b0', text: title }] })
+    expect(instance.getSnapshot().pages.get(1).texts).toEqual([`译:${title}`])
+  })
+
+  it('does not publish idle snapshots or clear partial translations while both slots are occupied', async () => {
+    const gate = Promise.withResolvers()
+    const translate = vi.fn(async (_session, body) => {
+      if (body.page !== 1) await gate.promise
+      return translated(body)
+    }).mockResolvedValueOnce({
+      complete: false, error: 'partial', blocks: [{ id: 'b0', status: 'translated', text: '第一项' }, { id: 'b2', status: 'failed' }],
+    })
+    const { instance } = translator({ items: spacedPage, translate })
+    await instance.check()
+    instance.setEnabled(true)
+    instance.request([1])
+    await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('error'))
+    instance.request([2, 3, 1])
+    instance.retry(1)
+    const published = vi.fn()
+    instance.subscribe(published)
+    instance.request([1, 2, 3])
+    expect(published).not.toHaveBeenCalled()
+    expect(instance.getSnapshot().pages.get(1)).toMatchObject({ status: 'loading', texts: ['第一项', null, null] })
+    instance.request([2, 3])
+    expect(instance.getSnapshot().pages.get(1)).toMatchObject({ status: 'error', texts: ['第一项', null, null] })
+    instance.retry(1)
+    gate.resolve()
+    await vi.waitFor(() => expect(instance.getSnapshot().busy).toBe(false))
+    expect(instance.getSnapshot().pages.get(1).texts[2]).toBe('译:Second heading of page 1')
+    published.mockClear()
+    instance.request([1, 2, 3])
+    expect(published).not.toHaveBeenCalled()
+    expect(translate).toHaveBeenCalledTimes(4)
+  })
+
   it('only offers translation for a courseware with enough text', async () => {
     const scanned = translator({ items: () => [] }).instance
     await scanned.check()
     expect(scanned.getSnapshot().available).toBe(false)
     scanned.setEnabled(true)
     expect(scanned.getSnapshot().enabled).toBe(false)
+
+    const vertical = translator({ items: () => [item('Vertical type only', 20, 50, 12, 110, { dir: 'ttb' })] }).instance
+    await vertical.check()
+    expect(vertical.getSnapshot().available).toBe(false)
 
     const { instance } = translator()
     await instance.check()
@@ -548,6 +656,23 @@ describe('PreviewTranslator', () => {
     })
   })
 
+  it('retains a browser-only translation when retrying another language that could not be detected', async () => {
+    const translate = vi.fn(async (_session, body) => ({
+      complete: false, blocks: body.blocks.map(({ id }) => ({ id, status: 'missing' })),
+    }))
+    const fallback = vi.fn().mockResolvedValueOnce(['第一项', null]).mockResolvedValueOnce(['第二项'])
+    const { instance } = translator({ items: spacedPage, translate, fallback })
+    await instance.check()
+    instance.setEnabled(true)
+    instance.request([1])
+    await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('error'))
+    expect(instance.getSnapshot().pages.get(1).texts).toEqual(['第一项', null, null])
+    instance.retry(1)
+    await instance.settle()
+    expect(fallback.mock.calls[1][0]).toEqual(['Second heading of page 1'])
+    expect(instance.getSnapshot().pages.get(1)).toMatchObject({ status: 'done', engine: 'browser', texts: ['第一项', null, '第二项'] })
+  })
+
   it('drops queued pages the view has moved away from and never writes back results of old settings', async () => {
     const gates = []
     const translate = vi.fn((_session, body) => new Promise((resolve) => { gates.push(() => resolve(translated(body))) }))
@@ -630,6 +755,21 @@ describe('formula protection', () => {
     ])
   })
 
+  it('keeps a price in the surrounding prose and respects optional and spaced TeX arguments', () => {
+    expect(formulaSegments('Pay $5 for lunch and solve $x$ today')).toEqual([
+      { math: false, text: 'Pay $5 for lunch and solve ' },
+      { math: true, text: '$x$' },
+      { math: false, text: ' today' },
+    ])
+    const expressions = [
+      String.raw`\sqrt[n]{x}`, String.raw`\sqrt [\frac{a}{b}] {x}^{2}`, String.raw`\frac {a} {b}`,
+      String.raw`\xrightarrow[below]{above}`, String.raw`\cfrac[l] {a} {b}`,
+    ]
+    expect(mathSpans(`Use ${expressions.join(' and ')} {notes}`).map(span => span.text)).toEqual(expressions)
+    expect(mathSpans('From $5 to $10, compute $a+b$').map(span => span.text)).toEqual(['$a+b$'])
+    expect(mathSpans(String.raw`\alpha [notes] and \sqrt[broken`).map(span => span.text)).toEqual(['\\alpha', '\\sqrt'])
+  })
+
   it('does not mistake currency, ordinary parentheses or unmatched delimiters for formulas', () => {
     expect(mathSpans('价格 $100 元')).toEqual([])
     expect(mathSpans('cost $5 and $10')).toEqual([])
@@ -690,8 +830,7 @@ describe('formula protection', () => {
   it('filters a pure formula split by Markdown superscripts but keeps explanatory prose', () => {
     const container = document.createElement('div')
     container.innerHTML = '<section class="md-unit"><p>x<sup>2+y</sup>2=1</p><p>Find x<sup>2</sup> in this example.</p></section>'
-    const pagesOf = root => [...root.querySelectorAll('.md-unit')]
-    const view = new OfficeTranslation({ kind: 'md', container, pagesOf, page: n => pagesOf(container)[n - 1] })
+    const view = new OfficeTranslation(new MarkdownDocument(container, [{}], []))
     expect(view.texts(1, { filterFormula: true })).toEqual(['', '', '', 'Find x', '2', 'in this example.'])
     expect(view.texts(1, { filterFormula: false }).slice(0, 3)).toEqual(['x', '2+y', '2=1'])
     view.destroy()
@@ -717,6 +856,29 @@ describe('formula-aware PreviewTranslator', () => {
     instance.configure({ source: 'auto', target: 'en', filterFormula: options.formulaFilter === true })
     return { instance, translate, fallback }
   }
+
+  it('splits 4001-character prose without breaking a surrogate pair, formula, spaces or stable retry IDs', async () => {
+    const first = 'a'.repeat(2999), second = `𐐀${'b'.repeat(1000)}`
+    const text = `${first}${second} $x$ after`
+    const translate = vi.fn(async (_session, body) => translated(body)).mockImplementationOnce(async (_session, body) => ({
+      complete: false,
+      blocks: translated(body).blocks.map((block, index) => index === 1 ? { id: block.id, status: 'failed' } : block),
+    }))
+    const { instance, fallback } = formulaTranslator({ items: () => [item(text, 60, 60)], translate })
+    await instance.check()
+    instance.setEnabled(true)
+    instance.request([1])
+    await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('error'))
+    const sent = translate.mock.calls[0][1].blocks
+    expect(sent.map(block => block.text)).toEqual([first, second, 'after'])
+    expect(new Set(sent.map(block => block.id)).size).toBe(3)
+    expect(fallback.mock.calls[0][0]).toEqual([second])
+    expect(instance.getSnapshot().pages.get(1).texts).toEqual([`译:${first}${second} $x$ 译:after`])
+    instance.retry(1)
+    await instance.settle()
+    expect(translate.mock.calls[1][1].blocks).toEqual(sent)
+    expect(instance.getSnapshot().pages.get(1).texts).toEqual([`译:${first}译:${second} $x$ 译:after`])
+  })
 
   it('translates only the text of a mixed block and keeps the formula exactly where it was', async () => {
     const { instance, translate } = formulaTranslator()

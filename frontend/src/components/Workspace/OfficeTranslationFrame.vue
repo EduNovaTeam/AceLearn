@@ -28,15 +28,13 @@ const frame = ref(null)
 const palette = useCoursewarePalette()
 
 function adopt(view, previous) {
-  previous?.container.remove()
-  view.container.style.transform = 'scale(var(--office-scale))'
-  frame.value.append(view.container)
-  view.fitAll()
+  previous?.detach()
+  view.attach(frame.value)
   void view.setTheme(palette.value)
 }
 
 onMounted(() => adopt(props.view))
 watch(() => props.view, (view, previous) => adopt(view, previous))
 watch(() => palette.value?.key, () => { void props.view.setTheme(palette.value) })
-onBeforeUnmount(() => props.view.container.remove())
+onBeforeUnmount(() => props.view.detach())
 </script>

@@ -12,19 +12,61 @@ import { pdfBlocks } from './pdf-blocks.js'
 import { planFormula } from './formula.js'
 
 const CONCURRENCY = 2
+const settled = block => block.status === 'translated' || block.status === 'unchanged'
 /** 判断可用性时最多抽查的页数（均匀分布在整份课件里）。 */
 const SAMPLE_PAGES = 12
 
+// Keep existing IDs for paragraphs the server already accepts. Longer prose is split *after* protecting math,
+// so every piece participates in the same page hash, checkpoint, retry and browser-fallback protocol.
+const MAX_BLOCK_CHARS = 4_000
+const PIECE_CHARS = 3_000
+
+function textPart(id, text) {
+  const core = text.trim()
+  const start = text.indexOf(core)
+  return { id, text, core, lead: text.slice(0, start), trail: text.slice(start + core.length) }
+}
+
+function translationParts(plan, block) {
+  return plan.segments.flatMap((segment, index) => {
+    if (segment.math) return segment
+    const id = plan.segments.length === 1 ? `b${block}` : `b${block}s${index}`
+    const { text } = segment
+    if (text.length <= MAX_BLOCK_CHARS || text.trim().length <= MAX_BLOCK_CHARS) return textPart(id, text)
+    const pieces = []
+    for (let start = 0; start < text.length;) {
+      let end = Math.min(start + PIECE_CHARS, text.length)
+      if (end < text.length) {
+        // Prefer a word/sentence boundary. Never split a UTF-16 surrogate pair in a long unbroken word.
+        let boundary = end
+        while (boundary > start + PIECE_CHARS / 2 && !/[\s。！？；]/.test(text[boundary - 1])) boundary--
+        if (boundary > start + PIECE_CHARS / 2) end = boundary
+        else if (/[\uDC00-\uDFFF]/.test(text[end])) end--
+      }
+      pieces.push(textPart(`${id}p${start}`, text.slice(start, end)))
+      start = end
+    }
+    return pieces
+  })
+}
+
+/** A cancelled queued retry goes back to its partial result, not to an unseen page. */
+function unqueue(pages, number) {
+  const state = pages.get(number)
+  if (state.error !== undefined) pages.set(number, { ...state, status: 'error' })
+  else pages.delete(number)
+}
+
 /**
  * @typedef {{ status: 'loading'|'done'|'error', blocks?: import('./pdf-blocks.js').PdfBlock[],
- *   texts?: Array<string|null>, blockStates?: Record<string, {id: string, status: string, text?: string}>, engine?: 'gateway'|'browser'|'mixed', error?: string }} PageTranslation
+ *   texts?: Array<string|null>, blockStates?: Record<string, {id: string, status: string, text?: string, browser?: boolean}>, engine?: 'gateway'|'browser'|'mixed', error?: string }} PageTranslation
  *   texts[i] 为第 i 个文本块（PDF）/ 段落（Office）的译文，null 表示不需要翻译（保持原文）
  * @typedef {{ available: boolean|null, enabled: boolean, busy: boolean, pages: Map<number, PageTranslation>,
  *   view: OfficeTranslation|null }} TranslatorSnapshot
  */
 export class PreviewTranslator {
   /**
-   * @param {{ sessionId: string, document: { kind: 'pdf'|'pptx'|'docx', pdf?: object, office?: object },
+   * @param {{ sessionId: string, document: { kind: 'pdf'|'pptx'|'docx'|'md', pdf?: object, office?: object },
    *   translate?: typeof apiTranslatePage, fallback?: typeof builtinTranslate, formulaFilter?: boolean }} options
    *   formulaFilter：「设置 → 阅读」的「翻译时过滤公式」，仅跳过整段纯公式。
    */
@@ -86,7 +128,7 @@ export class PreviewTranslator {
     const letters = []
     for (const pageNumber of pages) {
       const content = await (await pdf.getPage(pageNumber)).getTextContent()
-      letters.push(content.items.reduce((sum, item) => sum + letterCount(item.str), 0))
+      letters.push(content.items.reduce((sum, item) => item.dir === 'ttb' ? sum : sum + letterCount(item.str), 0))
     }
     return letters
   }
@@ -138,13 +180,24 @@ export class PreviewTranslator {
     this.wanted = pageNumbers
     if (this.paused || this.closed) return
     if (!this.snapshot.enabled || !this.config) return
-    const wanted = new Set(pageNumbers)
-    const pages = new Map(this.snapshot.pages)
-    for (const pageNumber of this.queue) if (!wanted.has(pageNumber)) pages.delete(pageNumber)
+    const pages = this.snapshot.pages
+    if (!this.queue.length && pageNumbers.every(page => pages.has(page))) return
     const queued = new Set(this.queue)
-    this.queue = pageNumbers.filter(pageNumber => queued.has(pageNumber) || !pages.has(pageNumber))
-    for (const pageNumber of this.queue) pages.set(pageNumber, { status: 'loading' })
-    this.publishPages(pages)
+    let next = null
+    this.queue = []
+    for (const page of pageNumbers) {
+      if (queued.delete(page)) this.queue.push(page)
+      else if (!pages.has(page)) {
+        this.queue.push(page)
+        next ??= new Map(pages)
+        next.set(page, { status: 'loading' })
+      }
+    }
+    for (const page of queued) {
+      next ??= new Map(pages)
+      unqueue(next, page)
+    }
+    if (next) this.publishPages(next)
     this.pump()
   }
 
@@ -175,7 +228,7 @@ export class PreviewTranslator {
   async settle() {
     this.paused = true
     const pages = new Map(this.snapshot.pages)
-    for (const page of this.queue) pages.delete(page)
+    for (const page of this.queue) unqueue(pages, page)
     this.queue = []
     this.publishPages(pages)
     await Promise.allSettled([...this.operations])
@@ -213,13 +266,7 @@ export class PreviewTranslator {
       const sources = pdf ? blocks.map(block => block.text) : blocks
       // 每块按明确的公式片段拆开：公式片段原样保留，只有文字片段会送去翻译（混合段落因此不会把公式交给模型）。
       const plans = sources.map(text => planFormula(text, { filterFormula: this.filterFormula }))
-      const parts = plans.map((plan, blockIndex) => plan.segments.map((segment, segmentIndex) => ({
-        ...segment,
-        id: segment.math ? '' : (plan.segments.length === 1 ? `b${blockIndex}` : `b${blockIndex}s${segmentIndex}`),
-        core: segment.math ? '' : segment.text.trim(),
-        lead: segment.math ? '' : (segment.text.match(/^\s*/)?.[0] ?? ''),
-        trail: segment.math ? '' : (segment.text.match(/\s*$/)?.[0] ?? ''),
-      })))
+      const parts = plans.map((plan, index) => plan.keepOriginal ? [] : translationParts(plan, index))
       const wanted = []
       const blockStates = {}
       plans.forEach((plan, blockIndex) => {
@@ -229,7 +276,7 @@ export class PreviewTranslator {
         }
         for (const part of parts[blockIndex]) {
           if (part.math || !part.core) continue
-          if (needsTranslation(part.core, target)) {
+          if (needsTranslation(part.core, target, source)) {
             wanted.push({ id: part.id, text: part.core })
             blockStates[part.id] = previous?.blockStates?.[part.id] ?? { id: part.id, status: 'missing' }
           } else {
@@ -237,33 +284,41 @@ export class PreviewTranslator {
           }
         }
       })
-      let failure = '', engine = 'gateway'
+      let failure = ''
       if (wanted.length) {
         try {
           const result = await this.translate(this.sessionId, { page: pageNumber, source, target, blocks: wanted }, controller.signal)
           if (version !== this.version) return
-          for (const block of result.blocks) blockStates[block.id] = block
+          for (const block of result.blocks) {
+            // A retry sends the whole page to validate its hash; keep prior browser-only successes on a partial reply.
+            if (settled(block) || !settled(blockStates[block.id])) blockStates[block.id] = block
+          }
           failure = result.error ?? ''
         } catch (error) {
           if (version !== this.version) return
           failure = error instanceof Error ? error.message : ''
         }
-        const missing = wanted.filter(block => !['translated', 'unchanged'].includes(blockStates[block.id].status))
+        const missing = wanted.filter(block => !settled(blockStates[block.id]))
         if (missing.length) {
           try {
             const translated = await this.fallback(missing.map(block => block.text), { source, target, signal: controller.signal })
             missing.forEach((block, index) => {
               const text = typeof translated[index] === 'string' ? translated[index].trim() : ''
-              if (text) blockStates[block.id] = { id: block.id, status: text === block.text ? 'unchanged' : 'translated', text }
+              if (text) blockStates[block.id] = { id: block.id, status: text === block.text ? 'unchanged' : 'translated', text, browser: true }
             })
-            const supplied = missing.some(block => ['translated', 'unchanged'].includes(blockStates[block.id].status))
-            if (supplied) engine = missing.length < wanted.length ? 'mixed' : 'browser'
           } catch { /* Keep validated model results and allow retry of only the missing blocks. */ }
         }
       }
       if (version !== this.version) return
       const texts = sources.map((_, blockIndex) => this.assemble(plans[blockIndex], parts[blockIndex], blockStates))
-      const complete = Object.values(blockStates).every(block => ['translated', 'unchanged'].includes(block.status))
+      let complete = true, browser = false, gateway = false
+      for (const { id } of wanted) {
+        const block = blockStates[id]
+        if (!settled(block)) complete = false
+        else if (block.browser) browser = true
+        else gateway = true
+      }
+      const engine = browser ? (gateway ? 'mixed' : 'browser') : 'gateway'
       if (!pdf) this.snapshot.view?.apply(pageNumber, texts)
       this.setPage(pageNumber, { status: complete ? 'done' : 'error', texts, blockStates, engine,
         ...(!complete ? { error: failure } : {}), ...(pdf ? { blocks } : {}) })

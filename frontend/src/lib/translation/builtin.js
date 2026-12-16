@@ -1,43 +1,45 @@
 // 浏览器内置翻译（Chrome 138+ / Edge 148+ 桌面版的 Translator 与 LanguageDetector API）：只在模型翻译失败时兜底，
-// 在本机运行、不经服务端，也不写入译文缓存。浏览器不支持、语言对不可用，或语言包需要下载而当前没有
-// 用户手势时抛错，由调用方显示原来的失败原因。
+// 在本机运行、不经服务端，也不写入译文缓存。无法识别或不支持的块留给用户重试。
 import { AUTO_SOURCE, builtinLanguage } from './languages.js'
 
 const api = name => globalThis[name]
 
-async function detect(sample) {
-  const LanguageDetector = api('LanguageDetector')
-  if (!LanguageDetector) throw new Error('language detection unavailable')
-  const detector = await LanguageDetector.create()
-  try {
-    const [best] = await detector.detect(sample)
-    if (!best || best.detectedLanguage === 'und') throw new Error('language not detected')
-    return best.detectedLanguage
-  } finally {
-    detector.destroy?.()
-  }
-}
-
 /**
  * @param {string[]} texts
- * @param {{ source: string, target: string, signal?: AbortSignal }} options source 为 'auto' 时先识别语言
- * @returns {Promise<string[]>}
+ * @param {{ source: string, target: string, signal?: AbortSignal }} options source 为 'auto' 时逐块识别语言
+ * @returns {Promise<Array<string|null>>}
  */
 export async function builtinTranslate(texts, { source, target, signal }) {
   const Translator = api('Translator')
   if (!Translator) throw new Error('built-in translation unavailable')
-  const from = source === AUTO_SOURCE ? await detect(texts.join('\n').slice(0, 2000)) : builtinLanguage(source)
+  const detector = source === AUTO_SOURCE ? await api('LanguageDetector')?.create({ signal }) : null
+  if (source === AUTO_SOURCE && !detector) throw new Error('language detection unavailable')
   const to = builtinLanguage(target)
-  if (from === to) return [...texts]
-  if (await Translator.availability({ sourceLanguage: from, targetLanguage: to }) === 'unavailable') {
-    throw new Error('language pair unavailable')
-  }
-  const translator = await Translator.create({ sourceLanguage: from, targetLanguage: to, signal })
+  const pairs = new Map()
+  const result = []
   try {
-    const result = []
-    for (const text of texts) result.push(await translator.translate(text, { signal }))
+    for (const text of texts) {
+      signal?.throwIfAborted()
+      const from = detector ? (await detector.detect(text, { signal }))[0]?.detectedLanguage : builtinLanguage(source)
+      if (!from || from === 'und') {
+        result.push(null)
+        continue
+      }
+      if (from === to) {
+        result.push(text)
+        continue
+      }
+      if (!pairs.has(from)) {
+        const options = { sourceLanguage: from, targetLanguage: to }
+        const available = await Translator.availability(options) !== 'unavailable'
+        pairs.set(from, available ? await Translator.create({ ...options, signal }) : null)
+      }
+      const translator = pairs.get(from)
+      result.push(translator ? await translator.translate(text, { signal }) : null)
+    }
     return result
   } finally {
-    translator.destroy?.()
+    detector?.destroy?.()
+    for (const translator of pairs.values()) translator?.destroy?.()
   }
 }

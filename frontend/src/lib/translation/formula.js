@@ -19,14 +19,12 @@ const FUNCTIONS = new Set([
  * 避免把 Windows 路径（\Users、\Documents）或转义字符当成公式。
  */
 const TEX_COMMANDS = new Set([
-  'frac', 'dfrac', 'tfrac', 'binom', 'sqrt', 'sum', 'prod', 'int', 'iint', 'iiint', 'oint', 'lim', 'limsup', 'liminf',
+  'sum', 'prod', 'int', 'iint', 'iiint', 'oint', 'lim', 'limsup', 'liminf',
   'left', 'right', 'cdot', 'times', 'div', 'pm', 'mp', 'le', 'leq', 'ge', 'geq', 'ne', 'neq', 'approx', 'equiv', 'sim',
   'simeq', 'propto', 'infty', 'partial', 'nabla', 'forall', 'exists', 'neg', 'land', 'lor', 'mid', 'nmid', 'in', 'notin',
   'ni', 'subset', 'supset', 'subseteq', 'supseteq', 'cup', 'cap', 'setminus', 'emptyset', 'to', 'rightarrow', 'leftarrow',
   'leftrightarrow', 'Rightarrow', 'Leftarrow', 'mapsto', 'because', 'therefore', 'angle', 'triangle', 'parallel', 'perp',
-  'operatorname', 'mathrm', 'mathbf', 'mathit', 'mathcal', 'mathbb', 'mathsf', 'mathtt', 'mathfrak', 'vec', 'hat', 'bar',
-  'dot', 'ddot', 'tilde', 'overline', 'underline', 'overbrace', 'underbrace', 'text', 'textbf', 'textit', 'textrm', 'ce', 'pu',
-  'begin', 'end', 'quad', 'qquad', 'hspace', 'space', 'ldots', 'cdots', 'vdots', 'ddots', 'over', 'brack',
+  'quad', 'qquad', 'space', 'ldots', 'cdots', 'vdots', 'ddots', 'over', 'brack',
   'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'varepsilon', 'zeta', 'eta', 'theta', 'vartheta', 'iota', 'kappa', 'lambda',
   'mu', 'nu', 'xi', 'omicron', 'pi', 'varpi', 'rho', 'varrho', 'sigma', 'varsigma', 'tau', 'upsilon', 'phi', 'varphi',
   'chi', 'psi', 'omega', 'Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega',
@@ -68,11 +66,37 @@ function closingDollar(source, from) {
   for (let at = from; at < source.length; at++) {
     if (source[at] === '\n') return -1
     if (source[at] !== '$' || !unescaped(source, at)) continue
-    if (source[at + 1] === '$') return -1
-    if (/\s/.test(source[at - 1] ?? '')) continue
-    if (/\d/.test(source[at + 1] ?? '')) continue
+    // The first unescaped dollar must close this span or start a new candidate (e.g. $5 ... $x$).
+    if (source[at + 1] === '$' || /\s/.test(source[at - 1]) || /\d/.test(source[at + 1])) return -1
     if (!mathSource(source.slice(from, at))) return -1
     return at
+  }
+  return -1
+}
+
+const TWO_ARGUMENTS = new Set(['frac', 'dfrac', 'tfrac', 'cfrac', 'binom', 'overset', 'underset'])
+const OPTIONAL_ARGUMENT = new Set(['sqrt', 'cfrac', 'xrightarrow', 'xleftarrow'])
+const ONE_ARGUMENT = new Set([
+  'sqrt', 'xrightarrow', 'xleftarrow', 'operatorname', 'mathrm', 'mathbf', 'mathit', 'mathcal', 'mathbb', 'mathsf', 'mathtt', 'mathfrak', 'vec',
+  'hat', 'bar', 'dot', 'ddot', 'tilde', 'overline', 'underline', 'overbrace', 'underbrace', 'text', 'textbf',
+  'textit', 'textrm', 'ce', 'pu', 'begin', 'end', 'hspace',
+])
+
+function skipSpace(source, index) {
+  while (/\s/.test(source[index])) index++
+  return index
+}
+
+/** Square brackets in a braced group or escaped with a backslash do not close an optional argument. */
+function optionalArgumentEnd(source, start) {
+  for (let index = start + 1; index < source.length; index++) {
+    if (source[index] === '\\') index++
+    else if (source[index] === ']') return index + 1
+    else if (source[index] === '{') {
+      const end = balanced(source, index)
+      if (end < 0) break
+      index = end - 1
+    }
   }
   return -1
 }
@@ -83,17 +107,26 @@ function texCommand(source, start) {
   if (!match) return 0
   const name = match[1]
   let cursor = start + match[0].length
+  const required = TWO_ARGUMENTS.has(name) ? 2 : ONE_ARGUMENT.has(name) ? 1 : 0
   let groups = 0
   for (;;) {
-    if (source[cursor] === '{') {
-      const end = balanced(source, cursor)
+    let next = skipSpace(source, cursor)
+    if (!groups && source[next] === '[' && OPTIONAL_ARGUMENT.has(name)) {
+      const end = optionalArgumentEnd(source, next)
+      if (end < 0) break
+      next = skipSpace(source, end)
+      if (source[next] !== '{') break
+    }
+    // Only known commands can take whitespace-separated arguments. Do not swallow a following prose group.
+    if (source[next] === '{' && (groups < required || (!required && next === cursor))) {
+      const end = balanced(source, next)
       if (end < 0) break
       cursor = end
       groups++
       continue
     }
-    if (source[cursor] === '^' || source[cursor] === '_') {
-      const next = cursor + 1
+    if (source[next] === '^' || source[next] === '_') {
+      next = skipSpace(source, next + 1)
       if (source[next] === '{') {
         const end = balanced(source, next)
         if (end < 0) break
@@ -110,7 +143,7 @@ function texCommand(source, start) {
     }
     break
   }
-  if (!TEX_COMMANDS.has(name) && groups === 0) return 0
+  if (!required && !TEX_COMMANDS.has(name) && groups === 0) return 0
   return cursor
 }
 

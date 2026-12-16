@@ -42,7 +42,10 @@
   box-shadow: 0 8px 24px var(--nw-shadow, rgba(15, 23, 42, 0.10));
   font-size: 15px;
 }
-.office-md > section.md-unit { display: flow-root; }
+/* Both preview columns use the same natural width before the frame transform. The right column may have less
+   remaining inline space; it must not wrap at the frame's shrink-to-fit width. */
+.office-md.markdown { max-width: none; }
+.office-md > section.md-unit { display: flow-root; box-sizing: content-box; }
 .office-md img { max-width: 100%; }
 .office-md video { display: block; max-width: 100%; margin: 0.6em 0; border-radius: 6px; }
 .office-md audio { display: block; width: 100%; margin: 0.6em 0; }

@@ -61,6 +61,10 @@ onMounted(() => {
   // Late web fonts and images change page heights after the first render.
   observer = new ResizeObserver(() => measure())
   observer.observe(props.office.container)
+  if (props.office.kind === 'md') {
+    // Adjacent sections can gain and lose the same amount of height without resizing the document itself.
+    for (const page of props.office.pages) observer.observe(page, { box: 'border-box' })
+  }
   emit('rendered')
   void props.office.setTheme(palette.value)
 })

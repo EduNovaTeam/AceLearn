@@ -33,9 +33,15 @@ function joinText(left, right) {
  */
 function lines(items, viewport) {
   const result = []
+  // PDF.js reports item.width in user space; the viewport includes the document's /UserUnit.
+  const widthScale = Math.hypot(viewport.transform[0], viewport.transform[1])
   let line = null, ended = true
   for (const item of items) {
     if (typeof item?.str !== 'string') continue
+    if (item.dir === 'ttb') {
+      ended = true
+      continue
+    }
     const text = item.str
     if (!text.trim()) {
       if (line && text) line.text += ' '
@@ -49,7 +55,7 @@ function lines(items, viewport) {
       ended = true
       continue
     }
-    const left = tx[4], baseline = tx[5], right = left + Math.max(0, Number(item.width) || 0)
+    const left = tx[4], baseline = tx[5], right = left + Math.max(0, Number(item.width) || 0) * widthScale
     const sameLine = line && !ended && Math.abs(baseline - line.baseline) < Math.max(size, line.size) * 0.5
       && left >= line.right - line.size * 0.5 && left - line.right < Math.max(size, line.size) * 3
     if (sameLine) {
@@ -84,7 +90,7 @@ function continues(block, line) {
 /**
  * @typedef {{ text: string, x: number, y: number, width: number, height: number, size: number,
  *   align: 'left'|'center' }} PdfBlock 位置与大小为页面宽高的比例，size 为字号 / 页宽
- * @param {Array<{ str?: string, transform?: number[], width?: number, hasEOL?: boolean }>} items getTextContent().items
+ * @param {Array<{ str?: string, dir?: string, transform?: number[], width?: number, hasEOL?: boolean }>} items getTextContent().items
  * @param {{ width: number, height: number, transform: number[] }} viewport scale 1 的视口
  * @returns {PdfBlock[]}
  */

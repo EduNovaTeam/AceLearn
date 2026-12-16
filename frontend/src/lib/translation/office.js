@@ -1,5 +1,5 @@
 // PPT / Word / Markdown 的译文视图：把已渲染的课件 DOM 复制一份，在副本里逐段换成译文（沿用段落的字体、颜色、对齐与项目符号；
-// 原件不动——讲解与提问用的页面文字、截图仍取自原件。副本的页面是独立的引用来源（data-quote-layer="translation"）。
+// 原件内容不动——讲解与提问用的页面文字、截图仍取自原件。副本的页面是独立的引用来源（data-quote-layer="translation"）。
 import { shrinkToFit } from './fit.js'
 import { MarkdownTranslation } from './markdown.js'
 import { themeOfficePages } from '../documents/office-theme.js'
@@ -56,11 +56,52 @@ function copyCanvases(source, target) {
   })
 }
 
+/** Keep each Markdown row as tall as its taller side (including late fonts, images and expanded callouts).
+ * Only pad the shorter side: observing the natural content box excludes this padding, so rows can also shrink. */
+function alignSections(sources, copies) {
+  const rows = new Map()
+  const pending = new Set()
+  let frame = null
+  const observer = new ResizeObserver(entries => {
+    for (const { target, contentRect } of entries) {
+      const row = rows.get(target)
+      if (target === row.source) row.originalHeight = contentRect.height
+      else row.copyHeight = contentRect.height
+      pending.add(row)
+    }
+    if (frame !== null) return
+    // The source frame observes border boxes for focus and hit testing. Write outside the observer delivery loop.
+    frame = requestAnimationFrame(() => {
+      frame = null
+      for (const { source, copy, originalHeight, copyHeight } of pending) {
+        const extra = copyHeight - originalHeight
+        source.style.paddingBottom = extra > 0 ? `${extra}px` : ''
+        copy.style.paddingBottom = extra < 0 ? `${-extra}px` : ''
+      }
+      pending.clear()
+    })
+  })
+  sources.forEach((source, index) => {
+    const copy = copies[index]
+    const row = { source, copy, originalHeight: 0, copyHeight: 0 }
+    rows.set(source, row)
+    rows.set(copy, row)
+    observer.observe(source)
+    observer.observe(copy)
+  })
+  return () => {
+    observer.disconnect()
+    if (frame !== null) cancelAnimationFrame(frame)
+    for (const section of rows.keys()) section.style.paddingBottom = ''
+  }
+}
+
 export class OfficeTranslation {
-  /** @param {import('../documents/office.js').OfficeDocument} office */
+  /** @param {import('../documents/office.js').OfficeDocument | import('../documents/markdown.js').MarkdownDocument} office */
   constructor(office) {
     this.office = office
-    this.container = office.container.cloneNode(true)
+    this.container = office.kind === 'md' ? office.cloneForTranslation() : office.container.cloneNode(true)
+    this.stopAligning = null
     this.container.classList.add('office-translation')
     this.container.style.transform = ''
     copyCanvases(office.container, this.container)
@@ -123,11 +164,15 @@ export class OfficeTranslation {
   fit(pageNumber) {
     const indexes = this.translated.get(pageNumber)
     if (!indexes?.size) return
-    // Markdown 的节随内容自然增高；整节按原文高度收缩一次，译文列不会因为变高而与下一节错位。
+    // Fit the natural content, not the row's alignment padding. If it still overflows at the minimum font
+    // size, alignSections grows the original's row too. Relative Markdown typography scales with the section.
     if (this.markdown) {
       const source = this.office.page(pageNumber), target = this.pages[pageNumber - 1]
-      if (!source || !target) return
-      shrinkToFit({ measure: () => target.offsetHeight, limit: source.offsetHeight, apply: scale => scaleFonts(target, scale) })
+      shrinkToFit({
+        measure: () => parseFloat(getComputedStyle(target).height),
+        limit: parseFloat(getComputedStyle(source).height),
+        apply: scale => { target.style.fontSize = scale === 1 ? '' : `${scale}em` },
+      })
       return
     }
     if (this.protectedText) {
@@ -143,12 +188,21 @@ export class OfficeTranslation {
     })
   }
 
-  fitAll() {
+  attach(frame) {
+    this.container.style.transform = 'scale(var(--office-scale))'
+    frame.append(this.container)
     for (const pageNumber of this.translated.keys()) this.fit(pageNumber)
+    if (this.markdown) this.stopAligning = alignSections(this.office.pages, this.pages)
+  }
+
+  detach() {
+    this.stopAligning?.()
+    this.stopAligning = null
+    this.container.remove()
   }
 
   destroy() {
-    this.container.remove()
+    this.detach()
     this.translated.clear()
   }
 }
