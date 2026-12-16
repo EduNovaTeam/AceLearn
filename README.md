@@ -100,7 +100,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - The translate button at the bottom-right of the preview translates the courseware in place; click it again to hide the translation. Hovering over it opens the options: **Show original**, **Source language** (detect automatically or one of 20 languages) and **Translate to** (the system language or a chosen one)
 - With **Show original** on, the preview shows two columns, the original on the left and the translation on the right; with it off, the translation takes the place of the original text
 - PDF translations are drawn over the page in the surrounding colours; PowerPoint, Word and Markdown translations replace the text in a copy of the rendered pages or sections, keeping fonts, colours, bullets and heading anchors. Markdown headings, compact and nested lists, table cells, quotes and body text are all translated; code, formulas, images and link targets stay in place. Text inside images is not translated, and the button is disabled for files without enough text
-- Only the visible pages and two pages on either side are translated, at most two at a time. Translations are cached per page and target language, so reopening a page does not call the model again
+- Only visible pages and up to two on each side are translated, at most two at a time. The cache matches the source text, source language and target language. With automatic detection, a passage written entirely in Han characters can still be sent for translation: it may be Traditional Chinese or Japanese.
 - Validated batches are saved immediately. If a later batch fails or is interrupted, retry translates only unfinished blocks and keeps completed translations visible. Missing or invalid model output is not cached as a successful copy of the original. Browser fallback only handles unfinished blocks and remains in memory, not the database.
 - Structured formulas (KaTeX / MathML) and explicit LaTeX stay unchanged while surrounding prose is translated. **Settings → Reading → Skip formulas when translating** is on by default and additionally skips high-confidence formula-only text, never entire paragraphs containing explanatory prose. An explicitly saved off setting is retained.
 - Translated text can be quoted like the original
@@ -128,7 +128,7 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - From your questions AceLearn gradually records who you are — background, goals, preferences (the profile) — and what you are working on (memory notes)
 - Explanations and answers take the relevant memory into account; while answering a question the model can also save or look up memory directly
 - In **Settings → Learning memory**, the learner profile and memory snippets fold independently. Folding does not delete data or change the memory and personalization switches.
-- Settings → Memory lists the profile entries and memory notes: edit, disable, restore or roll back an entry, inspect or unlink its evidence, delete a note
+- Settings → Memory lists profile entries and memory notes. You can edit, disable, restore or roll back an entry, inspect or unlink evidence and delete notes. Automatic consolidation respects your edits and disabled preferences.
 - Recording and using memory are two separate switches (see [Capability switches](#capability-switches))
 
 ### Interface
@@ -225,7 +225,7 @@ Settings → Model holds a **Default model** and any number of additional models
 | --- | --- |
 | API base URL | Prefix of the OpenAI-compatible API, usually ending in `/v1` (not the full `/chat/completions`) |
 | API key | Hidden as dots; the eye icon reveals it |
-| Model | Model id sent to the endpoint |
+| Model | Exact model ID sent to the endpoint, including any required namespace such as `Qwen/` |
 | Context window | Token budget used for history and compaction |
 | Reasoning effort | Optional; `none` disables thinking, other levels are sent as the model supports them |
 | Supports image input | On by default; turn off for text-only models |
@@ -256,11 +256,11 @@ Under **Feature models**, each feature can pick a model from a dropdown. Every f
 
 Each model call counts as one round and can request multiple tools. The last round is reserved for the answer, but the model can finish earlier. At 1, nearby page text is included directly and no tools are offered. Changes apply to the next question, not to **Explain this page** or continuations of truncated answers.
 
-**Explain this page** always uses 5 pages on each side. Screenshots are sent as images; some model APIs limit the number of images per request.
+**Explain this page** considers up to five pages on each side. Current-page material and your screenshots take priority; nearby text and images are included only as the input budget allows. Some model APIs also limit the number of images per request.
 
 For questions, **Courseware image range** controls neighboring-page screenshots: 0 / 0 adds none. Only pages actively requested through `read_pages` and inside this range are rendered and sent as images alongside their text. Each side is clamped to its courseware-context limit, including when that limit is reduced. Models without image input and Markdown courseware keep text-only page reads; explicit question screenshots are a separate setting.
 
-When a single answer is cut off by the model's output budget (`max_tokens` reached, `finish_reason` is `length`), the app does not leave it half-written: it first compacts the history with the "Context compaction" model, then sends the text written so far back as context and asks the model to continue from where it stopped, up to two continuations by default (`CHAT_OUTPUT_CONTINUATIONS`, 0 disables it). If the continuation is cut off again the answer ends there, is marked "stopped", and keeps the text it has.
+When a model hits its output limit (`finish_reason: length`), AceLearn can continue the same answer or explanation. It compacts older turns if enabled and checks that the partial text fits before continuing. The default limit is two continuations (`CHAT_OUTPUT_CONTINUATIONS`; set to 0 to disable). If the limit or context window prevents completion, the partial text is kept. A question is marked **Stopped**; an incomplete explanation does not replace the last complete one.
 
 ### Reading
 
@@ -304,7 +304,7 @@ When on, the model can search the web for material outside the courseware while 
 - Courseware, sessions, explanations and messages (with the model's reasoning), screenshots, learning memory and settings (including API keys) stay in the local data directory. API keys are stored in plain text in the local database and shown in Settings only on request.
 - Data leaves your computer only when you click **Explain this page**, send a question or turn on translation: the page text, page screenshot, the screenshots attached to the question, conversation history and relevant learning memory go to the model endpoint you configured, and translation sends only the text of the pages it translates. While recording learning memory is on, accumulated conversations are also sent in the background to the models chosen for memory extraction and consolidation.
 - The app's local server listens on the loopback address (127.0.0.1) only and rejects requests from other web pages.
-- At startup the desktop app checks official AceLearn releases on GitHub; the request contains no courseware, messages, settings or API keys (GitHub sees your IP address). Windows NSIS installations read release metadata and offer an update dialog; only **Update version** authorizes downloading the installer from GitHub and applying it. Other packages link to the release page from the new-session page. Failed startup checks stay silent; dismissing a prompt never schedules an installation on exit.
+- At startup the desktop app checks official AceLearn releases on GitHub; the request contains no courseware, messages, settings, API keys or persistent installation identifier (GitHub sees your IP address). Windows NSIS installations read release metadata and offer an update dialog; only **Update version** authorizes downloading the installer from GitHub and applying it. Other packages link to the release page from the new-session page. Failed startup checks stay silent; dismissing the prompt lasts until the next launch, even across window reloads, and never schedules installation on exit.
 - With web search on, the model may search while answering a question: each search sends only the query the model writes (which may contain words from your question or the courseware) and your API key to the chosen service (Bocha `api.bocha.cn`, Tavily `api.tavily.com`, Brave `api.search.brave.com`, Exa `api.exa.ai`, DeepSeek `api.deepseek.com`). Courseware files, page images and screenshots are never sent, and result pages are never opened or downloaded.
 
 ## Notes
