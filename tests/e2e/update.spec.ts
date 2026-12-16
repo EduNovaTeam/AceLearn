@@ -156,6 +156,29 @@ const pushUpdate = (page: Page, state: Omit<InstallUpdateState, 'revision'>) => 
   bridged.__installedUpdate.emit(next);
 }, state);
 
+for (const phase of ['offer', 'download', 'install'] as const) {
+  test(`NSIS ignores the fading ${phase} action after dismissing the update`, async ({ page }) => {
+    await installedUpdateBridge(page);
+    await page.goto('/');
+    await expect(page.getByTestId('update-start')).toBeVisible();
+    if (phase !== 'offer') await pushUpdate(page, { status: 'error', error: phase });
+    const action = page.getByTestId(phase === 'offer' ? 'update-start' : 'update-retry');
+    await expect(action).toBeEnabled();
+    // Keep both clicks in the same animation frame; locator.click() would wait for a stable button.
+    const duringLeave = await action.evaluate(async button => {
+      const later = document.querySelector<HTMLElement>('[data-testid="update-later"]')!;
+      later.click();
+      await Promise.resolve();
+      const fading = button.isConnected && !!button.closest('.app-modal-fade-leave-active');
+      (button as HTMLElement).click();
+      return fading;
+    });
+    expect(duringLeave).toBe(true);
+    await expect(page.getByTestId('update-dialog')).toHaveCount(0);
+    expect(await updateCalls(page)).toEqual([]);
+  });
+}
+
 test('NSIS offers an update globally; later downloads nothing and suppresses the legacy notice', async ({ page }) => {
   await installedUpdateBridge(page);
   await page.goto('/');

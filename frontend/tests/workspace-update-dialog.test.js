@@ -92,6 +92,79 @@ it('offers the update, and 稍后提醒 only dismisses this run without download
   expect(reloaded.wrapper.find('[data-testid="update-dialog"]').exists()).toBe(false)
 })
 
+it.each([
+  ['offer', { status: 'available' }, 'update-start'],
+  ['download error', { status: 'error', error: 'download' }, 'update-retry'],
+  ['installer error', { status: 'error', error: 'install' }, 'update-retry'],
+])('ignores retained %s controls before and after Later acknowledgement', async (_, state, button) => {
+  const bridge = createBridge({ revision: 1, version: '9.9.9', ...state })
+  const ack = Promise.withResolvers()
+  vi.spyOn(bridge, 'dismissUpdate').mockImplementationOnce(async () => {
+    await ack.promise
+    bridge.emit({ status: 'dismissed' })
+  })
+  const { wrapper, prepare, resume } = mountDialog(bridge)
+  await flushPromises()
+  const action = wrapper.get(`[data-testid="${button}"]`).element
+  wrapper.get('[data-testid="update-later"]').element.click()
+  // Dispatch in the same tick, before Vue tears down the stub. Chrome covers actual CSS leave timing.
+  expect(action.isConnected).toBe(true)
+  action.click()
+  ack.resolve()
+  await ack.promise
+  await nextTick()
+  expect(bridge.dismissUpdate).toHaveBeenCalledTimes(1)
+  action.click()
+  await flushPromises()
+  expect(prepare).not.toHaveBeenCalled()
+  expect(resume).not.toHaveBeenCalled()
+  expect(bridge.calls).toEqual([])
+})
+
+it('ignores retained controls after unmount without acquiring or releasing an unrelated lock', async () => {
+  const bridge = createBridge({ revision: 1, status: 'available', version: '9.9.9' })
+  const dismiss = vi.spyOn(bridge, 'dismissUpdate')
+  const { wrapper, prepare, resume } = mountDialog(bridge)
+  await flushPromises()
+  const start = wrapper.get('[data-testid="update-start"]').element
+  bridge.emit({ status: 'error', error: 'install' })
+  await nextTick()
+  const retry = wrapper.get('[data-testid="update-retry"]').element
+  const later = wrapper.get('[data-testid="update-later"]').element
+  wrapper.unmount()
+  mounted.splice(mounted.indexOf(wrapper), 1)
+  start.click()
+  retry.click()
+  later.click()
+  await flushPromises()
+  expect(dismiss).not.toHaveBeenCalled()
+  expect(prepare).not.toHaveBeenCalled()
+  expect(resume).not.toHaveBeenCalled()
+  expect(bridge.calls).toEqual([])
+})
+
+it.each(['unmount', 'dismissed', 'rejected'])('releases an acquired checkpoint exactly once on %s while waiting for the installer', async reason => {
+  const bridge = createBridge({ revision: 2, status: 'downloaded', version: '9.9.9' })
+  const launch = Promise.withResolvers()
+  const install = vi.spyOn(bridge, 'installUpdate').mockReturnValueOnce(launch.promise)
+  const { wrapper, prepare, resume } = mountDialog(bridge)
+  await flushPromises()
+  expect(prepare).toHaveBeenCalledTimes(1)
+  expect(install).toHaveBeenCalledTimes(1)
+  expect(resume).not.toHaveBeenCalled()
+  if (reason === 'unmount') {
+    wrapper.unmount()
+    mounted.splice(mounted.indexOf(wrapper), 1)
+  } else if (reason === 'dismissed') bridge.emit({ status: 'dismissed' })
+  launch.reject(new Error('Update dismissed.'))
+  await flushPromises()
+  expect(resume).toHaveBeenCalledTimes(1)
+  if (reason === 'rejected') bridge.emit({ status: 'dismissed' })
+  await nextTick()
+  expect(resume).toHaveBeenCalledTimes(1)
+  expect(document.querySelector('[data-testid="update-dialog"]')).toBeNull()
+})
+
 it('does not replay a verified download after a failed save, Later and a renderer reload', async () => {
   const bridge = createBridge({ revision: 2, status: 'downloaded', version: '9.9.9' })
   const { wrapper, resume } = mountDialog(bridge, { prepare: async () => { throw new Error('save failed') } })

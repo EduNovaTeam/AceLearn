@@ -162,6 +162,7 @@ export class InstalledUpdateService {
 
   download(): Promise<void> {
     const updater = this.updater;
+    if (this.state.status === 'dismissed') return Promise.reject(new Error('Update dismissed.'));
     if (!updater) return Promise.resolve();
     if (this.downloadPromise) return this.downloadPromise;
     if (this.state.status !== 'available' && !(this.state.status === 'error' && this.state.error === 'download')) {
@@ -183,6 +184,8 @@ export class InstalledUpdateService {
 
   async install(): Promise<void> {
     const updater = this.updater;
+    // A successful IPC reply keeps the reader locked until quit. A stale request must release it instead.
+    if (this.state.status === 'dismissed') throw new Error('Update dismissed.');
     if (!updater || this.installing) return;
     if (this.state.status !== 'downloaded' && !(this.state.status === 'error' && this.state.error === 'install')) return;
     this.installing = true;

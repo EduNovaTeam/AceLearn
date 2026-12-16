@@ -139,8 +139,9 @@ describe('installed update lifecycle', () => {
     expect(service.getState()).toMatchObject({ status: 'dismissed', revision: previous.revision + 1 });
     expect(states.at(-1)).toEqual(service.getState());
     expect(await service.check()).toBeNull();
-    await service.download();
-    await service.install();
+    await expect(service.download()).rejects.toThrow('Update dismissed.');
+    await expect(service.install()).rejects.toThrow('Update dismissed.');
+    expect(service.getState()).toMatchObject({ status: 'dismissed', revision: previous.revision + 1 });
     expect(updater.checkForUpdates).toHaveBeenCalledTimes(1);
     expect(updater.downloadUpdate).toHaveBeenCalledTimes(stage === 'offer' ? 0 : 1);
     expect(updater.quitAndInstall).toHaveBeenCalledTimes(stage === 'install failed' ? 1 : 0);

@@ -97,7 +97,7 @@ function accept(next) {
     failure.value = next.status === 'error' ? { kind: next.error } : null
     stage.value = ''
     release()
-  } else if (next.status === 'downloaded' && !dismissed.value && !failure.value && !installing.value && stage.value !== 'installing') {
+  } else if (next.status === 'downloaded' && !failure.value) {
     void beginInstall()
   }
 }
@@ -119,14 +119,15 @@ onBeforeUnmount(() => {
   release()
 })
 
+// The modal keeps its old buttons alive during the leave transition. Check the live phase on every action.
 async function later() {
-  if (working.value || dismissed.value) return
+  if (disposed || dismissed.value || working.value || (phase.value !== 'offer' && !failure.value)) return
   dismissed.value = true
   if (!await dismissUpdate() && !disposed && state.value?.status !== 'dismissed') dismissed.value = false
 }
 
 async function startDownload() {
-  if (working.value) return
+  if (disposed || dismissed.value || working.value || (phase.value !== 'offer' && failure.value?.kind !== 'download')) return
   const attempt = ++operation
   downloading.value = true
   failure.value = null
@@ -144,7 +145,7 @@ async function startDownload() {
 }
 
 async function beginInstall() {
-  if (installing.value) return
+  if (disposed || dismissed.value || installing.value || stage.value === 'installing') return
   const attempt = ++operation
   installing.value = true
   failure.value = null
@@ -173,7 +174,8 @@ async function beginInstall() {
 }
 
 function retry() {
-  if (failure.value?.kind === 'download') void startDownload()
+  if (disposed || dismissed.value || working.value || !failure.value) return
+  if (failure.value.kind === 'download') void startDownload()
   else void beginInstall()
 }
 </script>
