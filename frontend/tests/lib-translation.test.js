@@ -1,3 +1,4 @@
+import { webcrypto } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import {
   systemLanguage, enoughText, matchLanguage, needsTranslation, targetLanguage, translationSettings,
@@ -405,6 +406,64 @@ describe('Markdown translation copy', () => {
 })
 
 describe('browser translation fallback', () => {
+  it('keeps before and after successes when detection, availability, creation or one translation rejects', async () => {
+    const detector = {
+      async detect(text) {
+        if (text === 'unknown') throw new Error('detection failed')
+        return [{ detectedLanguage: text.split(':')[0] }]
+      },
+      destroy: vi.fn(),
+    }
+    const pair = {
+      async translate(text) {
+        if (text === 'fr:bad') throw new Error('untranslatable block')
+        return text === 'fr:bonjour' ? 'hello' : 'thanks'
+      },
+      destroy: vi.fn(),
+    }
+    const create = vi.fn(async ({ sourceLanguage }) => {
+      if (sourceLanguage === 'de') throw new Error('language pack download failed')
+      return pair
+    })
+    vi.stubGlobal('LanguageDetector', { create: async () => detector })
+    vi.stubGlobal('Translator', {
+      async availability({ sourceLanguage }) {
+        if (sourceLanguage === 'it') throw new Error('language pair unavailable')
+        return 'available'
+      },
+      create,
+    })
+    try {
+      const result = await builtinTranslate(['fr:bonjour', 'unknown', 'it:ciao', 'de:hallo', 'de:danke', 'fr:bad', 'fr:merci'],
+        { source: 'auto', target: 'en' })
+      expect(result).toEqual(['hello', null, null, null, null, null, 'thanks'])
+      expect(create).toHaveBeenCalledTimes(2)
+      expect(pair.destroy).toHaveBeenCalledOnce()
+      expect(detector.destroy).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('propagates the original cancellation reason even on the last block and releases the language pair', async () => {
+    const controller = new AbortController()
+    const reason = new Error('closed lesson')
+    const pair = {
+      async translate() {
+        controller.abort(reason)
+        throw new Error('translator interrupted')
+      },
+      destroy: vi.fn(),
+    }
+    vi.stubGlobal('Translator', { availability: async () => 'available', create: async () => pair })
+    try {
+      await expect(builtinTranslate(['Bonjour'], { source: 'fr', target: 'en', signal: controller.signal })).rejects.toBe(reason)
+      expect(pair.destroy).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('detects each missing block, reuses a language pair and leaves unidentified or unavailable blocks retryable', async () => {
     const english = 'English text '.repeat(180)
     const languages = new Map([[english, 'en'], ['Bonjour', 'fr'], ['Inconnu', 'und'], ['Merci', 'fr'], ['Hola', 'es']])
@@ -462,6 +521,79 @@ const spacedPage = page => [
 ]
 
 describe('PreviewTranslator', () => {
+  it.each(['pptx', 'docx', 'md'])('reverts browser text and fitted fonts on a model-confirmed original in %s, without losing other translations', async kind => {
+    const container = document.createElement('div')
+    const heading = kind === 'pptx'
+      ? '<span style="margin-right: 10px">●</span><strong>First  </strong><em>heading</em>'
+      : `<strong>First  heading</strong>${kind === 'md' ? '<code>fixed</code>' : '<math><mi>x</mi></math>'}`
+    container.innerHTML = `<section class="md-unit"><p>${heading}</p><p>Second paragraph to translate</p></section>`
+    const page = container.firstElementChild
+    if (kind !== 'pptx') page.querySelector('strong').firstChild.splitText(7)
+    const source = kind === 'md' ? page : page.firstElementChild
+    source.style.setProperty('font-size', '20px', 'important')
+    source.style.height = '20px'
+    source.querySelector('strong').style.color = 'red'
+    document.body.append(container)
+    const office = kind === 'md' ? new MarkdownDocument(container, [{ start: 0, end: 1 }], [page.textContent]) : {
+      kind, container, pageCount: 1, page: () => page, pagesOf: root => [root.firstElementChild], pageText: () => page.textContent,
+    }
+    const translate = vi.fn().mockResolvedValueOnce({ complete: false, blocks: [] }).mockResolvedValueOnce({
+      complete: true, blocks: [
+        { id: 'b0', status: 'unchanged', text: 'First heading' },
+        { id: 'b1', status: 'translated', text: '第二段' },
+      ],
+    })
+    const fallback = vi.fn(async () => ['浏览器首次译文', null])
+    const instance = new PreviewTranslator({ sessionId: 'lesson', document: { kind, office }, translate, fallback })
+    try {
+      instance.configure({ source: 'en', target: 'zh-Hans' })
+      await instance.check()
+      instance.setEnabled(true)
+      const view = instance.getSnapshot().view
+      view.attach(document.body)
+      const copy = view.pages[0], first = copy.firstElementChild
+      const target = kind === 'md' ? copy : first
+      const strong = first.querySelector('strong')
+      const originalNodes = [...strong.childNodes].map(node => node.data)
+      // jsdom has no layout: the browser result overflows, while source and accepted result fit.
+      if (kind === 'md') target.style.height = '120px'
+      else {
+        Object.defineProperty(source, 'offsetHeight', { value: 20 })
+        Object.defineProperty(target, 'offsetHeight', { get: () => strong.textContent.includes('浏览器') ? 120 : 20 })
+      }
+      instance.request([1])
+      await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('error'))
+      expect(fallback.mock.calls[0][0]).toEqual(['First heading', 'Second paragraph to translate'])
+      expect(strong.textContent).toBe('浏览器首次译文')
+      expect(parseFloat(target.style.fontSize)).toBeLessThan(20)
+      view.apply(1, [null, null])
+      expect(strong.textContent).toBe('浏览器首次译文')
+      if (kind === 'md') target.style.height = '20px'
+      instance.retry(1)
+      await instance.settle()
+      expect(instance.getSnapshot().pages.get(1)).toMatchObject({ status: 'done', texts: [null, '第二段'] })
+      expect(first.textContent).toBe(page.firstElementChild.textContent)
+      expect([...strong.childNodes].map(node => node.data)).toEqual(originalNodes)
+      expect(strong.style.color).toBe('red')
+      expect(strong.style.fontSize).toBe('')
+      expect(target.style.fontSize).toBe('20px')
+      expect(target.style.getPropertyPriority('font-size')).toBe('important')
+      expect(copy.lastElementChild.textContent).toBe('第二段')
+      if (kind === 'md') target.style.height = '120px'
+      view.apply(1, ['浏览器再次译文', null])
+      expect(strong.textContent).toBe('浏览器再次译文')
+      expect(parseFloat(target.style.fontSize)).toBeLessThan(20)
+      expect(copy.lastElementChild.textContent).toBe('第二段')
+      view.apply(1, [null, null], { restore: () => true })
+      expect(target.style.fontSize).toBe('20px')
+      expect(copy.textContent).toBe(page.textContent)
+      expect(view.texts(1)).toEqual(['First heading', 'Second paragraph to translate'])
+    } finally {
+      instance.destroy()
+      container.remove()
+    }
+  })
+
   it.each([['zh-Hant', '電腦與網路課程介紹'], ['ja', '情報処理技術者試験']])('translates Han-only blocks from %s into simplified Chinese', async (source, title) => {
     const { instance, translate } = translator({ items: () => [item(title, 60, 60)] })
     instance.configure({ source, target: 'zh-Hans' })
@@ -562,6 +694,39 @@ describe('PreviewTranslator', () => {
     expect(instance.getSnapshot().pages.get(3).error).toBe('翻译失败，请稍后重试。')
     instance.retry(3)
     await vi.waitFor(() => expect(instance.getSnapshot().pages.get(3)?.status).toBe('done'))
+  })
+
+  it.each([
+    ['cells', ['Input', 'Output', ...Array(10_000).fill('纯汉字')], 10_000],
+    ['characters', [...Array(75).fill('a'.repeat(4_000)), 'tail'], 75],
+  ])('translates oversized %s in bounded pieces, keeping the exact page identity and retry state', async (_kind, texts, boundary) => {
+    vi.stubGlobal('crypto', webcrypto)
+    try {
+      const { instance, translate, fallback } = translator()
+      instance.blocks = async () => texts.map(text => ({ text }))
+      translate.mockImplementationOnce(async (_id, body) => translated(body)).mockRejectedValueOnce(new Error('late failure'))
+      await instance.check()
+      instance.setEnabled(true)
+      instance.request([1])
+      await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('error'))
+      const [first, last] = translate.mock.calls.map(call => call[1])
+      expect(first.blocks).toHaveLength(boundary)
+      expect(last.blocks.map(block => block.text)).toEqual(texts.slice(boundary))
+      expect(first.fragment).toEqual({ index: 0, pageHash: expect.stringMatching(/^[a-f0-9]{64}$/) })
+      expect(last.fragment).toEqual({ index: 1, pageHash: first.fragment.pageHash })
+      expect(fallback.mock.calls[0][0]).toEqual(texts.slice(boundary))
+      expect(instance.getSnapshot().pages.get(1).texts[0]).toBe(`译:${texts[0]}`)
+      instance.retry(1)
+      await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('done'))
+      expect(translate.mock.calls.slice(2).map(call => call[1].fragment)).toEqual([first.fragment, last.fragment])
+      expect(instance.getSnapshot().pages.get(1).texts.at(-1)).toBe(`译:${texts.at(-1)}`)
+      const revised = [...texts.slice(0, -1), 'updated']
+      instance.blocks = async () => revised.map(text => ({ text }))
+      instance.request([2])
+      await vi.waitFor(() => expect(instance.getSnapshot().pages.get(2)?.status).toBe('done'))
+      expect(translate.mock.calls[4][1].fragment.pageHash).not.toBe(first.fragment.pageHash)
+      instance.destroy()
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('keeps the blocks translated before a partial failure while retrying the whole page for the server', async () => {
@@ -770,6 +935,23 @@ describe('formula protection', () => {
     expect(mathSpans(String.raw`\alpha [notes] and \sqrt[broken`).map(span => span.text)).toEqual(['\\alpha', '\\sqrt'])
   })
 
+  it('consumes bare and control-sequence arguments and only the declared environment options', () => {
+    const expressions = [
+      String.raw`\sqrt[3]x`, String.raw`\frac12`, String.raw`\frac x{y}`, String.raw`\frac{a} \beta`,
+      String.raw`\sqrt [n] \alpha_i`, String.raw`\hat θ`, String.raw`\sum_\alpha^{n}`,
+      String.raw`\begin{array}{lr}`, String.raw`\begin {array} [t] {l@{\,}r}`, String.raw`\end{array}`,
+      String.raw`\begin{alignedat}[t]{3}`, String.raw`\begin{tabular*}{10cm}[b]{cc}`,
+    ]
+    expect(mathSpans(`Use ${expressions.join(' and ')} today`).map(span => span.text)).toEqual(expressions)
+    expect(formulaSegments(String.raw`\sqrt[3]xy`)).toEqual([
+      { math: true, text: String.raw`\sqrt[3]x` }, { math: false, text: 'y' },
+    ])
+    const text = String.raw`Use \begin{matrix}{notes} and \begin{array}{lr}{more notes} before \sqrt tomorrow`
+    expect(formulaSegments(text).filter(part => !part.math).map(part => part.text)).toEqual([
+      'Use ', '{notes} and ', '{more notes} before ', ' tomorrow',
+    ])
+  })
+
   it('does not mistake currency, ordinary parentheses or unmatched delimiters for formulas', () => {
     expect(mathSpans('价格 $100 元')).toEqual([])
     expect(mathSpans('cost $5 and $10')).toEqual([])
@@ -878,6 +1060,17 @@ describe('formula-aware PreviewTranslator', () => {
     await instance.settle()
     expect(translate.mock.calls[1][1].blocks).toEqual(sent)
     expect(instance.getSnapshot().pages.get(1).texts).toEqual([`译:${first}译:${second} $x$ 译:after`])
+  })
+
+  it('keeps token arguments and array specifications out of the model request and restores their exact spacing', async () => {
+    const source = String.raw`Use \sqrt[3]x and \begin{array}{lr} today`
+    const { instance, translate } = formulaTranslator({ items: () => [item(source, 60, 60)] })
+    await instance.check()
+    instance.setEnabled(true)
+    instance.request([1])
+    await instance.settle()
+    expect(translate.mock.calls[0][1].blocks.map(block => block.text)).toEqual(['Use', 'and', 'today'])
+    expect(instance.getSnapshot().pages.get(1).texts).toEqual([String.raw`译:Use \sqrt[3]x 译:and \begin{array}{lr} 译:today`])
   })
 
   it('translates only the text of a mixed block and keeps the formula exactly where it was', async () => {

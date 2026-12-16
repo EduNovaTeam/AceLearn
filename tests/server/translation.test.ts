@@ -138,6 +138,33 @@ describe('courseware translation route', () => {
     expect(batches).toHaveLength(calls + 1);
   });
 
+  it('resumes independent fragments and invalidates the entire page when another fragment changes', async () => {
+    const { modelStub, batches } = await startStub((blocks, index) => ({
+      text: JSON.stringify({ translations: translatedBlocks(index === 1 ? blocks.slice(1) : blocks) }),
+    }));
+    configure(modelStub.url);
+    const { meta } = await upload();
+    const id = String(meta.id);
+    const parts = [blocksOf(['Input', 'Output']), [{ id: 'b2', text: '课程' }, { id: 'b3', text: '时间' }]];
+    const request = (index: number, pageHash = 'a'.repeat(64), blocks = parts[index]) =>
+      translated(id, page({ blocks, fragment: { index, pageHash } }));
+    expect((await request(1, 'invalid')).status).toBe(400);
+    expect((await request(-1, 'a'.repeat(64), parts[0])).status).toBe(400);
+    expect(await (await request(0)).json()).toMatchObject({ complete: true });
+    expect(await (await request(1)).json()).toMatchObject({ complete: false });
+    expect(await (await request(0)).json()).toMatchObject({ cached: true, blocks: translatedBlocks(parts[0]) });
+    expect(await (await request(1)).json()).toMatchObject({ complete: true, blocks: translatedBlocks(parts[1]) });
+    expect(batches).toEqual([parts[0], parts[1], [parts[1][0]]]);
+    expect(await (await request(1)).json()).toMatchObject({ cached: true });
+    expect(await (await request(0, 'b'.repeat(64))).json()).toMatchObject({ cached: false });
+    // A caller-supplied page digest cannot authorize a stale translation for different source text.
+    const changed = blocksOf(['Revised', 'Output']);
+    expect(await (await request(0, 'b'.repeat(64), changed)).json()).toMatchObject({ cached: false, blocks: translatedBlocks(changed) });
+    expect(server.db.get('SELECT COUNT(*) AS n FROM translations')).toEqual({ n: 2 });
+    server.db.run('DELETE FROM sessions WHERE id = ?', [id]);
+    expect(server.db.get('SELECT 1 FROM translations')).toBeUndefined();
+  });
+
   it('keeps a long section over 30000 characters in one cache entry while bounding each model call', async () => {
     const { modelStub, batches } = await startStub();
     configure(modelStub.url);

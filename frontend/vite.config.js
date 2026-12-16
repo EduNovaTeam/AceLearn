@@ -21,11 +21,12 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5180,
     strictPort: true,
-    // Share only the renderer-safe preference definitions with the local settings validator.
+    // Share only renderer-safe definitions with the local server.
     fs: { allow: [
       '.',
       fileURLToPath(new URL('../src/lib/shortcuts.ts', import.meta.url)),
       fileURLToPath(new URL('../src/lib/ui-font-size.ts', import.meta.url)),
+      fileURLToPath(new URL('../src/lib/translation-limits.ts', import.meta.url)),
     ] },
     proxy: {
       '/api': {

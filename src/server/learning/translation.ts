@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { modelConfiguration } from '@/lib/ai/provider';
+import { MAX_BLOCK_CHARS, MAX_TRANSLATION_BLOCKS, MAX_TRANSLATION_CHARS } from '@/lib/translation-limits';
 import { completeText } from '@/server/ai/complete';
 import type { Db } from '@/server/db';
 import { stripCodeFence } from '@/server/memory/text';
@@ -11,10 +12,6 @@ import { LearningInputError, LearningNotFoundError, SESSION_MISSING, isUuid, par
 
 export const TRANSLATION_FAILURE = '翻译失败，请稍后重试。';
 const INPUT_INVALID = '翻译内容无效。';
-/** Markdown 整节共用一次来源校验；表格单元格、公式两侧的文字与超长段落的分片各占一块。 */
-export const MAX_TRANSLATION_BLOCKS = 10_000;
-export const MAX_TRANSLATION_CHARS = 300_000;
-const MAX_BLOCK_CHARS = 4_000;
 /** 每批既限制文字量，又给密集短块的 JSON、ID 与状态留出输出预算。 */
 const CHUNK_CHARS = 3_000;
 const CHUNK_BLOCKS = 64;
@@ -24,13 +21,18 @@ const TranslationInput = z.object({
   page: z.number().int().min(1).max(10_000),
   source: z.union([z.literal('auto'), Language]),
   target: Language,
+  fragment: z.object({ index: z.number().int().nonnegative(), pageHash: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
   blocks: z.array(z.object({
     id: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
     text: z.string().trim().min(1).max(MAX_BLOCK_CHARS),
   })).min(1).max(MAX_TRANSLATION_BLOCKS),
 }).refine(input => input.blocks.reduce((total, block) => total + block.text.length, 0) <= MAX_TRANSLATION_CHARS
   && new Set(input.blocks.map(block => block.id)).size === input.blocks.length)
-  .transform(input => ({ ...input, hash: createHash('sha256').update(JSON.stringify([input.source, input.blocks])).digest('hex') }));
+  .transform(input => {
+    // Bind every checkpoint to both the complete page revision and this actual piece, not just a client digest.
+    const source = input.fragment ? [input.source, input.fragment.pageHash, input.blocks] : [input.source, input.blocks];
+    return { ...input, hash: createHash('sha256').update(JSON.stringify(source)).digest('hex') };
+  });
 
 export type TranslationInput = z.output<typeof TranslationInput>;
 
@@ -69,7 +71,7 @@ function acceptedBlock(value: unknown, source: TranslationInput['blocks'][number
 function restorePage(input: TranslationInput, raw: unknown, hash: string): TranslationPage {
   let saved: unknown;
   try { saved = JSON.parse(String(raw)); } catch { saved = null; }
-  const legacy = Array.isArray(saved) && saved.length === input.blocks.length && hash === createHash('sha256')
+  const legacy = !input.fragment && Array.isArray(saved) && saved.length === input.blocks.length && hash === createHash('sha256')
     .update(JSON.stringify([input.source, input.blocks.map(block => block.text)])).digest('hex') ? saved : null;
   const parsed = hash === input.hash ? CachedPage.safeParse(saved) : null;
   const byId = new Map(parsed?.success ? parsed.data.blocks.map(block => [block.id, block]) : []);
@@ -91,8 +93,8 @@ export function cachedTranslation(db: Db, sessionId: string, input: TranslationI
   if (input.page > Number(session.total_pages)) throw new LearningInputError('页码无效。');
   const cached = db.get<{ content: string; source_hash: string }>(
     `SELECT content, source_hash FROM translations
-     WHERE session_id = ? AND page_number = ? AND target_language = ?`,
-    [sessionId, input.page, input.target],
+     WHERE session_id = ? AND page_number = ? AND target_language = ? AND fragment = ?`,
+    [sessionId, input.page, input.target, input.fragment?.index ?? 0],
   );
   return restorePage(input, cached?.content, cached?.source_hash ?? '');
 }
@@ -181,17 +183,17 @@ export function saveTranslation(db: Db, sessionId: string, input: TranslationInp
   db.transaction(() => {
     if (!db.get('SELECT id FROM sessions WHERE id = ?', [sessionId])) return;
     const previous = db.get<{ content: string; source_hash: string }>(
-      'SELECT content, source_hash FROM translations WHERE session_id = ? AND page_number = ? AND target_language = ?',
-      [sessionId, input.page, input.target]);
+      'SELECT content, source_hash FROM translations WHERE session_id = ? AND page_number = ? AND target_language = ? AND fragment = ?',
+      [sessionId, input.page, input.target, input.fragment?.index ?? 0]);
     const saved = restorePage(input, previous?.content, previous?.source_hash ?? '');
     const merged = new Map(saved.blocks.filter(settled).map(block => [block.id, block]));
     for (const block of completed) merged.set(block.id, block);
     db.run(
-      `INSERT INTO translations (session_id, page_number, target_language, source_hash, content, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (session_id, page_number, target_language)
+      `INSERT INTO translations (session_id, page_number, target_language, fragment, source_hash, content, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (session_id, page_number, target_language, fragment)
        DO UPDATE SET source_hash = excluded.source_hash, content = excluded.content, updated_at = excluded.updated_at`,
-      [sessionId, input.page, input.target, input.hash, JSON.stringify({ version: 2, blocks: [...merged.values()] }), now],
+      [sessionId, input.page, input.target, input.fragment?.index ?? 0, input.hash, JSON.stringify({ version: 2, blocks: [...merged.values()] }), now],
     );
   });
 }

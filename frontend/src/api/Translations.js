@@ -5,7 +5,7 @@ import { t } from '@/i18n/Index.js'
 /**
  * 一页文本块的译文（与 blocks 一一对应）。命中服务端缓存时不调用模型。
  * @param {string} sessionId
- * @param {{ page: number, source: string, target: string, blocks: Array<{id: string, text: string}> }} body
+ * @param {{ page: number, source: string, target: string, blocks: Array<{id: string, text: string}>, fragment?: {pageHash: string, index: number} }} body
  * @param {AbortSignal} [signal]
  * @returns {Promise<{blocks: Array<{id: string, status: string, text?: string}>, complete: boolean, error?: string}>}
  */

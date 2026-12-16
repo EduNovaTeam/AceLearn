@@ -10,33 +10,43 @@ const api = name => globalThis[name]
  * @returns {Promise<Array<string|null>>}
  */
 export async function builtinTranslate(texts, { source, target, signal }) {
+  signal?.throwIfAborted()
   const Translator = api('Translator')
   if (!Translator) throw new Error('built-in translation unavailable')
   const detector = source === AUTO_SOURCE ? await api('LanguageDetector')?.create({ signal }) : null
   if (source === AUTO_SOURCE && !detector) throw new Error('language detection unavailable')
   const to = builtinLanguage(target)
   const pairs = new Map()
-  const result = []
+  const result = Array(texts.length).fill(null)
   try {
-    for (const text of texts) {
+    for (const [index, text] of texts.entries()) {
       signal?.throwIfAborted()
-      const from = detector ? (await detector.detect(text, { signal }))[0]?.detectedLanguage : builtinLanguage(source)
-      if (!from || from === 'und') {
-        result.push(null)
-        continue
+      try {
+        const from = detector ? (await detector.detect(text, { signal }))[0]?.detectedLanguage : builtinLanguage(source)
+        signal?.throwIfAborted()
+        if (!from || from === 'und') continue
+        if (from === to) {
+          result[index] = text
+          continue
+        }
+        if (!pairs.has(from)) {
+          const options = { sourceLanguage: from, targetLanguage: to }
+          // A failed language-pack download must not be retried for every following cell in a table.
+          pairs.set(from, null)
+          if (await Translator.availability(options) === 'unavailable') continue
+          signal?.throwIfAborted()
+          pairs.set(from, await Translator.create({ ...options, signal }))
+          signal?.throwIfAborted()
+        }
+        const translator = pairs.get(from)
+        if (translator) result[index] = await translator.translate(text, { signal })
+      } catch (error) {
+        // Detection and translation can fail for just one block. The null slot stays retryable.
+        signal?.throwIfAborted()
+        if (error?.name === 'AbortError') throw error
       }
-      if (from === to) {
-        result.push(text)
-        continue
-      }
-      if (!pairs.has(from)) {
-        const options = { sourceLanguage: from, targetLanguage: to }
-        const available = await Translator.availability(options) !== 'unavailable'
-        pairs.set(from, available ? await Translator.create({ ...options, signal }) : null)
-      }
-      const translator = pairs.get(from)
-      result.push(translator ? await translator.translate(text, { signal }) : null)
     }
+    signal?.throwIfAborted()
     return result
   } finally {
     detector?.destroy?.()

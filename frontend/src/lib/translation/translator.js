@@ -5,6 +5,7 @@
 // - 引擎：设置里为「翻译」选的模型（经服务端按页缓存）；失败时改用浏览器内置翻译，仍失败才报错。
 // PDF 的译文按文本块覆盖在页面位图上（pages 里带 blocks）；PPT / Word 的译文排进课件 DOM 的副本（view）。
 import { apiTranslatePage } from '@/api/Index.js'
+import { MAX_TRANSLATION_BLOCKS, MAX_TRANSLATION_CHARS, MAX_BLOCK_CHARS } from '../../../../src/lib/translation-limits'
 import { builtinTranslate } from './builtin.js'
 import { enoughText, letterCount, needsTranslation } from './languages.js'
 import { OfficeTranslation } from './office.js'
@@ -18,8 +19,39 @@ const SAMPLE_PAGES = 12
 
 // Keep existing IDs for paragraphs the server already accepts. Longer prose is split *after* protecting math,
 // so every piece participates in the same page hash, checkpoint, retry and browser-fallback protocol.
-const MAX_BLOCK_CHARS = 4_000
 const PIECE_CHARS = 3_000
+
+// The server limits both block count and UTF-16 length. Ordinary pages retain their original request and cache key.
+function splitPage(blocks) {
+  const fragments = []
+  let start = 0, size = 0
+  for (let i = 0; i < blocks.length; i++) {
+    const length = blocks[i].text.length
+    if (i - start === MAX_TRANSLATION_BLOCKS || size + length > MAX_TRANSLATION_CHARS) {
+      fragments.push(blocks.slice(start, i))
+      start = i
+      size = 0
+    }
+    size += length
+  }
+  fragments.push(start ? blocks.slice(start) : blocks)
+  return fragments
+}
+
+// Hash bounded pieces so that even the page identity does not require one giant serialized request.
+async function pageDigest(source, fragments, signal) {
+  const encoder = new TextEncoder()
+  const digest = async value => {
+    const bytes = await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(value)))
+    return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
+  }
+  const hashes = []
+  for (const blocks of fragments) {
+    signal.throwIfAborted()
+    hashes.push(await digest(blocks))
+  }
+  return digest([source, hashes])
+}
 
 function textPart(id, text) {
   const core = text.trim()
@@ -286,17 +318,24 @@ export class PreviewTranslator {
       })
       let failure = ''
       if (wanted.length) {
-        try {
-          const result = await this.translate(this.sessionId, { page: pageNumber, source, target, blocks: wanted }, controller.signal)
+        const fragments = splitPage(wanted)
+        const pageHash = fragments.length > 1 ? await pageDigest(source, fragments, controller.signal) : null
+        for (const [index, blocks] of fragments.entries()) {
           if (version !== this.version) return
-          for (const block of result.blocks) {
-            // A retry sends the whole page to validate its hash; keep prior browser-only successes on a partial reply.
-            if (settled(block) || !settled(blockStates[block.id])) blockStates[block.id] = block
+          const request = { page: pageNumber, source, target, blocks }
+          if (pageHash) request.fragment = { pageHash, index }
+          try {
+            const result = await this.translate(this.sessionId, request, controller.signal)
+            if (version !== this.version) return
+            for (const block of result.blocks) {
+              // Keep browser-only successes until the model supplies a definitive result.
+              if (settled(block) || !settled(blockStates[block.id])) blockStates[block.id] = block
+            }
+            failure ||= result.error ?? ''
+          } catch (error) {
+            if (version !== this.version) return
+            failure ||= error instanceof Error ? error.message : ''
           }
-          failure = result.error ?? ''
-        } catch (error) {
-          if (version !== this.version) return
-          failure = error instanceof Error ? error.message : ''
         }
         const missing = wanted.filter(block => !settled(blockStates[block.id]))
         if (missing.length) {
@@ -319,7 +358,9 @@ export class PreviewTranslator {
         else gateway = true
       }
       const engine = browser ? (gateway ? 'mixed' : 'browser') : 'gateway'
-      if (!pdf) this.snapshot.view?.apply(pageNumber, texts)
+      if (!pdf) this.snapshot.view?.apply(pageNumber, texts, {
+        restore: index => parts[index].every(part => part.math || !part.core || blockStates[part.id]?.status === 'unchanged'),
+      })
       this.setPage(pageNumber, { status: complete ? 'done' : 'error', texts, blockStates, engine,
         ...(!complete ? { error: failure } : {}), ...(pdf ? { blocks } : {}) })
     } catch (error) {

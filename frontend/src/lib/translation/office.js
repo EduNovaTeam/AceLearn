@@ -36,16 +36,30 @@ export function replaceParagraph(paragraph, text) {
   }
 }
 
-/** 段落及其中各元素的字号按比例缩放（第一次缩放时记下原字号）。 */
-function scaleFonts(paragraph, scale) {
-  for (const element of [paragraph, ...paragraph.querySelectorAll('*')]) {
+/** Only override fonts when necessary. Capture the original declaration (including inheritance and !important)
+ * separately from its measured size, so restoring it never freezes a relative font or resets the current theme. */
+function fitText(source, target, markdown, overrides) {
+  // Markdown alignment adds padding to the shorter column; fit against its natural content box only.
+  const height = markdown ? element => parseFloat(getComputedStyle(element).height) : element => element.offsetHeight
+  const limit = height(source)
+  if (!(limit > 0) || height(target) <= limit + 1) return
+  const start = overrides.length
+  // Markdown descendants follow the section's relative typography. Office runs can each have a fixed font size.
+  for (const element of markdown ? [target] : [target, ...target.querySelectorAll('*')]) {
     if (!element.style) continue
-    if (element.dataset.translationFont === undefined) {
-      element.dataset.translationFont = String(parseFloat(getComputedStyle(element).fontSize) || 0)
-    }
-    const base = Number(element.dataset.translationFont)
-    if (base) element.style.fontSize = `${base * scale}px`
+    const size = parseFloat(getComputedStyle(element).fontSize)
+    if (size > 0) overrides.push({ element, size, original: element.style.fontSize, priority: element.style.getPropertyPriority('font-size') })
   }
+  shrinkToFit({
+    measure: () => height(target), limit,
+    apply(scale) {
+      if (scale === 1) return
+      for (let i = start; i < overrides.length; i++) {
+        const { element, size, priority } = overrides[i]
+        element.style.setProperty('font-size', `${size * scale}px`, priority)
+      }
+    },
+  })
 }
 
 /** cloneNode 不复制画布内容（PPT 里的图表）：逐个画过去。 */
@@ -114,6 +128,7 @@ export class OfficeTranslation {
     this.protectedText = this.markdown ?? (office.container.querySelector('math, .katex, .MathJax, mjx-container') ? new MarkdownTranslation(office, this.pages) : null)
     /** 页码 → 已换成译文的段落下标；挂到页面上之后按原文高度缩小字号。 */
     this.translated = new Map()
+    this.fontOverrides = new Map()
     this.themeRun = 0
   }
 
@@ -143,49 +158,51 @@ export class OfficeTranslation {
     return this.paragraphs(pageNumber).map(({ source }) => paragraphText(source))
   }
 
-  /** 把一页的译文排进副本：`texts[i]` 不是字符串的段落（块）保持原文。 */
-  apply(pageNumber, texts) {
+  /** null leaves a pending block alone. Only an explicit unchanged result may revert a prior translation. */
+  apply(pageNumber, texts, { restore } = {}) {
+    const indexes = this.translated.get(pageNumber) ?? new Set()
     if (this.protectedText) {
-      this.translated.set(pageNumber, this.protectedText.apply(pageNumber, texts))
-      if (this.container.isConnected) this.fit(pageNumber)
-      return
+      this.protectedText.apply(pageNumber, texts, indexes, restore)
+    } else {
+      this.paragraphs(pageNumber).forEach(({ source, target }, index) => {
+        if (typeof texts[index] === 'string') {
+          replaceParagraph(target, texts[index])
+          indexes.add(index)
+        } else if (indexes.has(index) && restore?.(index)) {
+          const original = textNodes(source)
+          textNodes(target).forEach((node, i) => { node.data = original[i].data })
+          indexes.delete(index)
+        }
+      })
     }
-    const indexes = new Set()
-    this.paragraphs(pageNumber).forEach(({ target }, index) => {
-      if (typeof texts[index] !== 'string') return
-      replaceParagraph(target, texts[index])
-      indexes.add(index)
-    })
-    this.translated.set(pageNumber, indexes)
-    if (this.container.isConnected) this.fit(pageNumber)
+    if (indexes.size) this.translated.set(pageNumber, indexes)
+    else this.translated.delete(pageNumber)
+    this.fit(pageNumber)
   }
 
-  /** 译文段落比原文高时缩小字号；副本需要已挂在页面上（要用排版结果）。 */
+  /** Refit from the original sizes after each update, including when the last translation was reverted. */
   fit(pageNumber) {
+    const overrides = this.fontOverrides.get(pageNumber) ?? []
+    for (const { element, original, priority } of overrides) element.style.setProperty('font-size', original, priority)
+    overrides.length = 0
+    this.fontOverrides.delete(pageNumber)
     const indexes = this.translated.get(pageNumber)
-    if (!indexes?.size) return
-    // Fit the natural content, not the row's alignment padding. If it still overflows at the minimum font
-    // size, alignSections grows the original's row too. Relative Markdown typography scales with the section.
+    if (!indexes || !this.container.isConnected) return
     if (this.markdown) {
-      const source = this.office.page(pageNumber), target = this.pages[pageNumber - 1]
-      shrinkToFit({
-        measure: () => parseFloat(getComputedStyle(target).height),
-        limit: parseFloat(getComputedStyle(source).height),
-        apply: scale => { target.style.fontSize = scale === 1 ? '' : `${scale}em` },
+      fitText(this.office.page(pageNumber), this.pages[pageNumber - 1], true, overrides)
+    } else if (this.protectedText) {
+      const roots = new Set()
+      this.protectedText.blocks(pageNumber).forEach(({ root, targetRoot }, index) => {
+        if (!indexes.has(index) || roots.has(targetRoot)) return
+        roots.add(targetRoot)
+        fitText(root, targetRoot, false, overrides)
       })
-      return
+    } else {
+      this.paragraphs(pageNumber).forEach(({ source, target }, index) => {
+        if (indexes.has(index)) fitText(source, target, false, overrides)
+      })
     }
-    if (this.protectedText) {
-      const roots = new Map(this.protectedText.blocks(pageNumber).map(item => [item.root, item.targetRoot]))
-      for (const [source, target] of roots) {
-        shrinkToFit({ measure: () => target.offsetHeight, limit: source.offsetHeight, apply: scale => scaleFonts(target, scale) })
-      }
-      return
-    }
-    this.paragraphs(pageNumber).forEach(({ source, target }, index) => {
-      if (!indexes.has(index)) return
-      shrinkToFit({ measure: () => target.offsetHeight, limit: source.offsetHeight, apply: scale => scaleFonts(target, scale) })
-    })
+    if (overrides.length) this.fontOverrides.set(pageNumber, overrides)
   }
 
   attach(frame) {
@@ -204,5 +221,6 @@ export class OfficeTranslation {
   destroy() {
     this.detach()
     this.translated.clear()
+    this.fontOverrides.clear()
   }
 }

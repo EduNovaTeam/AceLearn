@@ -79,7 +79,7 @@ const OPTIONAL_ARGUMENT = new Set(['sqrt', 'cfrac', 'xrightarrow', 'xleftarrow']
 const ONE_ARGUMENT = new Set([
   'sqrt', 'xrightarrow', 'xleftarrow', 'operatorname', 'mathrm', 'mathbf', 'mathit', 'mathcal', 'mathbb', 'mathsf', 'mathtt', 'mathfrak', 'vec',
   'hat', 'bar', 'dot', 'ddot', 'tilde', 'overline', 'underline', 'overbrace', 'underbrace', 'text', 'textbf',
-  'textit', 'textrm', 'ce', 'pu', 'begin', 'end', 'hspace',
+  'textit', 'textrm', 'ce', 'pu', 'end', 'hspace',
 ])
 
 function skipSpace(source, index) {
@@ -101,49 +101,84 @@ function optionalArgumentEnd(source, start) {
   return -1
 }
 
+const CONTROL_TOKEN = /\\(?:[A-Za-z]+|\S)/uy
+
+/** A mandatory math argument can be a group, one control sequence, or one ordinary token (`\frac12`, `\sqrt[3]x`). */
+function argumentEnd(source, start, remaining) {
+  if (start >= source.length) return -1
+  if (source[start] === '{') return balanced(source, start)
+  if (source[start] === '\\') {
+    CONTROL_TOKEN.lastIndex = start
+    return CONTROL_TOKEN.test(source) ? CONTROL_TOKEN.lastIndex : -1
+  }
+  const token = String.fromCodePoint(source.codePointAt(start))
+  if (!/[\p{L}\p{N}\p{Sm}]/u.test(token)) return -1
+  // A separate word after an incomplete command is prose; an attached token (`\sqrt[3]xy`) is just x.
+  if (/\s/.test(source[start - 1]) && start + remaining < source.length
+    && /^[A-Za-z]+$/.test(source.slice(start, start + remaining + 1))) return -1
+  return start + token.length
+}
+
+// Only consume arguments declared by the environment. A following group may instead be the first cell or prose.
+const ENVIRONMENT_ARGUMENTS = new Map([
+  ['array', '[{'], ['tabular', '[{'], ['tabular*', '{[{'], ['alignedat', '[{'], ['alignat', '{'], ['alignat*', '{'],
+  ['aligned', '['], ['gathered', '['],
+])
+
+function environmentEnd(source, cursor) {
+  const start = skipSpace(source, cursor)
+  if (source[start] !== '{') return cursor
+  const end = balanced(source, start)
+  if (end < 0) return cursor
+  const environment = source.slice(start + 1, end - 1)
+  cursor = end
+  for (const opener of ENVIRONMENT_ARGUMENTS.get(environment) ?? '') {
+    const next = skipSpace(source, cursor)
+    if (opener === '[' && source[next] !== '[') continue
+    if (source[next] !== opener) break
+    const after = opener === '[' ? optionalArgumentEnd(source, next) : balanced(source, next)
+    if (after < 0) break
+    cursor = after
+  }
+  return cursor
+}
+
 /** `start` 处是反斜杠：明确的 TeX 命令（\frac{a}{b}、\alpha、\sum_{i=1}^{n}）结束时返回下标，否则返回 0。 */
 function texCommand(source, start) {
   const match = /^\\([A-Za-z]{2,})/.exec(source.slice(start, start + 40))
   if (!match) return 0
   const name = match[1]
   let cursor = start + match[0].length
+  if (name === 'begin') return environmentEnd(source, cursor)
   const required = TWO_ARGUMENTS.has(name) ? 2 : ONE_ARGUMENT.has(name) ? 1 : 0
-  let groups = 0
-  for (;;) {
+  for (let i = 0; i < required; i++) {
     let next = skipSpace(source, cursor)
-    if (!groups && source[next] === '[' && OPTIONAL_ARGUMENT.has(name)) {
+    if (!i && source[next] === '[' && OPTIONAL_ARGUMENT.has(name)) {
       const end = optionalArgumentEnd(source, next)
       if (end < 0) break
       next = skipSpace(source, end)
-      if (source[next] !== '{') break
     }
-    // Only known commands can take whitespace-separated arguments. Do not swallow a following prose group.
-    if (source[next] === '{' && (groups < required || (!required && next === cursor))) {
-      const end = balanced(source, next)
+    if (name === 'end' && source[next] !== '{') break
+    const end = argumentEnd(source, next, required - i)
+    if (end < 0) break
+    cursor = end
+  }
+  if (!required) {
+    const commandEnd = cursor
+    while (source[cursor] === '{') {
+      const end = balanced(source, cursor)
       if (end < 0) break
       cursor = end
-      groups++
-      continue
     }
-    if (source[next] === '^' || source[next] === '_') {
-      next = skipSpace(source, next + 1)
-      if (source[next] === '{') {
-        const end = balanced(source, next)
-        if (end < 0) break
-        cursor = end
-        groups++
-        continue
-      }
-      // 单个字符的上下标（\sum_i、x^2 里的 _i / ^2 由另一条规则处理，这里只管命令后面）。
-      if (/[A-Za-z0-9]/.test(source[next] ?? '')) {
-        cursor = next + 1
-        groups++
-        continue
-      }
-    }
-    break
+    if (cursor === commandEnd && !TEX_COMMANDS.has(name)) return 0
   }
-  if (!required && !TEX_COMMANDS.has(name) && groups === 0) return 0
+  for (;;) {
+    const next = skipSpace(source, cursor)
+    if (source[next] !== '^' && source[next] !== '_') break
+    const end = argumentEnd(source, skipSpace(source, next + 1), 1)
+    if (end < 0) break
+    cursor = end
+  }
   return cursor
 }
 
