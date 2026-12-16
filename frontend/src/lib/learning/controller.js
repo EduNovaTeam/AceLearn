@@ -59,6 +59,11 @@ function generationRequest(kind, conversationId, page, documentId) {
   }
 }
 
+function sameQuestion(user, question, quotes, attachments) {
+  return question === user.content.trim() && JSON.stringify(quotes) === JSON.stringify(storedQuotes(user.quotes))
+    && JSON.stringify(attachments) === JSON.stringify(user.attachments ?? [])
+}
+
 /** A conversation's selected branch (root → leaf request ids), or null for a linear conversation. */
 export function conversationBranchPath(conversation) {
   const path = conversation?.branchPath
@@ -127,6 +132,8 @@ export class LearningController {
     this.records = []
     // 首次写入和终态补写都失败的轮次只作界面提示，不占用持久化序号、父节点或模型历史。
     this.failedTurns = new Map()
+    // 写入和回读均未收到响应时，保留可能已分配的序号，等本通道下次写入前核对。
+    this.unconfirmed = new Map()
     this.listeners = new Set()
     this.writes = Promise.resolve()
     /** @type {Set<Promise<unknown>>} 在途的生成（提问、讲解、编辑提问）：优雅检查点等它们自然结束并落库。 */
@@ -283,6 +290,7 @@ export class LearningController {
       const restored = await this.store.restore()
       this.records = restored.messages
       this.failedTurns.clear()
+      this.unconfirmed.clear()
       this.publish({ ...restored, conversationId: openingConversation(restored.conversations, restored.messages), ready: true })
     } catch {
       this.publish({ ready: true, error: t('workbench.restoreFailed') })
@@ -378,6 +386,7 @@ export class LearningController {
         : this.snapshot.conversationId
       this.records = this.records.filter(message => message.conversationId !== conversationId)
       this.failedTurns.delete(conversationId)
+      this.unconfirmed.delete(conversationId)
       this.publish({
         conversations, conversationId: open, messages: this.viewMessages(),
         ...phaseFields(this.snapshot.explainPhases, this.snapshot.questionPhases, open),
@@ -429,7 +438,62 @@ export class LearningController {
   }
 
   nextSequence() {
-    return this.records.reduce((max, message) => Math.max(max, message.sequence), -1) + 1
+    let next = this.records.reduce((max, message) => Math.max(max, message.sequence), -1) + 1
+    for (const pending of this.unconfirmed.values()) next = Math.max(next, pending.next)
+    return next
+  }
+
+  /** 写入报错不代表事务回滚。只回读本轮，不用服务端旧快照覆盖其它通道的流式内容。 */
+  async readUnconfirmed(lane) {
+    const pending = this.unconfirmed.get(lane)
+    const { conversations, messages } = await this.store.restore()
+    const branchPath = conversationBranchPath(conversations.find(item => item.id === lane))
+    // 普通发送按客户端生成的消息 id 核对；服务端编辑生成的新 id 只可能是该对话新选中的叶节点。
+    const requestId = pending.user?.requestId ?? branchPath?.at(-1)
+    const user = messages.find(item => item.requestId === requestId && item.role === 'user')
+    const answer = messages.find(item => item.requestId === requestId && item.role === 'assistant')
+    const matched = user && answer && (pending.user
+      ? user.id === pending.user.id && answer.id === pending.answer.id
+      : user.conversationId === lane && !this.records.some(item => item.id === user.id)
+        && user.pageNumber === pending.original.pageNumber
+        && (user.parentRequestId ?? null) === (pending.original.parentRequestId ?? null)
+        && sameQuestion(user, pending.question, pending.quotes, pending.attachments))
+    if (!matched) {
+      this.unconfirmed.delete(lane)
+      return null
+    }
+    return { user, answer, branchPath, requestId, changed: true }
+  }
+
+  async writeTurn(lane, user, answer) {
+    try {
+      await this.store.messages([user, answer])
+      this.unconfirmed.delete(lane)
+    } catch (cause) {
+      this.unconfirmed.set(lane, { user, answer, next: answer.sequence + 1 })
+      const saved = await this.readUnconfirmed(lane)
+      if (!saved || saved.answer.status !== answer.status || saved.answer.sequence !== answer.sequence
+        || !sameQuestion(saved.user, user.content, user.quotes ?? [], user.attachments ?? [])) throw cause
+      this.unconfirmed.delete(lane)
+    }
+  }
+
+  /** 离线期间无法确认落盘的轮次：先恢复实际父链，再决定是编辑已有提问还是首次提交。 */
+  async reconcileTurn(request, retry) {
+    const pending = this.unconfirmed.get(request.lane)
+    const saved = await this.readUnconfirmed(request.lane)
+    if (!saved) return
+    const { user, branchPath } = saved
+    let { answer } = saved
+    if (answer.status === 'pending') {
+      // 同一草稿再次提交时沿用已创建、尚未调用模型的轮次，不再多建一个同内容的兄弟分支。
+      if (retry && retry.original.id === (pending.original ?? pending.user).id
+        && sameQuestion(user, retry.question, retry.quotes, retry.attachments)) return saved
+      // 上一次没有开始调用模型，不能留下孤立的 pending 阻塞分支操作。
+      answer = { ...answer, status: 'error', error: t('workbench.messageSaveFailedIncomplete') }
+      await this.store.messages([answer])
+    }
+    this.appendTurn(request, user, answer, branchPath)
   }
 
   /** 每条通道最近一次未写入的尝试排在已保存消息之后；只给视图副本分配临时顺序。 */
@@ -444,6 +508,7 @@ export class LearningController {
   }
 
   appendTurn(request, user, answer, branchPath) {
+    this.unconfirmed.delete(request.lane)
     this.failedTurns.delete(request.lane)
     this.records = [...this.records, user, answer]
     if (branchPath) this.setBranchPath(request.conversationId, branchPath)
@@ -463,7 +528,7 @@ export class LearningController {
         const sequence = this.nextSequence()
         const question = { ...user, sequence }
         const terminal = { ...answer, sequence: sequence + 1, status, ...(error ? { error } : {}) }
-        await this.store.messages([question, terminal])
+        await this.writeTurn(request.lane, question, terminal)
         this.appendTurn(request, question, terminal, branch && [...branch, request.id])
         return
       }
@@ -556,6 +621,28 @@ export class LearningController {
     }
   }
 
+  async persistEdit(conversationId, edit) {
+    const { original, question, quotes, attachments } = edit
+    if (original.localOnly && !this.records.some(item => item.id === original.id)) {
+      // 原提问没有落库，修改后按首次提问写入。先前排队的写入可能已替换这条失败提示。
+      const failed = this.failedTurns.get(conversationId)
+      if (failed?.user.id !== original.id) return null
+      const sequence = this.nextSequence()
+      const user = { ...failed.user, sequence, content: question, quotes, attachments }
+      const answer = { ...failed.answer, sequence: sequence + 1 }
+      await this.writeTurn(conversationId, user, answer)
+      return { changed: true, requestId: user.requestId, user, answer, branchPath: [...failed.branch, user.requestId] }
+    }
+    try {
+      return await this.store.editQuestion(conversationId, original.id, question, { quotes, attachments })
+    } catch (cause) {
+      this.unconfirmed.set(conversationId, { ...edit, next: this.nextSequence() + 2 })
+      const result = await this.readUnconfirmed(conversationId)
+      if (result?.answer.status !== 'pending') throw cause
+      return result
+    }
+  }
+
   /**
    * 编辑一条已发送的提问：沿用原页码，用编辑后的文字、引用和截图生成新分支；旧轮和后续仍可切回。
    * 完全未变、文字为空或超长时不建分支；只有持久化成功后才通知调用方清理草稿。
@@ -582,27 +669,15 @@ export class LearningController {
     }
     const quotes = storedQuotes(options.quotes ?? original.quotes)
     const selectedAttachments = options.attachments ?? original.attachments ?? []
-    if (question === original.content.trim() && JSON.stringify(quotes) === JSON.stringify(storedQuotes(original.quotes))
-      && JSON.stringify(selectedAttachments) === JSON.stringify(original.attachments ?? [])) return false
+    if (sameQuestion(original, question, quotes, selectedAttachments)) return false
     const request = generationRequest('question', conversationId, original.pageNumber, workspace.documentId)
     const edited = await this.changeConversation(conversationId, 'edit', async () => {
-      let user, answer, branchPath
-      if (original.localOnly) {
-        // 原提问没有落库，修改后按首次提问写入。先前排队的写入可能已替换这条失败提示。
-        const failed = this.failedTurns.get(conversationId)
-        if (failed?.user.id !== original.id) return false
-        const sequence = this.nextSequence()
-        user = { ...failed.user, sequence, content: question, quotes, attachments: selectedAttachments }
-        answer = { ...failed.answer, sequence: sequence + 1 }
-        branchPath = [...failed.branch, user.requestId]
-        await this.store.messages([user, answer])
-      } else {
-        const result = await this.store.editQuestion(conversationId, original.id, question, { quotes, attachments: selectedAttachments })
-        if (!result?.changed || !result.requestId || !result.user || !result.answer) return false
-        user = result.user
-        answer = result.answer
-        branchPath = Array.isArray(result.branchPath) && result.branchPath.length ? result.branchPath : [result.requestId]
-      }
+      const edit = { original, question, quotes, attachments: selectedAttachments }
+      const resumed = this.unconfirmed.has(conversationId) ? await this.reconcileTurn(request, edit) : null
+      const result = resumed ?? await this.persistEdit(conversationId, edit)
+      if (!result?.changed || !result.requestId || !result.user || !result.answer) return false
+      const { user, answer } = result
+      const branchPath = Array.isArray(result.branchPath) && result.branchPath.length ? result.branchPath : [result.requestId]
       request.id = user.requestId
       request.answerId = answer.id
       // 在同一写队列里合入序号，后面的讲解和其它对话才能接着分配。
@@ -633,6 +708,7 @@ export class LearningController {
     const conversationId = message?.conversationId
     if (!message || !conversationId || !this.conversation(conversationId)) return false
     return this.changeConversation(conversationId, 'select', async () => {
+      if (this.unconfirmed.has(conversationId)) await this.reconcileTurn({ lane: conversationId, conversationId })
       const result = await this.store.selectBranch(conversationId, message.id, requestId)
       if (!Array.isArray(result?.branchPath) || !result.branchPath.length) return false
       this.setBranchPath(conversationId, result.branchPath)
@@ -668,6 +744,7 @@ export class LearningController {
     const request = generationRequest(kind, conversationId, page, workspace.documentId)
     this.active.set(lane, request)
     const saving = this.enqueue(async () => {
+      if (this.unconfirmed.has(lane)) await this.reconcileTurn(request)
       const conversation = this.conversation(conversationId)
       const thread = visibleConversationMessages(this.records, conversation)
       const history = this.historyFor(thread, workspace, page)
@@ -686,7 +763,7 @@ export class LearningController {
       }
       const answer = { ...common, id: request.answerId, sequence: sequence + 1, role: 'assistant', content: '', status: 'pending' }
       try {
-        await this.store.messages([user, answer])
+        await this.writeTurn(lane, user, answer)
       } catch (cause) {
         request.unwritten = { user, answer, branch }
         throw cause

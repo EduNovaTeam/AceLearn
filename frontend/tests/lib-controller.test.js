@@ -876,6 +876,141 @@ describe('question branches', () => {
     await expect(controller.checkpoint()).rejects.toThrow('保留当前会话')
   })
 
+  it('recovers an acknowledged-by-read terminal lecture and avoids duplicate history sequences after reopening', async () => {
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    const write = store.messages.getMockImplementation()
+    store.messages.mockRejectedValueOnce(new Error('首次写入失败')).mockImplementationOnce(async messages => {
+      await write(messages)
+      throw new Error('终态已写入但响应丢失')
+    })
+    await controller.explainPage(1)
+    expect(deps.stream).not.toHaveBeenCalled()
+    const savedLecture = [...records.values()].slice(-2)
+    expect(controller.getSnapshot().messages.slice(-2)).toEqual(savedLecture)
+    await controller.send('讲解之后的提问')
+    expect([...records.values()].map(item => item.sequence)).toEqual([0, 1, 2, 3, 4, 5])
+    expect(deps.stream.mock.calls[0][0].history.map(item => item.id)).toEqual([...records.keys()].slice(0, 4))
+    const reopened = new LearningController(store, deps)
+    store.restore.mockResolvedValueOnce({ workspace, conversations: controller.getSnapshot().conversations, messages: [...records.values()] })
+    await reopened.restore()
+    await reopened.send('重开后追问')
+    expect(deps.stream.mock.calls.at(-1)[0].history.map(item => item.sequence)).toEqual([0, 1, 2, 3, 4, 5])
+  })
+
+  it('recovers a first write before another queued lane allocates, without starting a second model turn', async () => {
+    const { controller, store, records, dependencies: deps } = await setup()
+    const write = store.messages.getMockImplementation()
+    store.messages.mockImplementationOnce(async messages => {
+      await write(messages)
+      throw new Error('首次写入响应丢失')
+    })
+    await Promise.all([controller.explainPage(1), controller.send('同步提问')])
+    expect([...records.values()].map(item => item.sequence)).toEqual([0, 1, 2, 3])
+    expect([...records.values()].filter(item => item.role === 'assistant').map(item => item.status)).toEqual(['completed', 'completed'])
+    expect(deps.stream).toHaveBeenCalledTimes(2)
+    await controller.checkpoint()
+  })
+
+  it('reserves a lost receipt across lanes, then edits the recovered question without overwriting its original branch', async () => {
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation, { id: 'c2' }])
+    const write = store.messages.getMockImplementation()
+    store.messages.mockRejectedValueOnce(new Error('首次写入失败')).mockImplementationOnce(async messages => {
+      await write(messages)
+      store.restore.mockRejectedValueOnce(new Error('暂时无法回读'))
+      throw new Error('终态响应丢失')
+    })
+    await controller.send('已落库的原问题')
+    const saved = [...records.values()].at(-2)
+    expect(controller.getSnapshot().messages.at(-2)).toMatchObject({ id: saved.id, localOnly: true })
+    controller.selectConversation('c2')
+    await controller.send('独立对话')
+    expect([...records.values()].at(-2)).toMatchObject({ sequence: 4, conversationId: 'c2', parentRequestId: null })
+    controller.selectConversation('c1')
+    store.restore.mockResolvedValueOnce({ workspace, messages: [...records.values()], conversations: [
+      { ...branchConversation, branchPath: ['r-old', saved.requestId] }, { id: 'c2' },
+    ] })
+    store.editQuestion.mockResolvedValueOnce({
+      ...editedTurn, branchPath: ['r-old', 'r-new'],
+      user: { ...editedTurn.user, sequence: 6, parentRequestId: 'r-old', quotes: [], attachments: [] },
+      answer: { ...editedTurn.answer, sequence: 7, parentRequestId: 'r-old' },
+    })
+    expect(await controller.editQuestion(saved.id, '新问题')).toBe(true)
+    expect(records.get(saved.id)).toEqual(saved)
+    expect(store.editQuestion).toHaveBeenCalledWith('c1', saved.id, '新问题', { quotes: [], attachments: [] })
+    expect(controller.getSnapshot().conversations[0].branchPath).toEqual(['r-old', 'r-new'])
+    expect(deps.stream.mock.calls.at(-1)[0].history.map(item => item.id)).toEqual(['u-old', 'a-old'])
+    await controller.send('继续追问')
+    expect([...records.values()].at(-2)).toMatchObject({ sequence: 8, parentRequestId: 'r-new' })
+    expect(deps.stream.mock.calls.at(-1)[0].history.map(item => item.sequence)).toEqual([0, 1, 6, 7])
+  })
+
+  it('resumes the same pending local retry after both its receipt and the immediate read failed', async () => {
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    const write = store.messages.getMockImplementation()
+    store.messages.mockRejectedValueOnce(new Error('首次写入失败')).mockRejectedValueOnce(new Error('补写失败'))
+    await controller.send('没写入的问题')
+    const failed = controller.getSnapshot().messages.at(-2)
+    store.messages.mockImplementationOnce(async messages => {
+      await write(messages)
+      store.restore.mockRejectedValueOnce(new Error('回读超时'))
+      throw new Error('重发响应丢失')
+    })
+    const onAccepted = vi.fn()
+    expect(await controller.editQuestion(failed.id, '修改重发', { onAccepted })).toBe(false)
+    expect(onAccepted).not.toHaveBeenCalled()
+    expect([...records.values()].at(-1).status).toBe('pending')
+    store.restore.mockResolvedValueOnce({ workspace, messages: [...records.values()], conversations: [
+      { ...branchConversation, branchPath: ['r-old', failed.requestId] },
+    ] })
+    expect(await controller.editQuestion(failed.id, '修改重发', { onAccepted })).toBe(true)
+    expect(store.editQuestion).not.toHaveBeenCalled()
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(deps.stream).toHaveBeenCalledTimes(1)
+    expect(deps.stream.mock.calls[0][0]).toMatchObject({ requestId: failed.requestId, input: '修改重发' })
+    expect(controller.getSnapshot().conversations[0].branchPath).toEqual(['r-old', failed.requestId])
+    expect([...records.values()].at(-1)).toMatchObject({ status: 'completed', content: '完成的回答' })
+  })
+
+  it('closes a recovered but unstarted edit before extending its branch with a different question', async () => {
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    const write = store.messages.getMockImplementation()
+    store.editQuestion.mockImplementationOnce(async () => {
+      await write([editedTurn.user, editedTurn.answer])
+      store.restore.mockRejectedValueOnce(new Error('回读超时'))
+      throw new Error('编辑响应丢失')
+    })
+    expect(await controller.editQuestion(oldUser.id, '新问题')).toBe(false)
+    expect(deps.stream).not.toHaveBeenCalled()
+    store.restore.mockResolvedValueOnce({ workspace, messages: [...records.values()], conversations: [
+      { ...branchConversation, branchPath: editedTurn.branchPath },
+    ] })
+    await controller.send('恢复之后的提问')
+    expect(records.get('a-new')).toMatchObject({ status: 'error' })
+    expect([...records.values()].at(-2)).toMatchObject({ parentRequestId: 'r-new', sequence: 4 })
+    expect(deps.stream).toHaveBeenCalledTimes(1)
+    expect(deps.stream.mock.calls[0][0].history.map(item => item.id)).toEqual(['u-new', 'a-new'])
+  })
+
+  it('recovers a committed edit after its HTTP response is lost and finishes the server-assigned answer', async () => {
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    const write = store.messages.getMockImplementation()
+    store.editQuestion.mockImplementationOnce(async () => {
+      await write([editedTurn.user, editedTurn.answer])
+      store.restore.mockResolvedValueOnce({ workspace, messages: [...records.values()], conversations: [
+        { ...branchConversation, branchPath: editedTurn.branchPath },
+      ] })
+      throw new Error('编辑响应丢失')
+    })
+    const onAccepted = vi.fn()
+    expect(await controller.editQuestion(oldUser.id, '新问题', { onAccepted })).toBe(true)
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(store.editQuestion).toHaveBeenCalledTimes(1)
+    expect(deps.stream.mock.calls[0][0]).toMatchObject({ requestId: 'r-new', history: [] })
+    expect(records.get('a-new')).toMatchObject({ status: 'completed', content: '完成的回答' })
+    await controller.send('继续问')
+    expect([...records.values()].at(-2)).toMatchObject({ parentRequestId: 'r-new', sequence: 4 })
+  })
+
   it('keeps a twice-unsaved lecture visible without seeding it into the edited answer or its follow-up', async () => {
     const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
     store.messages.mockRejectedValueOnce(new Error('首次写入失败')).mockRejectedValueOnce(new Error('补写失败'))

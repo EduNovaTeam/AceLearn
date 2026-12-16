@@ -132,6 +132,66 @@ test('editing text creates a persistent branch, preserves the old continuation a
   await page.screenshot({ path: 'test-results/chat-branches-budget.png', fullPage: true });
 });
 
+const completedSave = (page: Page) => page.waitForResponse(response =>
+  response.url().endsWith('/messages') && response.request().method() === 'PUT' && response.ok()
+  && response.request().postDataJSON().messages.some((message: { role: string; status: string }) =>
+    message.role === 'assistant' && message.status === 'completed'));
+
+test('a locally failed question reveals the new answer when edited and resubmitted', async ({ page }) => {
+  const saved = completedSave(page);
+  await ask(page, '先前一轮');
+  await saved;
+  const messages = '**/api/learning/sessions/*/messages';
+  let failed = 0;
+  await page.route(messages, async route => {
+    failed++;
+    await route.abort('failed');
+  }, { times: 2 });
+  const input = page.getByRole('textbox', { name: '你的问题', exact: true });
+  await input.fill('未写入的提问');
+  await input.press('Enter');
+  await expect(answers(page).nth(1)).toHaveAttribute('data-status', 'error');
+  expect(failed).toBe(2);
+  await users(page).nth(1).getByTestId('message-edit').click();
+  await page.getByRole('textbox', { name: '修改已发送内容' }).fill('滚动回答');
+  const resubmitted = completedSave(page);
+  await page.getByTestId('message-edit-send').click();
+  const answer = answers(page).nth(1);
+  await expect(answer).toHaveAttribute('data-status', 'completed');
+  await expect.poll(() => answer.evaluate(el => {
+    const feed = el.closest<HTMLElement>('[data-testid="chat-viewport"]')!;
+    return Math.abs(el.getBoundingClientRect().top - feed.getBoundingClientRect().top - parseFloat(getComputedStyle(feed).paddingTop));
+  })).toBeLessThan(16);
+  await resubmitted;
+  await page.reload();
+  await expect(users(page)).toHaveCount(2);
+  await expect(users(page).nth(1)).toContainText('滚动回答');
+  await expect(answers(page).nth(1)).toHaveAttribute('data-status', 'completed');
+});
+
+test('a lost acknowledgement after a committed save does not duplicate or renumber the next turn', async ({ page }) => {
+  let committed = false;
+  await page.route('**/api/learning/sessions/*/messages', async route => {
+    const saved = await route.fetch();
+    committed = saved.ok();
+    await route.abort('failed');
+  }, { times: 1 });
+  const initial = completedSave(page);
+  await ask(page, '写入后丢失回执');
+  await initial;
+  expect(committed).toBe(true);
+  const followUp = completedSave(page);
+  await ask(page, '新的追问');
+  await followUp;
+  await page.reload();
+  await expect(users(page)).toHaveCount(2);
+  await expect(answers(page).nth(1)).toHaveAttribute('data-status', 'completed');
+  await ask(page, '重载后再问');
+  const id = new URL(page.url()).pathname.split('/').at(-1);
+  const persisted = async () => (await (await page.request.get(`/api/learning/sessions/${id}`)).json()).messages;
+  await expect.poll(async () => (await persisted()).map((row: { sequence: number }) => row.sequence)).toEqual([0, 1, 2, 3, 4, 5]);
+});
+
 test('pins the sent question during reasoning, then pins reasoning and final output together', async ({ page }) => {
   await ask(page, '先前一轮');
   const input = page.getByRole('textbox', { name: '你的问题', exact: true });

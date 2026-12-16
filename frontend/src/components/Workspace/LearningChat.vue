@@ -257,7 +257,8 @@ let answersSeen = new Set()
 let activeTurn = null
 let answerPinned = false
 function rememberAnswers() {
-  answersSeen = new Set(visibleMessages.value.filter(message => message.role === 'assistant').map(message => message.id))
+  // 未落库的错误占位在编辑重发时沿用同一 id；首次真正进入 pending 才算见过这条回答。
+  answersSeen = new Set(visibleMessages.value.filter(message => message.role === 'assistant' && !message.localOnly).map(message => message.id))
 }
 watch(() => [lastAnswer.value?.id, finalAnswerVisible.value], ([id, finalVisible]) => {
   if (id && lastAnswerStreaming.value && !answersSeen.has(id)) {

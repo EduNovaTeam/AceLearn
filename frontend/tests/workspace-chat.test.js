@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
 import { locale } from '@/i18n/Index.js'
 import ChatComposer from '@/components/Workspace/ChatComposer.vue'
@@ -361,6 +361,35 @@ describe('LearningChat', () => {
     expect(wrapper.text()).toContain('问题一')
     expect(wrapper.text()).toContain('回答一')
     expect(wrapper.text()).not.toContain('讲解正文')
+  })
+
+  it('pins the retried local-only question, then the first answer text once even when both ids are reused', async () => {
+    const user = { ...messages[0], requestId: 'retry' }
+    const answer = { ...messages[2], requestId: 'retry', content: '' }
+    const wrapper = mountView(LearningChat, { messages: [
+      { ...user, localOnly: true }, { ...answer, status: 'error', localOnly: true },
+    ] })
+    await flushPromises()
+    const viewport = wrapper.get('[data-testid="chat-viewport"]').element
+    viewport.style.paddingTop = '0px'
+    viewport.getBoundingClientRect = () => ({ top: 30 })
+    const position = (id, top) => {
+      wrapper.get(`[data-message-id="${id}"]`).element.getBoundingClientRect = () => ({ top: 30 + top - viewport.scrollTop })
+    }
+    position(user.id, 80)
+    position(answer.id, 160)
+    const update = async (status, content) => {
+      await wrapper.setProps({ messages: [user, { ...answer, status, content }] })
+      await flushPromises()
+    }
+    await update('pending', '')
+    expect(viewport.scrollTop).toBe(80)
+    await update('streaming', '开始回答')
+    expect(viewport.scrollTop).toBe(160)
+    viewport.scrollTop = 40
+    await update('streaming', '开始回答，补上下一段')
+    await update('completed', '开始回答，补上下一段。')
+    expect(viewport.scrollTop).toBe(40)
   })
 
   it('shows pending quotes above the composer and removes them on request', async () => {
