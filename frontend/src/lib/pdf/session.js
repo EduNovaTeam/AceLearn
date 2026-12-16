@@ -20,10 +20,10 @@ export async function loadOffice(blob, kind) {
 }
 
 /** 学习区：单用户本地应用，数据保存在本机服务端数据库。 */
-export function createSessionCoordinator() {
+export function createSessionCoordinator(requestPassword) {
   return new SessionCoordinator(new LearningStore(), {
     stream: streamAnswer,
-    load: async (blob, kind) => {
+    load: async (blob, kind, fileName) => {
       if (kind === 'md') {
         if (blob.size === 0) throw new Error('课件文件为空。')
         const { MarkdownDocument, prepareMarkdown } = await import('../documents/markdown.js')
@@ -39,7 +39,8 @@ export function createSessionCoordinator() {
         }
       }
       if (kind === 'pdf') {
-        const pdf = await loadPdf(blob)
+        const pdf = await loadPdf(blob, requestPassword, fileName)
+        if (!pdf) return null
         const materials = new PdfMaterials(pdf)
         return {
           totalPages: pdf.numPages,

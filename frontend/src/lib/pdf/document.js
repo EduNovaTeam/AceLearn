@@ -1,4 +1,6 @@
 import * as pdfjs from 'pdfjs-dist'
+import { t } from '@/i18n/Index.js'
+import { DocumentOpenError } from '../learning/sessions.js'
 
 pdfjs.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs'
 
@@ -9,15 +11,30 @@ export const pdfOptions = {
   wasmUrl: '/pdfjs/wasm/',
 }
 
-export async function loadPdf(blob) {
-  if (blob.size === 0) throw new Error('PDF 文件为空。')
+export async function loadPdf(blob, requestPassword, fileName = blob.name) {
+  if (blob.size === 0) throw new DocumentOpenError(t('pdfPassword.empty'))
   const data = await blob.arrayBuffer()
   const task = pdfjs.getDocument({ data, ...pdfOptions })
-  task.onPassword = () => { void task.destroy() }
+  let cancelled = false
+  if (requestPassword) {
+    task.onPassword = (updatePassword, reason) => {
+      requestPassword({
+        fileName,
+        incorrect: reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD,
+        respond(password) {
+          // Reject this challenge on cancel. pdf.js then settles task.promise; destroying first can strand it.
+          cancelled = password === null
+          updatePassword(cancelled ? new Error() : password)
+        },
+      })
+    }
+  }
   try {
     return await task.promise
   } catch {
-    throw new Error('无法打开 PDF：文件可能损坏或需要密码。')
+    await task.destroy()
+    if (cancelled) return null
+    throw new DocumentOpenError(t('pdfPassword.openFailed'))
   }
 }
 

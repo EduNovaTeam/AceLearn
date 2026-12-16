@@ -48,6 +48,8 @@
       </div>
     </div>
 
+    <PdfPassword ref="pdfPassword" />
+
     <!-- Windows NSIS 更新：挂在页面外壳上，不随路由变化。 -->
     <UpdateDialog
       v-if="coordinator && startupReady"
@@ -64,6 +66,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import SideBar from '@/components/MainPage-components/SideBar.vue'
 import WorkspaceContent from '@/components/Workspace/WorkspaceContent.vue'
+import PdfPassword from '@/components/Workspace/PdfPassword.vue'
 import UpdateDialog from '@/components/Workspace/UpdateDialog.vue'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import { ensureAppSettings, refreshAppSettings, useAppSettings } from '@/composables/useAppSettings.js'
@@ -87,6 +90,7 @@ const unavailable = computed(() => !loading.value && Boolean(loadError.value))
 // It must stay a plain object: a deep ref would proxy the pdf.js documents it
 // holds, and their private fields throw through a Proxy.
 const coordinator = shallowRef(null)
+const pdfPassword = ref(null)
 const startupReady = ref(false)
 const app = useExternalStore(coordinator)
 const learning = useExternalStore(() => app.value?.controller)
@@ -239,13 +243,15 @@ async function syncRoute() {
   if (!coordinator.value) return
   const target = routeSessionId.value
   const opened = await coordinator.value.open(target)
-  if (!opened && routeSessionId.value === target) {
-    message.error(app.value?.error || t('workbench.sessionMissing'))
+  if (!disposed && !opened && routeSessionId.value === target) {
+    if (opened !== null) message.error(app.value?.error || t('workbench.sessionMissing'))
     const active = app.value?.activeSessionId
     await router.replace(active ? `/read/${active}` : '/')
   }
 }
-watch(routeSessionId, () => { void syncRoute() })
+// Initial restoration already calls syncRoute below. A duplicate open would prompt again after cancellation.
+let followRoutes = false
+watch(routeSessionId, () => { if (followRoutes) void syncRoute() })
 
 defineExpose({ onPin, syncRoute })
 
@@ -258,8 +264,12 @@ onMounted(async () => {
   window.addEventListener('keydown', onNavigationKey)
   await ensureAppSettings()
   if (unavailable.value || disposed) return
-  coordinator.value = markRaw(createSessionCoordinator())
+  coordinator.value = markRaw(createSessionCoordinator(request => {
+    if (disposed) request.respond(null)
+    else pdfPassword.value.ask(request)
+  }))
   await nextTick()
+  if (disposed) return
   await coordinator.value.restore?.()
   if (disposed) return
   inbox = nativeDocumentInbox({
@@ -268,8 +278,9 @@ onMounted(async () => {
     acknowledge: acknowledgeNativeDocument,
     open: async (blob, document) => {
       const id = await coordinator.value.upload(new File([blob], document.name, { type: blob.type }), { path: document.path })
-      if (!id) throw new Error(app.value?.error || t('workbench.storageFailed'))
-      await openSession(id)
+      if (disposed) return
+      if (!id && app.value?.error) throw new Error(app.value.error)
+      if (id) await openSession(id)
     },
     onError: reportOpenError,
   })
@@ -282,6 +293,8 @@ onMounted(async () => {
     && app.value.sessions.some(session => session.id === last)) {
     await router.replace(`/read/${last}`)
   }
+  if (disposed) return
+  followRoutes = true
   await syncRoute()
   if (!disposed) startupReady.value = true
 })

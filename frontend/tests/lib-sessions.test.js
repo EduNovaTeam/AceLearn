@@ -423,6 +423,24 @@ it('replaces the current courseware only after the running answer finishes', asy
   expect(sessions.getSnapshot().activeSessionId).toBe(id)
 })
 
+it('cancelling a document password leaves the current session, storage and missing file link untouched', async () => {
+  const { sessions, db, dependencies, a, b } = await setup()
+  await sessions.open(a.id)
+  const file = new File(['locked'], 'locked.pdf', { type: 'application/pdf' })
+  dependencies.load.mockResolvedValueOnce(null)
+  expect(await sessions.upload(file)).toBeNull()
+  dependencies.load.mockResolvedValueOnce(null)
+  expect(await sessions.open(b.id)).toBeNull()
+  expect(sessions.getSnapshot()).toMatchObject({ activeSessionId: a.id, busy: false, error: '' })
+  expect(sessions.getSnapshot().sessions).toHaveLength(2)
+  db.loseFile(b.id)
+  await sessions.open(b.id)
+  dependencies.load.mockResolvedValueOnce(null)
+  expect(await sessions.relink(file)).toBe(false)
+  expect((await db.readSession(b.id)).workspace.fileMissing).toBe(true)
+  expect(sessions.getSnapshot().document.missing).toBe(true)
+})
+
 it('reports load and storage failures in Chinese and keeps the open session', async () => {
   const { sessions, db, dependencies, a, b, created } = await setup()
   await sessions.open(a.id)

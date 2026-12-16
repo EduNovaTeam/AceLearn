@@ -10,8 +10,12 @@ import { translationSettings } from '../translation/languages.js'
  * @typedef {{ prepare: Function, destroy(): Promise<void>|void, attach?(sessionId: string): void,
  *   view: { kind: 'pdf'|'pptx'|'docx'|'md' } & Record<string, unknown> }} MaterialHandle
  *   `attach`: the session the document belongs to is known (Markdown resolves its relative images through it).
- * @typedef {{ load(blob: Blob, kind: 'pdf'|'pptx'|'docx'|'md'): Promise<{ totalPages: number, materials: MaterialHandle }>, stream: Function }} SessionDependencies
+ * @typedef {{ load(blob: Blob, kind: 'pdf'|'pptx'|'docx'|'md', fileName?: string): Promise<{ totalPages: number, materials: MaterialHandle } | null>, stream: Function }} SessionDependencies
+ *   `load` returns null when the user cancels opening the document.
  */
+
+/** An already localized document error, safe to display in any UI language. */
+export class DocumentOpenError extends Error {}
 
 /**
  * Sessions are created only by opening a document; the route decides which one is open.
@@ -131,26 +135,34 @@ export class SessionCoordinator {
    * Load a session and its document. A document file that is gone yields materials that only report it
    * (view.missing); a document whose page count changed since it was opened (edited) updates the stored count.
    */
-  async prepare(sessionId) {
+  async prepare(sessionId, replacement) {
     const data = await this.database.readSession(sessionId)
-    if (data.workspace.fileMissing) {
+    if (data.workspace.fileMissing && !replacement) {
       const materials = missingMaterials(data.workspace)
       return { session: data.session, controller: this.controller(sessionId, data, materials), materials }
     }
-    const loaded = await this.dependencies.load(await this.database.readDocument(sessionId), data.workspace.fileType)
-    loaded.materials.attach?.(sessionId)
-    if (loaded.totalPages !== data.workspace.totalPages) {
-      try {
+    const blob = replacement ?? await this.database.readDocument(sessionId)
+    const loaded = await this.dependencies.load(blob, data.workspace.fileType, replacement?.name ?? data.workspace.fileName)
+    if (!loaded) return null
+    if (this.closed) {
+      await loaded.materials.destroy()
+      return null
+    }
+    try {
+      // Unlock the chosen file before replacing its stored location, so cancel leaves the old link intact.
+      if (replacement) data.workspace = await this.database.relink(sessionId, documentSource(replacement))
+      loaded.materials.attach?.(sessionId)
+      if (loaded.totalPages !== data.workspace.totalPages) {
         await this.database.pages(sessionId, loaded.totalPages)
         data.workspace = {
           ...data.workspace, totalPages: loaded.totalPages, currentPage: Math.min(data.workspace.currentPage, loaded.totalPages),
         }
-      } catch (cause) {
-        await loaded.materials.destroy()
-        throw cause
       }
+      return { session: data.session, controller: this.controller(sessionId, data, loaded.materials), materials: loaded.materials }
+    } catch (cause) {
+      await loaded.materials.destroy()
+      throw cause
     }
-    return { session: data.session, controller: this.controller(sessionId, data, loaded.materials), materials: loaded.materials }
   }
 
   async install(prepared, version) {
@@ -300,7 +312,7 @@ export class SessionCoordinator {
       return await action(version)
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : ''
-      this.publish({ error: /[\u3400-\u9fff]/.test(message) ? message : t('workbench.storageFailed') })
+      this.publish({ error: cause instanceof DocumentOpenError || /[\u3400-\u9fff]/.test(message) ? message : t('workbench.storageFailed') })
       return undefined
     } finally {
       controller?.setLocked(false)
@@ -331,7 +343,7 @@ export class SessionCoordinator {
 
   /**
    * Open the session named by the route (`null` = the upload page).
-   * @returns {Promise<boolean>} false when the session could not be opened.
+   * @returns {Promise<boolean|null>} false on failure, null on user cancellation.
    */
   async open(sessionId) {
     const target = sessionId ?? null
@@ -344,6 +356,7 @@ export class SessionCoordinator {
         return true
       }
       const prepared = await this.prepare(target)
+      if (!prepared) return this.closed ? false : null
       try {
         if (this.closed || version !== this.version) return false
         await this.install(prepared, version)
@@ -353,7 +366,7 @@ export class SessionCoordinator {
       return true
     })
     if (opened === true) this.rememberRoute(target)
-    return opened === true
+    return opened === undefined ? false : opened
   }
 
   /**
@@ -370,9 +383,8 @@ export class SessionCoordinator {
     }
     const relinked = await this.transition(async (version) => {
       await this.settle(this.snapshot.controller)
-      const source = documentSource(file)
-      await this.database.relink(sessionId, source.path ? { path: source.path } : { blob: source.blob ?? file })
-      const prepared = await this.prepare(sessionId)
+      const prepared = await this.prepare(sessionId, file)
+      if (!prepared) return false
       try {
         if (this.closed || version !== this.version) return false
         await this.install(prepared, version)
@@ -401,6 +413,7 @@ export class SessionCoordinator {
     const created = await this.transition(async (version) => {
       // The picked file is itself a Blob: render it directly instead of copying its bytes first.
       const loaded = await this.dependencies.load(file, kind)
+      if (!loaded) return null
       let installed = false
       try {
         if (this.closed || version !== this.version) return null
