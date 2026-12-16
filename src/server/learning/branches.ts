@@ -207,6 +207,7 @@ export function migrateChatBranchAnchors(db: Db): void {
       const { changes } = db.run(
         `UPDATE chat_messages SET content = json_set(content, '$.branch_anchor', ?)
          WHERE conversation_id = ? AND CASE WHEN json_valid(content) THEN
+           json_type(content, '$.branch_anchor') IS NULL AND
            json_type(content, '$.request_id') = 'text' AND json_extract(content, '$.request_id') NOT IN (
              SELECT request_id FROM messages WHERE conversation_id = ? AND kind = 'question') END`,
         [linearLeaf(db, row.id), row.id, row.id],

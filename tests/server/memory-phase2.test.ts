@@ -4,7 +4,7 @@ import { profileUserId } from '@/server/memory/namespaces';
 import { processProfileConsolidation } from '@/server/memory/phase2';
 import { enqueuePhase2Job, listProfileFacts, recordInjectedMemoryUsage, upsertProfileFact, type FactRow } from '@/server/memory/repository';
 import { enqueueIfSelectionChanged, listSessionMemoryJobs } from '@/server/memory/jobs';
-import { getProfileSlotEvidence, updateProfileSlot } from '@/server/memory/profile-admin';
+import { deleteProfileFactEvidence, getProfileSlotEvidence, updateProfileSlot } from '@/server/memory/profile-admin';
 import { createTestServer, type TestServer } from './helpers';
 
 let server: TestServer;
@@ -303,6 +303,70 @@ describe('processProfileConsolidation', () => {
     expect(listProfileFacts(server.db, ROOT)).toMatchObject([{
       id: fact.id, content: '练习英文写作', status: 'active', active_source_memory_output_ids: ['output-2'],
     }]);
+  });
+
+  it('keeps explicit event unlinks through a requeued merge without losing other evidence', async () => {
+    seedOutput();
+    await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({ decisions: [decision(1, 'add')], memory_summary: '' }),
+    });
+    const [fact] = listProfileFacts(server.db, ROOT);
+    server.db.run(`UPDATE session_memory_outputs SET source_fingerprint = 'v2', candidates_json = json_set(candidates_json,
+      '$[0].source_event_ids', json('["chat_message:1","chat_message:2"]'))`);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    enqueueIfSelectionChanged(server.db, ROOT);
+    const completion = completionWith({ decisions: [decision(1, 'merge', fact.id)], memory_summary: '' });
+    const interrupted = await processProfileConsolidation(server.db, ROOT, { completion: async () => {
+      const version = getProfileSlotEvidence(server.db, ROOT, fact.id).evidence_version;
+      deleteProfileFactEvidence(server.db, ROOT, fact.id, 'event:chat_message:1', version);
+      return completion();
+    } });
+    expect(interrupted).toMatchObject({ outcome: 'paused', reason: 'profile_changed' });
+    expect((await processProfileConsolidation(server.db, ROOT, { completion })).outcome).toBe('succeeded');
+    expect(listProfileFacts(server.db, ROOT)).toMatchObject([{
+      id: fact.id, status: 'active', active_source_memory_output_ids: [OUTPUT_ID], source_event_ids: ['chat_message:2'],
+    }]);
+    // Removing the output itself also wins if the same version leaves and re-enters the selection.
+    const version = getProfileSlotEvidence(server.db, ROOT, fact.id).evidence_version;
+    deleteProfileFactEvidence(server.db, ROOT, fact.id, `memory_output:${OUTPUT_ID}`, version);
+    for (const days of [0, 365]) {
+      vi.setSystemTime(Date.now() + 3_600_000);
+      enqueuePhase2Job(server.db, ROOT);
+      const result = await processProfileConsolidation(server.db, ROOT, { retentionDays: days,
+        completion: days ? completion : completionWith({ decisions: [], memory_summary: '' }) });
+      expect(result.outcome).toBe('succeeded');
+    }
+    expect(listProfileFacts(server.db, ROOT)).toMatchObject([{
+      id: fact.id, status: 'outdated', active_source_memory_output_ids: [], source_event_ids: ['chat_message:2'],
+    }]);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    server.db.run("UPDATE session_memory_outputs SET source_fingerprint = 'v3'");
+    enqueueIfSelectionChanged(server.db, ROOT);
+    expect((await processProfileConsolidation(server.db, ROOT, { completion })).outcome).toBe('succeeded');
+    expect(listProfileFacts(server.db, ROOT)).toMatchObject([{
+      id: fact.id, status: 'active', active_source_memory_output_ids: [OUTPUT_ID], source_event_ids: ['chat_message:1', 'chat_message:2'],
+    }]);
+  });
+
+  it('rejects a goal merged into a language slot before withdrawing support or replacing the baseline', async () => {
+    seedOutput(1, '请用中文讲解');
+    server.db.run(`UPDATE session_memory_outputs SET candidates_json = json_set(candidates_json,
+      '$[0].fact_type', 'language_preference', '$[0].structured_payload', json('{}'))`);
+    const initial = await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({ decisions: [decision(1, 'add')], memory_summary: '' }),
+    });
+    const before = listProfileFacts(server.db, ROOT);
+    server.db.run(`UPDATE session_memory_outputs SET source_fingerprint = 'v2', candidates_json = json_set(candidates_json,
+      '$[0].fact_type', 'learning_goal', '$[0].claim', '准备考研')`);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    enqueueIfSelectionChanged(server.db, ROOT);
+    const result = await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({ decisions: [decision(1, 'merge', before[0].id)], memory_summary: '' }),
+    });
+    expect(result).toMatchObject({ outcome: 'failed', job_status: 'backoff' });
+    expect(listProfileFacts(server.db, ROOT)).toEqual(before);
+    expect(server.db.get('SELECT source_run_id FROM memory_summaries')).toEqual({ source_run_id: initial.run_id });
+    expect(server.db.all('SELECT run_id FROM selection_snapshots WHERE is_successful_baseline = 1')).toEqual([{ run_id: initial.run_id }]);
   });
 
   it('requeues the entire selection on a confidence edit before withdrawing or committing any support', async () => {

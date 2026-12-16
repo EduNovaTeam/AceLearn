@@ -621,17 +621,43 @@ function currentOperations(
   return { operations: allowed, versions };
 }
 
+/** Each candidate belongs to one selected output. Match the frozen version, not the live row which may have moved on. */
+function unlinkedEvidence(db: Db, runId: string) {
+  type Unlink = { output_id: string; fact_id: string; user_id: string; slot_key: string | null; ref: string };
+  const rows = db.all<Unlink>(`SELECT u.output_id, u.fact_id, f.user_id, f.slot_key, u.ref
+    FROM selection_snapshots s JOIN profile_evidence_unlinks u ON u.output_id = s.source_output_id
+      AND u.source_fingerprint = s.source_fingerprint
+    JOIN profile_facts f ON f.id = u.fact_id WHERE s.run_id = ?`, [runId]);
+  const byOutput = new Map<string, Unlink[]>();
+  for (const row of rows) {
+    const entries = byOutput.get(row.output_id);
+    if (entries) entries.push(row);
+    else byOutput.set(row.output_id, [row]);
+  }
+  return byOutput;
+}
+
 function applyConsolidationOperations(
   db: Db, rootUserId: string, operations: PlannedOperation[], runId: string, now: string,
   versions: Map<string, { content: string; status: string }>,
 ): FactRow[] {
   const touched: FactRow[] = [];
+  const unlinked = unlinkedEvidence(db, runId);
   for (const operation of operations) {
-    const candidate = { ...(operation.candidate ?? {}) } as Record<string, unknown>;
+    const candidate = { ...operation.candidate };
     const targetUserId = String(operation.target_profile_id || rootUserId);
     const action = String(operation.action ?? 'skip').toLowerCase();
     if (action === 'skip') continue;
     const targetIds = uniqueSorted(normalizeList(operation.target_fact_ids));
+    const [outputId] = normalizeList(candidate['source_memory_output_ids']);
+    const exclusions = unlinked.get(outputId);
+    if (exclusions) {
+      const slot = slotKeyForFact(String(candidate['fact_type']));
+      const removed = new Set(exclusions.filter(row => row.user_id === targetUserId &&
+        (targetIds.includes(row.fact_id) || (!targetIds.length && slot && row.slot_key === slot))).map(row => row.ref));
+      if (removed.has(`memory_output:${outputId}`)) continue;
+      candidate['source_event_ids'] = normalizeList(candidate['source_event_ids']).filter(id => !removed.has(`event:${id}`));
+    }
     const targets = targetIds.length ? db.all<Record<string, unknown>>(
       `SELECT * FROM profile_facts WHERE user_id = ? AND id IN (${targetIds.map(() => '?').join(',')})`,
       [targetUserId, ...targetIds]).map(decodeFact) : [];

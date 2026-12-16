@@ -14,7 +14,7 @@ import { migrateChatBranchAnchors } from './learning/branches';
 export type DbValue = string | number | bigint | null | Uint8Array;
 export type DbRow = Record<string, unknown>;
 
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -349,17 +349,22 @@ WITH decisions AS (
 UPDATE profile_facts AS f SET user_disabled = 1, status = 'outdated', injectable = 0 FROM decisions AS d
 WHERE f.user_id = d.user_id AND f.id = d.object_id AND d.rank = 1 AND d.status = 'outdated' AND f.status <> 'deleted';
 
--- Older slot writes accumulated every preceding value's support. Only assign a replacement
--- when we can prove who wrote it; don't infer ownership from timestamps or a reinforcement.
-WITH revisions AS (
-  SELECT user_id, object_id, action, before_state, after_state,
-    ROW_NUMBER() OVER (PARTITION BY user_id, object_id ORDER BY rowid DESC) AS rank
+`;
+
+const RESTORE_SLOT_SUPPORT = `
+-- 旧版槽值替换会累积上一个值的有效来源。只修复能用审计快照证明的替换，不按时间猜测。
+WITH changes AS MATERIALIZED (
+  SELECT rowid AS ordinal, user_id, object_id, action, before_state, after_state
   FROM memory_audit_logs
   WHERE object_type = 'user_profile_facts' AND json_valid(before_state) AND json_valid(after_state)
-    AND (action IN ('edit_profile_slot', 'restore_profile_slot_value') OR (action = 'slot_profile_fact'
-      AND json_extract(before_state, '$.content') <> json_extract(after_state, '$.content')))
+    AND action IN ('edit_profile_slot', 'restore_profile_slot_value', 'slot_profile_fact', 'memory_merge', 'add_profile_fact')
+), revisions AS (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY user_id, object_id ORDER BY ordinal DESC) AS rank
+  FROM changes WHERE action IN ('edit_profile_slot', 'restore_profile_slot_value') OR (action = 'slot_profile_fact' AND (
+    json_extract(before_state, '$.content') <> json_extract(after_state, '$.content')
+    OR (json_extract(before_state, '$.status') <> 'active' AND json_extract(after_state, '$.status') = 'active')))
 ), replacements AS (
-  SELECT f.id, f.active_source_memory_output_ids AS live, r.before_state, r.after_state,
+  SELECT f.id, f.user_id, r.ordinal, f.active_source_memory_output_ids AS live, r.before_state, r.after_state,
     r.action <> 'slot_profile_fact' OR EXISTS (
       SELECT value FROM json_each(r.after_state, '$.source_event_ids') WHERE value GLOB 'tool_call:*'
       EXCEPT SELECT value FROM json_each(r.before_state, '$.source_event_ids')
@@ -367,10 +372,17 @@ WITH revisions AS (
   FROM revisions r JOIN profile_facts f ON f.id = r.object_id AND f.user_id = r.user_id
   WHERE r.rank = 1 AND f.content = json_extract(r.after_state, '$.content')
     AND f.memory_pipeline_managed = 1 AND f.status <> 'deleted' AND json_valid(f.active_source_memory_output_ids)
+), renewed AS (
+  -- 同一课件重新提取会复用输出 ID。替换之后重新加入的支撑不能被当作前任的残留。
+  SELECT r.id, added.value AS source FROM replacements r JOIN changes c
+    ON c.user_id = r.user_id AND c.object_id = r.id AND c.ordinal > r.ordinal
+  JOIN json_each(c.after_state, '$.active_source_memory_output_ids') added
+  WHERE added.value NOT IN (SELECT value FROM json_each(c.before_state, '$.active_source_memory_output_ids'))
 ), repaired AS MATERIALIZED (
   SELECT id, manual, CASE WHEN manual THEN '[]' ELSE (
     SELECT json_group_array(value) FROM json_each(live) WHERE value NOT IN (
       SELECT value FROM json_each(before_state, '$.active_source_memory_output_ids')
+      EXCEPT SELECT source FROM renewed WHERE renewed.id = replacements.id
     )) END AS support
   FROM replacements WHERE manual OR EXISTS (
     SELECT value FROM json_each(after_state, '$.active_source_memory_output_ids')
@@ -393,6 +405,17 @@ function repairMessageOrder(db: Db): void {
   ) UPDATE messages SET sequence = ranked.ordinal FROM ranked WHERE messages.id = ranked.id`);
 }
 
+/** 解除关联只约束已确认的来源版本；整理重试不得重新添加它，新的提取仍可独立提供证据。 */
+const EVIDENCE_UNLINKS = `
+CREATE TABLE IF NOT EXISTS profile_evidence_unlinks (
+  output_id TEXT NOT NULL REFERENCES session_memory_outputs(id) ON DELETE CASCADE,
+  source_fingerprint TEXT NOT NULL,
+  fact_id TEXT NOT NULL REFERENCES profile_facts(id) ON DELETE CASCADE,
+  ref TEXT NOT NULL,
+  PRIMARY KEY (output_id, source_fingerprint, fact_id, ref)
+) WITHOUT ROWID;
+`;
+
 /** 同一页、目标语言下的各分片独立保存，普通页面与旧缓存均使用第 0 片。 */
 const TRANSLATIONS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS translations (
@@ -412,11 +435,11 @@ function migrateTranslationCache(db: Db): void {
   const columns = db.all<{ name: string }>('PRAGMA table_info(translations)');
   if (!columns.length) { db.exec(TRANSLATIONS_SCHEMA); return; }
   if (columns.some(column => column.name === 'fragment')) return;
-  db.exec(`ALTER TABLE translations RENAME TO translations_v10;
+  db.exec(`ALTER TABLE translations RENAME TO translations_legacy;
     ${TRANSLATIONS_SCHEMA}
     INSERT INTO translations (session_id, page_number, target_language, source_hash, content, updated_at)
-      SELECT session_id, page_number, target_language, source_hash, content, updated_at FROM translations_v10;
-    DROP TABLE translations_v10;`);
+      SELECT session_id, page_number, target_language, source_hash, content, updated_at FROM translations_legacy;
+    DROP TABLE translations_legacy;`);
 }
 
 /** 提问附带的截图（v5）：图片文件在 <dataDir>/attachments/，这里记归属，随会话级联删除。 */
@@ -490,6 +513,7 @@ const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
     "ALTER TABLE learning_settings ADD COLUMN sidebar_position TEXT NOT NULL DEFAULT 'left' CHECK (sidebar_position IN ('left', 'top'))",
   ],
   11: [MEMORY_SCHEMA, MEMORY_PROGRESS, RESTORE_MEMORY_STATE],
+  12: [EVIDENCE_UNLINKS, RESTORE_SLOT_SUPPORT],
 };
 
 export interface RunResult { changes: number; lastInsertRowid: number }
@@ -596,12 +620,13 @@ export function openDatabase(dataDir: string): Db {
           db.exec(CHECKPOINTS_SCHEMA);
           db.exec(MEMORY_SCHEMA);
           db.exec(MEMORY_PROGRESS);
+          db.exec(EVIDENCE_UNLINKS);
           db.exec(TRANSLATIONS_SCHEMA);
           db.exec(ATTACHMENTS_SCHEMA);
         } else {
           for (let next = version + 1; next <= SCHEMA_VERSION; next += 1) {
             for (const statement of MIGRATIONS[next] ?? []) db.exec(statement);
-            if (next === 11) {
+            if (next === 12) {
               migrateChatBranchAnchors(db);
               if (db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'")) repairMessageOrder(db);
               if (db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_messages'")) {

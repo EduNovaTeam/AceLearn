@@ -412,6 +412,14 @@ export function deleteProfileFactEvidence(db: Db, namespace: string, factId: str
     chain.splice(index, 1);
     payload['superseded'] = chain;
   }
+  // The worker can be deciding on a newer version of an existing output. Pin this unlink to
+  // the version the user just confirmed; a rescheduled run must not restore that association.
+  if (kind !== 'superseded' && fact.active_source_memory_output_ids.length) {
+    db.run(`INSERT OR IGNORE INTO profile_evidence_unlinks (output_id, source_fingerprint, fact_id, ref)
+      SELECT id, source_fingerprint, ?, ? FROM session_memory_outputs WHERE user_id = ?
+        AND id IN (SELECT value FROM json_each(?))`,
+      [factId, ref, canonicalProfileUserId(namespace), jsonText(kind === 'event' ? fact.active_source_memory_output_ids : [target])]);
+  }
   const now = utcNowSeconds();
   const withdrawn = kind === 'memory_output' && fact.memory_pipeline_managed && fact.status === 'active'
     && fact.active_source_memory_output_ids.includes(target) && !activeOutputs.length;

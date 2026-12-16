@@ -104,7 +104,8 @@ export function normalizeConsolidationOutput(
     if ((decision.action === 'merge' && ids.length !== 1)
       || (decision.action === 'add' && ids.length !== 0)
       || (['replace', 'deprecate', 'conflict'].includes(decision.action) && !ids.length)
-      || new Set(ids).size !== ids.length || ids.some(id => !facts.some(fact => fact['id'] === id))) {
+      || new Set(ids).size !== ids.length || ids.some(id => !facts.some(fact => fact['id'] === id
+        && (decision.action !== 'merge' || fact['fact_type'] === candidate['fact_type'])))) {
       throw new Error('Invalid or out-of-scope Phase-2 target.');
     }
     decision.reason = decision.reason.slice(0, 240);

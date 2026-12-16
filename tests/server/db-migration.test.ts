@@ -126,6 +126,32 @@ describe('database migration', () => {
     } finally { db.close(); rmSync(dataDir, { recursive: true, force: true }); }
   });
 
+  it('upgrades a v11 cache without losing ordinary translations and accepts another fragment', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'acelearn-v11-cache-'));
+    try {
+      const old = openDatabase(dataDir);
+      try {
+        old.exec(`PRAGMA user_version = 11;
+          DROP TABLE profile_evidence_unlinks;
+          INSERT INTO sessions (id,title,document_id,file_name,file_type,file_size,total_pages,created_at,updated_at,last_used_at)
+            VALUES ('s','A','a','a.pdf','pdf',1,1,1,1,1);
+          DROP TABLE translations;
+          CREATE TABLE translations (session_id TEXT, page_number INTEGER, target_language TEXT,
+            source_hash TEXT, content TEXT, updated_at INTEGER, PRIMARY KEY(session_id,page_number,target_language));
+          INSERT INTO translations VALUES ('s',1,'en','old','["cached"]',10);`);
+      } finally { old.close(); }
+      const db = openDatabase(dataDir);
+      try {
+        db.run(`INSERT INTO translations (session_id,page_number,target_language,fragment,source_hash,content,updated_at)
+          VALUES ('s',1,'en',1,'other','["fragment"]',11)`);
+        expect(db.all('SELECT fragment,content FROM translations ORDER BY fragment'))
+          .toEqual([{ fragment: 0, content: '["cached"]' }, { fragment: 1, content: '["fragment"]' }]);
+        db.run("DELETE FROM sessions WHERE id = 's'");
+        expect(db.get('SELECT 1 FROM translations')).toBeUndefined();
+      } finally { db.close(); }
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
   it('restores an empty v10 extraction only up to its collection time and keeps later messages eligible', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'acelearn-empty-upgrade-'));
     try {
@@ -177,6 +203,23 @@ describe('database migration', () => {
             source_memory_output_ids,active_source_memory_output_ids,created_at,updated_at)
             VALUES (?, 'u','language',?,?,1,?,?,'1','1')`, [id, after.content, after.source_event_ids, active, active]);
         }
+        for (const id of ['renewed', 'reactivated', 'withdrawn']) {
+          const before = { content: '中文', status: 'active', source_event_ids: [], active_source_memory_output_ids: ['a'] };
+          const next = { ...before, content: '英文', active_source_memory_output_ids: ['a', 'b'] };
+          const audit = (action: string, from: object, to: object) => old.run(`INSERT INTO memory_audit_logs
+            (id,user_id,action,object_type,object_id,before_state,after_state,created_at)
+            VALUES (?, 'u', ?, 'user_profile_facts', ?, ?, ?, '1')`, [randomUUID(), action, id, from, to]);
+          audit('slot_profile_fact', before, next);
+          if (id === 'renewed') {
+            audit('memory_merge', { ...next, active_source_memory_output_ids: [] }, { ...next, active_source_memory_output_ids: ['a'] });
+          } else if (id === 'reactivated') {
+            const inactive = { ...next, status: 'deprecated', active_source_memory_output_ids: ['a'] };
+            audit('slot_profile_fact', inactive, { ...inactive, status: 'active', source_event_ids: ['tool_call:restore'] });
+          }
+          old.run(`INSERT INTO profile_facts (id,user_id,fact_type,content,memory_pipeline_managed,
+            source_memory_output_ids,active_source_memory_output_ids,created_at,updated_at)
+            VALUES (?, 'u','language_preference','英文',1,'["a","b"]','["a"]','1','1')`, [id]);
+        }
       } finally { old.close(); }
       const db = openDatabase(dataDir);
       try {
@@ -186,6 +229,11 @@ describe('database migration', () => {
         expect(read('agent')).toEqual({ managed: 0, active: '[]', historical: '["a"]' });
         expect(read('ambiguous')).toEqual({ managed: 1, active: '["a"]', historical: '["a"]' });
         expect(read('reinforced')).toEqual({ managed: 1, active: '["a","b"]', historical: '["a","b"]' });
+        expect(read('renewed')).toEqual({ managed: 1, active: '["a"]', historical: '["a","b"]' });
+        expect(read('reactivated')).toEqual({ managed: 0, active: '[]', historical: '["a","b"]' });
+        expect(db.all(`SELECT id,status,injectable FROM profile_facts WHERE id IN ('renewed','reactivated','withdrawn') ORDER BY id`))
+          .toEqual([{ id: 'reactivated', status: 'active', injectable: 1 }, { id: 'renewed', status: 'active', injectable: 1 },
+            { id: 'withdrawn', status: 'outdated', injectable: 0 }]);
       } finally { db.close(); }
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
@@ -263,7 +311,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(12);
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'profile_facts'")?.name)
           .toBe('profile_facts');
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'translations'")?.name)
@@ -299,7 +347,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(12);
         expect(db.get<{ title: string }>("SELECT title FROM sessions WHERE id = 'session-1'")?.title).toBe('旧会话');
         expect(db.get<{ sidebar_pinned: number; chat_panel_json: string; translation_json: string | null }>(
           'SELECT sidebar_pinned, chat_panel_json, translation_json FROM learning_settings WHERE id = 1',
@@ -338,7 +386,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(12);
         expect(db.get<{ content: string; attachments_json: string | null }>("SELECT content, attachments_json FROM messages WHERE id = 'message-1'"))
           .toEqual({ content: '旧问题', attachments_json: null });
         db.run("INSERT INTO attachments (id, session_id, media_type, byte_size, created_at) VALUES ('shot-1', 'session-1', 'image/png', 10, 5)");
@@ -379,7 +427,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(12);
         expect(db.all('SELECT id, session_id, position, created_at FROM conversations')).toEqual([
           { id: 'session-1', session_id: 'session-1', position: 0, created_at: 1 },
         ]);
@@ -430,7 +478,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(12);
         expect(db.get('SELECT id, file_name, file_path FROM sessions')).toEqual({ id: 'session-1', file_name: '旧课件.pdf', file_path: null });
         expect(db.get('SELECT sidebar_pinned, chat_panel_json, last_session_id FROM learning_settings')).toEqual({
           sidebar_pinned: 0, chat_panel_json: '{"collapsed":true,"width":512}', last_session_id: null,
@@ -498,7 +546,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(12);
         expect(db.all('SELECT id, parent_request_id FROM messages ORDER BY sequence')).toEqual([
           { id: 'q1-user', parent_request_id: null }, { id: 'q1-answer', parent_request_id: null },
           { id: 'q2-user', parent_request_id: 'q1' }, { id: 'q2-answer', parent_request_id: 'q1' },
@@ -547,7 +595,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(12);
         expect(db.get('SELECT content, reasoning, tools_json FROM messages')).toEqual({ content: '旧回答', reasoning: '旧思考', tools_json: null });
       } finally {
         db.close();
