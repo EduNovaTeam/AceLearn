@@ -59,10 +59,19 @@ function outputContinuations(): number {
 /** 续写保留本轮已取得的工具结果和页图，先预留它们与未完正文的空间，再决定保留多少历史。 */
 async function continuationPrompt(options: PrepareChatContextOptions, partial: string, outputTokens: number,
   exchange: readonly ModelMessage[]) {
-  const prefix: ModelMessage = { role: 'assistant', content: partial };
+  // Each earlier step's visible text is already interleaved with its tool calls in exchange.
+  // Only append the suffix generated after the last such step, even on a second continuation.
+  let included = 0;
+  let reserved = outputTokens;
+  for (const message of exchange) {
+    reserved += estimateMessage(message);
+    if (message.role !== 'assistant') continue;
+    if (typeof message.content === 'string') included += message.content.length;
+    else for (const part of message.content) if (part.type === 'text') included += part.text.length;
+  }
+  const prefix: ModelMessage | null = included < partial.length ? { role: 'assistant', content: partial.slice(included) } : null;
   const instruction: ModelMessage = { role: 'user', content: CONTINUE_PROMPT };
-  let reserved = outputTokens + estimateMessage(prefix) + estimateMessage(instruction);
-  for (const message of exchange) reserved += estimateMessage(message);
+  reserved += (prefix ? estimateMessage(prefix) : 0) + estimateMessage(instruction);
   if (reserved >= options.contextWindowTokens) return null;
   try {
     const prepared = await prepareChatContext(options.db, {
@@ -70,7 +79,9 @@ async function continuationPrompt(options: PrepareChatContextOptions, partial: s
       capabilities: { ...options.capabilities, toolCalls: options.capabilities.toolCalls ? 'results' : false },
     });
     const next = toModelMessages(prepared);
-    next.messages.push(...exchange, prefix, instruction);
+    next.messages.push(...exchange);
+    if (prefix) next.messages.push(prefix);
+    next.messages.push(instruction);
     return next;
   } catch (cause) {
     if (cause instanceof ChatContextBudgetError || cause instanceof ChatContextCompactionError) return null;

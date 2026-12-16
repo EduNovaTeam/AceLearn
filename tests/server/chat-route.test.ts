@@ -421,6 +421,25 @@ describe('POST /api/chat', () => {
     expect(costs[1] - costs[0]).toBe(1000);
   });
 
+  it('continues a mixed text and tool step twice without repeating the pre-tool text or charging it twice', async () => {
+    const intro = '先'.repeat(1024);
+    stub = await startModelStub((_body, index, res) => {
+      if (index === 0) writeSse(res, [textChunk(intro), toolCallChunk('read_pages', { pages: [1] }), chunk({}, 'tool_calls'), DONE]);
+      else writeSse(res, [textChunk(`回答${index}`), chunk({}, index === 3 ? 'stop' : 'length'), DONE]);
+    });
+    await configure(stub.url, { imageInput: false, contextWindowTokens: 8192 });
+    const streamed = await (await chat(payload())).text();
+    expect(streamed).toContain('回答3');
+    expect(stub.requests).toHaveLength(4);
+    for (const index of [2, 3]) {
+      const messages = requestBody(index).messages!;
+      expect(JSON.stringify(messages).split(intro)).toHaveLength(2);
+      expect(messages.filter(message => message.role === 'tool')).toHaveLength(1);
+      expect(messages.at(-2)).toMatchObject({ role: 'assistant', content: index === 2 ? '回答1' : '回答1回答2' });
+    }
+    expect(chatMessages().at(-1)).toMatchObject({ status: 'done', text: `${intro}回答1回答2回答3` });
+  });
+
   it.each(['zh', 'en'])('keeps results but not tool instructions in the final round and both continuations (%s)', async language => {
     stub = await startModelStub((_body, index, res) => {
       if (index === 0) writeSse(res, [toolCallChunk('read_pages', { pages: [1] }), chunk({}, 'tool_calls'), DONE]);
