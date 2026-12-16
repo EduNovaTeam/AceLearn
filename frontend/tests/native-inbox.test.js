@@ -47,6 +47,20 @@ describe('native document inbox', () => {
     expect(pending).toEqual([])
   })
 
+  it('coalesces a burst of payload-free notifications while the first queue snapshot is in flight', async () => {
+    const { dependencies, inbox, pending } = fixture([entry('first')])
+    const initial = inbox.drain()
+    const ids = ['a', 'b', 'c', 'd']
+    for (const id of ids) {
+      pending.push(entry(id))
+      void inbox.drain()
+    }
+    await initial
+    expect(dependencies.open.mock.calls.map(call => call[1].id)).toEqual(['first', ...ids])
+    expect(dependencies.list).toHaveBeenCalledTimes(2)
+    expect(pending).toEqual([])
+  })
+
   it('retries a failed acknowledgement without creating the already opened session again', async () => {
     const { dependencies, inbox, pending } = fixture([entry('a')])
     dependencies.acknowledge.mockRejectedValueOnce(new Error('ack failed'))

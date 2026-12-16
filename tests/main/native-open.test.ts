@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { documentArguments, queueDocumentArguments, resolveDocumentPath } from '@/main/native-open';
+import { documentArguments, resolveDocumentPath, secondInstanceDocuments } from '@/main/native-open';
 import { NativeOpenRegistry } from '@/server/native-open';
 
 const folders: string[] = [];
@@ -36,7 +36,23 @@ describe('documentArguments', () => {
   it('keeps files after -- even when their names start with a dash', () => {
     const dir = folder();
     const file = document(dir, '-notes.md');
-    expect(documentArguments(['/opt/AceLearn/AceLearn', '--', file], { cwd: dir })).toEqual([file]);
+    expect(documentArguments([process.execPath, '-notes.md'], { cwd: dir })).toEqual([]);
+    expect(documentArguments([process.execPath, '--', '-notes.md'], { cwd: dir })).toEqual([file]);
+  });
+
+  it('keeps significant whitespace without turning an unsupported or blank path into a different file', () => {
+    const dir = folder();
+    document(dir, '讲义.md', 'wrong document');
+    const spaced = document(dir, ' 讲义.md', 'requested document');
+    const registry = new NativeOpenRegistry();
+    const documents = documentArguments([process.execPath, ' 讲义.md', '讲义.md '], { cwd: dir });
+    const forwarded = [process.execPath, '讲义.md', '讲义.md'];
+    for (const path of secondInstanceDocuments({ documents }, forwarded, dir)) registry.add(path);
+    expect(secondInstanceDocuments({ documents: [] }, forwarded, dir)).toEqual([]);
+    expect(secondInstanceDocuments({}, forwarded, dir)).toEqual([join(dir, '讲义.md'), join(dir, '讲义.md')]);
+    expect(registry.pending().map(item => item.path)).toEqual([spaced]);
+    expect(resolveDocumentPath('   ', { cwd: dir })).toBeNull();
+    expect(resolveDocumentPath('讲义.md\n', { cwd: dir })).toBeNull();
   });
 
   it('resolves relative paths against the second-instance working directory', () => {
@@ -74,13 +90,14 @@ describe('documentArguments', () => {
   });
 });
 
-describe('queueDocumentArguments', () => {
+describe('native document queue', () => {
   it('queues real supported files in argument order and leaves duplicates as separate requests', () => {
     const dir = folder();
     const pdf = document(dir, '课件 1.pdf', '%PDF-1.7');
     const markdown = document(dir, '讲义.markdown', '# notes');
     const registry = new NativeOpenRegistry();
-    const added = queueDocumentArguments(registry, ['/opt/AceLearn/AceLearn', pdf, markdown, pdf], { cwd: dir });
+    for (const path of documentArguments(['/opt/AceLearn/AceLearn', pdf, markdown, pdf], { cwd: dir })) registry.add(path);
+    const added = registry.pending();
     expect(added).toHaveLength(3);
     expect(new Set(added.map(item => item.id)).size).toBe(3);
     expect(registry.pending().map(item => item.path)).toEqual([pdf, markdown, pdf]);
@@ -90,10 +107,10 @@ describe('queueDocumentArguments', () => {
     const dir = folder();
     mkdirSync(join(dir, 'chapter.pdf'));
     const registry = new NativeOpenRegistry();
-    const added = queueDocumentArguments(registry, [
+    for (const path of documentArguments([
       '/opt/AceLearn/AceLearn', join(dir, 'missing.pdf'), join(dir, 'chapter.pdf'), join(dir, 'notes.txt'),
-    ], { cwd: dir });
-    expect(added).toEqual([]);
+    ], { cwd: dir })) registry.add(path);
+    expect(registry.pending()).toEqual([]);
     expect(registry.size).toBe(0);
   });
 });

@@ -53,6 +53,9 @@ function createBridge(initial, options = {}) {
       options.onSubscribe?.(bridge)
       return () => listeners.delete(listener)
     },
+    async dismissUpdate() {
+      bridge.emit({ status: 'dismissed' })
+    },
     async downloadUpdate() {
       calls.push('download')
       if (options.downloadFails > 0) {
@@ -82,6 +85,53 @@ it('offers the update, and 稍后提醒 only dismisses this run without download
   expect(dialog.text()).toContain('新版本 v9.9.9 已发布')
   await wrapper.get('[data-testid="update-later"]').trigger('click')
   await nextTick()
+  expect(wrapper.find('[data-testid="update-dialog"]').exists()).toBe(false)
+  expect(bridge.calls).toEqual([])
+  const reloaded = mountDialog(bridge)
+  await flushPromises()
+  expect(reloaded.wrapper.find('[data-testid="update-dialog"]').exists()).toBe(false)
+})
+
+it('does not replay a verified download after a failed save, Later and a renderer reload', async () => {
+  const bridge = createBridge({ revision: 2, status: 'downloaded', version: '9.9.9' })
+  const { wrapper, resume } = mountDialog(bridge, { prepare: async () => { throw new Error('save failed') } })
+  await flushPromises()
+  expect(wrapper.get('[data-testid="update-error"]').text()).toContain('save failed')
+  expect(resume).toHaveBeenCalledTimes(1)
+  await wrapper.get('[data-testid="update-later"]').trigger('click')
+  await flushPromises()
+  wrapper.unmount()
+  mounted.splice(mounted.indexOf(wrapper), 1)
+  const reloaded = mountDialog(bridge)
+  await flushPromises()
+  expect(reloaded.wrapper.find('[data-testid="update-dialog"]').exists()).toBe(false)
+  expect(reloaded.prepare).not.toHaveBeenCalled()
+  expect(bridge.calls).toEqual([])
+})
+
+it('releases a pending save without installing when a dismissal supersedes a downloaded snapshot', async () => {
+  const pending = Promise.withResolvers()
+  const bridge = createBridge({ revision: 2, status: 'downloaded', version: '9.9.9' })
+  const { wrapper, resume } = mountDialog(bridge, { prepare: () => pending.promise })
+  await flushPromises()
+  expect(wrapper.get('[data-testid="update-preparing"]').text()).toContain('等待当前生成和翻译完成')
+  bridge.emit({ status: 'dismissed' })
+  pending.resolve()
+  await flushPromises()
+  expect(resume).toHaveBeenCalledTimes(1)
+  expect(wrapper.find('[data-testid="update-dialog"]').exists()).toBe(false)
+  expect(bridge.calls).toEqual([])
+})
+
+it('keeps the prompt actionable when the main process did not accept Later', async () => {
+  const bridge = createBridge({ revision: 1, status: 'available', version: '9.9.9' })
+  vi.spyOn(bridge, 'dismissUpdate').mockRejectedValueOnce(new Error('unavailable'))
+  const { wrapper } = mountDialog(bridge)
+  await flushPromises()
+  await wrapper.get('[data-testid="update-later"]').trigger('click')
+  await flushPromises()
+  await wrapper.get('[data-testid="update-later"]').trigger('click')
+  await flushPromises()
   expect(wrapper.find('[data-testid="update-dialog"]').exists()).toBe(false)
   expect(bridge.calls).toEqual([])
 })

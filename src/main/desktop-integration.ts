@@ -49,8 +49,7 @@ export class DesktopIntegrationError extends Error {
 }
 
 function absoluteOrNull(value: string | undefined): string | null {
-  const trimmed = (value ?? '').trim();
-  return trimmed && isAbsolute(trimmed) ? trimmed : null;
+  return value && isAbsolute(value) ? value : null;
 }
 
 /** `$XDG_DATA_HOME`（必须是绝对路径）或 `$HOME/.local/share`；都没有时为 null。 */
@@ -128,9 +127,9 @@ function iconReceipt(dataHome: string, entry: string): { path: string; digest: s
   return ICON_DIRECTORIES.includes(size) && digest ? { path: iconFilePath(dataHome, size), digest } : null;
 }
 
-function matchesReceipt(receipt: { path: string; digest: string } | null): boolean {
+function matchesReceipt(receipt: { path: string; digest: string } | null, content?: Uint8Array): boolean {
   if (!receipt) return false;
-  try { return createHash('sha256').update(readFileSync(receipt.path)).digest('hex') === receipt.digest; } catch { return false; }
+  try { return createHash('sha256').update(content ?? readFileSync(receipt.path)).digest('hex') === receipt.digest; } catch { return false; }
 }
 
 function sameContent(path: string, content: Uint8Array): boolean {
@@ -171,36 +170,41 @@ export function installLinuxDesktopIntegration(options: DesktopIntegrationOption
     throw new DesktopIntegrationError('occupied', `Refusing to overwrite ${desktopFile}`);
   }
 
-  const previous = existsSync(desktopFile) ? iconReceipt(dataHome, readFileSync(desktopFile, 'utf8')) : null;
-  let ownsIcon = false;
-  let iconFile: string | null = null;
-  let iconContent: Uint8Array | null = null;
+  let entry = desktopEntryContents(options.executable, DESKTOP_ICON_NAME, options.dataDir);
+  let iconContent: Buffer | null = null;
   if (options.iconSource) {
-    try {
-      iconContent = readFileSync(options.iconSource);
-      iconFile = iconFilePath(dataHome, pngSize(iconContent)?.width ?? 512);
-      ownsIcon = !existsSync(iconFile) || (previous?.path === iconFile && matchesReceipt(previous));
-      if (existsSync(iconFile) && !ownsIcon && !sameContent(iconFile, iconContent)) {
-        throw new DesktopIntegrationError('occupied', `Refusing to overwrite ${iconFile}`);
-      }
-    } catch (cause) {
-      if (cause instanceof DesktopIntegrationError) throw cause;
-      iconContent = null;
-      iconFile = null;
+    try { iconContent = readFileSync(options.iconSource); } catch { /* The bundled icon is optional. */ }
+  }
+  const iconFile = iconContent ? iconFilePath(dataHome, pngSize(iconContent)?.width ?? 512) : null;
+  let previousIcon: Buffer | null = null;
+  let changeIcon = false;
+  if (iconFile && iconContent) {
+    const receipt = existsSync(desktopFile) ? iconReceipt(dataHome, readFileSync(desktopFile, 'utf8')) : null;
+    previousIcon = existsSync(iconFile) ? readFileSync(iconFile) : null;
+    changeIcon = !previousIcon?.equals(iconContent);
+    if (!previousIcon || (receipt?.path === iconFile && matchesReceipt(receipt, previousIcon))) {
+      const size = basename(dirname(dirname(iconFile))).split('x')[0];
+      entry += `X-AceLearn-Icon-Size=${size}\nX-AceLearn-Icon-SHA256=${createHash('sha256').update(iconContent).digest('hex')}\n`;
+    } else if (changeIcon) {
+      throw new DesktopIntegrationError('occupied', `Refusing to overwrite ${iconFile}`);
     }
   }
 
   mkdirSync(applicationsDir, { recursive: true, mode: 0o755 });
-  if (iconFile && iconContent) {
+  if (changeIcon && iconFile && iconContent) {
     mkdirSync(dirname(iconFile), { recursive: true, mode: 0o755 });
-    if (!existsSync(iconFile) || !sameContent(iconFile, iconContent)) writeAtomic(iconFile, iconContent);
+    writeAtomic(iconFile, iconContent);
   }
-  let entry = desktopEntryContents(options.executable, DESKTOP_ICON_NAME, options.dataDir);
-  if (ownsIcon && iconFile && iconContent) {
-    const size = basename(dirname(dirname(iconFile))).split('x')[0];
-    entry += `X-AceLearn-Icon-Size=${size}\nX-AceLearn-Icon-SHA256=${createHash('sha256').update(iconContent).digest('hex')}\n`;
+  try {
+    writeAtomic(desktopFile, entry);
+  } catch (cause) {
+    // The desktop entry is the ownership receipt. Undo only our write, never a subsequent replacement.
+    if (changeIcon && iconFile && iconContent && sameContent(iconFile, iconContent)) {
+      if (previousIcon) writeAtomic(iconFile, previousIcon);
+      else rmSync(iconFile, { force: true });
+    }
+    throw cause;
   }
-  writeAtomic(desktopFile, entry);
   (options.refresh ?? defaultRefresh)(applicationsDir, env);
   return { desktopFile, iconFile };
 }

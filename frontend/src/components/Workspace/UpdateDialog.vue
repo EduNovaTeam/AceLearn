@@ -37,7 +37,7 @@
     </div>
     <template v-if="phase === 'offer' || phase === 'error'" #footer>
       <div class="update-actions">
-        <n-button data-testid="update-later" :disabled="working" @click="dismissed = true">{{ t('updater.later') }}</n-button>
+        <n-button data-testid="update-later" :disabled="working" @click="later">{{ t('updater.later') }}</n-button>
         <n-button v-if="phase === 'offer'" type="primary" data-testid="update-start" @click="startDownload">{{ t('updater.updateNow') }}</n-button>
         <n-button v-else type="primary" data-testid="update-retry" :disabled="working" @click="retry">{{ t('updater.retry') }}</n-button>
       </div>
@@ -49,6 +49,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NProgress, NSpin } from 'naive-ui'
 import { t } from '@/i18n/Index.js'
+import { dismissUpdate } from '@/lib/update.js'
 import AppModal from '@/components/AppModal.vue'
 
 const props = defineProps({
@@ -87,12 +88,13 @@ function release() {
 
 function accept(next) {
   // Unsupported/null snapshots cannot erase a state already delivered by an event.
-  if (disposed || !next || next.revision <= revision) return
+  if (disposed || !next || next.revision <= revision || state.value?.status === 'dismissed') return
   revision = next.revision
   state.value = next
-  if (next.status === 'error') {
+  if (next.status === 'dismissed' || next.status === 'error') {
     operation += 1
-    failure.value = { kind: next.error }
+    if (next.status === 'dismissed') dismissed.value = true
+    failure.value = next.status === 'error' ? { kind: next.error } : null
     stage.value = ''
     release()
   } else if (next.status === 'downloaded' && !dismissed.value && !failure.value && !installing.value && stage.value !== 'installing') {
@@ -116,6 +118,12 @@ onBeforeUnmount(() => {
   unsubscribe?.()
   release()
 })
+
+async function later() {
+  if (working.value || dismissed.value) return
+  dismissed.value = true
+  if (!await dismissUpdate() && !disposed && state.value?.status !== 'dismissed') dismissed.value = false
+}
 
 async function startDownload() {
   if (working.value) return

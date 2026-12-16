@@ -15,7 +15,13 @@ async function installUpdateBridge(page: Page, result: { version: string; url: s
     const state = { asks: 0 };
     Object.assign(window, { __updateBridge: state });
     Object.defineProperty(window, 'deckrush', {
-      value: { async checkForUpdate() { state.asks += 1; return answer; } },
+      value: {
+        async checkForUpdate() {
+          state.asks += 1;
+          return sessionStorage.getItem('notice-dismissed') ? null : answer;
+        },
+        async dismissUpdate() { sessionStorage.setItem('notice-dismissed', '1'); },
+      },
     });
   }, result);
 }
@@ -66,6 +72,9 @@ test('a newer release shows in the top right corner of the new-conversation page
   await page.getByRole('button', { name: '新建会话' }).click();
   await expect(page.locator('.upload-dialog')).toBeVisible();
   await expect(notice).toHaveCount(0);
+  await page.reload();
+  await expect.poll(() => asks(page)).toBe(1);
+  await expect(notice).toHaveCount(0);
 });
 
 test('no notice without a newer release or outside the desktop app', async ({ page }) => {
@@ -84,6 +93,7 @@ test('no notice without a newer release or outside the desktop app', async ({ pa
 
 interface InstalledUpdateHarness {
   calls: ('download' | 'install')[];
+  snapshots: number;
   emit(state: Omit<InstallUpdateState, 'revision'>): void;
 }
 interface InstalledBridgeWindow { __installedUpdate: InstalledUpdateHarness }
@@ -91,11 +101,15 @@ interface InstalledBridgeWindow { __installedUpdate: InstalledUpdateHarness }
 /** Test-only preload stand-in. No production override or renderer-supplied executable path is involved. */
 async function installedUpdateBridge(page: Page, installFailures = 0): Promise<void> {
   await page.addInitScript(({ failures, release }) => {
-    let state: InstallUpdateState = { revision: 1, status: 'available', version: '9.9.9' };
+    // Only this test bridge uses tab storage to simulate process memory across reader reloads.
+    let state: InstallUpdateState = {
+      revision: 1, status: sessionStorage.getItem('update-dismissed') ? 'dismissed' : 'available', version: '9.9.9',
+    };
     const listeners = new Set<(state: InstallUpdateState) => void>();
     let remainingFailures = failures;
     const harness: InstalledUpdateHarness = {
       calls: [],
+      snapshots: 0,
       emit(next) {
         state = { version: '9.9.9', ...next, revision: state.revision + 1 };
         for (const listener of listeners) listener(state);
@@ -104,8 +118,12 @@ async function installedUpdateBridge(page: Page, installFailures = 0): Promise<v
     Object.assign(window, { __installedUpdate: harness });
     Object.defineProperty(window, 'deckrush', {
       value: {
-        async checkForUpdate() { return { version: '9.9.9', url: release, installable: true }; },
-        async getUpdateState() { return state; },
+        async checkForUpdate() { return state.status === 'dismissed' ? null : { version: '9.9.9', url: release, installable: true }; },
+        async getUpdateState() { harness.snapshots += 1; return state; },
+        async dismissUpdate() {
+          sessionStorage.setItem('update-dismissed', '1');
+          harness.emit({ status: 'dismissed' });
+        },
         onUpdateState(listener: (state: InstallUpdateState) => void) {
           listeners.add(listener);
           return () => { listeners.delete(listener); };
@@ -149,6 +167,14 @@ test('NSIS offers an update globally; later downloads nothing and suppresses the
   await expect(page.getByTestId('update-dialog')).toHaveCount(0);
   await pushUpdate(page, { status: 'available' });
   await expect(page.getByTestId('update-dialog')).toHaveCount(0);
+  expect(await updateCalls(page)).toEqual([]);
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => {
+    const bridged: InstalledBridgeWindow = Object(window);
+    return bridged.__installedUpdate.snapshots;
+  })).toBe(1);
+  await expect(page.getByTestId('update-dialog')).toHaveCount(0);
+  await expect(page.getByTestId('update-notice')).toHaveCount(0);
   expect(await updateCalls(page)).toEqual([]);
 });
 

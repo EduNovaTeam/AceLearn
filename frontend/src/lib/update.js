@@ -18,9 +18,16 @@ export function availableUpdate() {
   return pending
 }
 
-/** 用户关掉了提示：本次运行内不再显示（下次启动仍会检查）。 */
-export function dismissUpdate() {
+/** Suppress remounts immediately; the main process also suppresses full reloads until the next launch. */
+export async function dismissUpdate() {
   dismissed = true
+  try {
+    await window.deckrush.dismissUpdate()
+  } catch {
+    // Leave the action available if the main process did not acknowledge it.
+    dismissed = false
+  }
+  return dismissed
 }
 
 export function updateDismissed() {

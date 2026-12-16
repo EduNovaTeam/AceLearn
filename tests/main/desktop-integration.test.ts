@@ -1,12 +1,19 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import type * as FileSystem from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DESKTOP_FILE_NAME, DESKTOP_ICON_NAME, DESKTOP_MARKER, DesktopIntegrationError, desktopDataHome,
   desktopEntryContents, desktopExecutable, escapeDesktopExecArgument, installLinuxDesktopIntegration,
   pngSize, removeLinuxDesktopIntegration,
 } from '@/main/desktop-integration';
+
+// Fail only the atomic commit of the entry, even on systems where chmod cannot make a directory unwritable.
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof FileSystem>();
+  return { ...fs, renameSync: vi.fn(fs.renameSync) };
+});
 
 const folders: string[] = [];
 
@@ -17,6 +24,7 @@ function folder(): string {
 }
 
 afterEach(() => {
+  vi.mocked(renameSync).mockReset();
   for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -84,6 +92,58 @@ describe('desktop integration paths', () => {
     expect(entry).toContain(DESKTOP_MARKER);
     expect(existsSync(result.iconFile as string)).toBe(true);
     expect(calls).toEqual([join(xdg, 'applications')]);
+  });
+
+  it('validates the complete command before writing the icon', () => {
+    const root = folder();
+    const { env, xdg } = environment(root);
+    const iconSource = join(root, 'icon.png');
+    writeFileSync(iconSource, png());
+    const executable = desktopExecutable({ APPIMAGE: '/opt/AceLearn.AppImage\n' }, '/tmp/mounted', true);
+    expect(() => installLinuxDesktopIntegration({ env, executable, iconSource, refresh: () => {} })).toThrow(DesktopIntegrationError);
+    expect(() => installLinuxDesktopIntegration({
+      env, executable: '/opt/AceLearn', dataDir: '/tmp/bad\nprofile', iconSource, refresh: () => {},
+    })).toThrow(DesktopIntegrationError);
+    expect(existsSync(join(xdg, 'icons'))).toBe(false);
+    expect(existsSync(join(xdg, 'applications', DESKTOP_FILE_NAME))).toBe(false);
+  });
+
+  it.each(['new', 'owned', 'replaced externally', 'identical third-party'])('rolls back only this install’s changes for a %s icon when publishing fails', kind => {
+    const root = folder();
+    const { env, xdg } = environment(root);
+    const iconSource = join(root, 'icon.png');
+    const desktop = join(xdg, 'applications', DESKTOP_FILE_NAME);
+    const target = join(xdg, 'icons', 'hicolor', '512x512', 'apps', `${DESKTOP_ICON_NAME}.png`);
+    const options = { env, executable: '/opt/AceLearn', iconSource, refresh: () => {} };
+    const original = png();
+    if (kind === 'owned') {
+      writeFileSync(iconSource, original);
+      installLinuxDesktopIntegration(options);
+    }
+    const previous = kind === 'owned' ? readFileSync(desktop) : null;
+    const next = Buffer.concat([original, Buffer.from('new icon')]);
+    writeFileSync(iconSource, next);
+    if (kind === 'identical third-party') {
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, next);
+    }
+    const rename = vi.mocked(renameSync).getMockImplementation()!;
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (destination !== desktop) return rename(source, destination);
+      if (kind === 'replaced externally') writeFileSync(target, 'user replacement');
+      throw new Error('entry commit failed');
+    });
+    expect(() => installLinuxDesktopIntegration(options)).toThrow('entry commit failed');
+    if (previous) expect(readFileSync(desktop)).toEqual(previous);
+    else expect(existsSync(desktop)).toBe(false);
+    if (kind === 'new') expect(existsSync(target)).toBe(false);
+    if (kind === 'owned') {
+      expect(readFileSync(target)).toEqual(original);
+      expect(removeLinuxDesktopIntegration(options)).toBe(true);
+      expect(existsSync(target)).toBe(false);
+    }
+    if (kind === 'replaced externally') expect(readFileSync(target, 'utf8')).toBe('user replacement');
+    if (kind === 'identical third-party') expect(readFileSync(target)).toEqual(next);
   });
 
   it('refuses to overwrite a third-party desktop file and leaves it byte-for-byte intact', () => {

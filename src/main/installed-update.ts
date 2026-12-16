@@ -61,6 +61,7 @@ export class InstalledNsisUpdater extends NsisUpdater {
 
 /** Minimal dependency seam; all download verification remains inside NsisUpdater. */
 export interface InstalledUpdater {
+  readonly netSession: { webRequest: Pick<Electron.WebRequest, 'onBeforeSendHeaders'> };
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
   autoRunAppAfterInstall: boolean;
@@ -110,7 +111,6 @@ export class InstalledUpdateService {
   private state: InstallUpdateState = { revision: 0, status: 'idle' };
   private checkPromise: Promise<AvailableUpdate | null> | null = null;
   private downloadPromise: Promise<void> | null = null;
-  private downloaded = false;
   private installing = false;
 
   constructor(private readonly options: InstalledUpdateOptions) {
@@ -147,9 +147,17 @@ export class InstalledUpdateService {
 
   /** Also supplies the legacy notice result, avoiding a second GitHub startup request. */
   check(): Promise<AvailableUpdate | null> {
-    if (!this.updater) return Promise.resolve(null);
+    if (!this.updater || this.state.status === 'dismissed') return Promise.resolve(null);
     if (!this.checkPromise) this.checkPromise = this.runCheck(this.updater);
     return this.checkPromise;
+  }
+
+  /** A failed renderer checkpoint leaves the verified package in `downloaded`. Never replay it after Later. */
+  dismiss(): void {
+    const { status } = this.state;
+    if (status === 'available' || status === 'downloaded' || status === 'error') {
+      this.set({ status: 'dismissed', percent: undefined, error: undefined });
+    }
   }
 
   download(): Promise<void> {
@@ -159,12 +167,10 @@ export class InstalledUpdateService {
     if (this.state.status !== 'available' && !(this.state.status === 'error' && this.state.error === 'download')) {
       return Promise.resolve();
     }
-    this.downloaded = false;
     this.set({ status: 'downloading', percent: 0, error: undefined });
     this.downloadPromise = Promise.resolve().then(() => updater.downloadUpdate()).then(() => {
       // update-downloaded fires before executeDownload finishes cache work; await the whole operation.
       this.downloadPromise = null;
-      this.downloaded = true;
       this.set({ status: 'downloaded', percent: 100, error: undefined });
     }, () => {
       this.downloadPromise = null;
@@ -177,7 +183,8 @@ export class InstalledUpdateService {
 
   async install(): Promise<void> {
     const updater = this.updater;
-    if (!updater || !this.downloaded || this.installing) return;
+    if (!updater || this.installing) return;
+    if (this.state.status !== 'downloaded' && !(this.state.status === 'error' && this.state.error === 'install')) return;
     this.installing = true;
     this.set({ status: 'installing', error: undefined });
     try {
@@ -195,6 +202,14 @@ export class InstalledUpdateService {
   private async runCheck(updater: InstalledUpdater): Promise<AvailableUpdate | null> {
     this.set({ status: 'checking' });
     try {
+      // electron-updater adds a persistent rollout UUID after merging provider headers. Strip it at the
+      // network boundary of its own session, including redirects. If setup fails, don't issue the check.
+      updater.netSession.webRequest.onBeforeSendHeaders(({ requestHeaders }, respond) => {
+        for (const name in requestHeaders) {
+          if (name.toLowerCase() === 'x-user-staging-id') delete requestHeaders[name];
+        }
+        respond({ requestHeaders });
+      });
       const result = await updater.checkForUpdates();
       if (result?.isUpdateAvailable) {
         const version = result.updateInfo.version;
@@ -207,6 +222,7 @@ export class InstalledUpdateService {
   }
 
   private fail(error: InstallUpdateError): void {
+    if (this.state.status === 'dismissed') return;
     if (this.state.status !== 'error' || this.state.error !== error) {
       this.set({ status: 'error', error, percent: undefined });
     }

@@ -7,7 +7,7 @@
  */
 import { extname, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NATIVE_OPEN_EXTENSIONS, type NativeOpenDocument, type NativeOpenRegistry } from '@/server/native-open';
+import { NATIVE_OPEN_EXTENSIONS } from '@/server/native-open';
 
 export interface DocumentPathOptions {
   cwd?: string;
@@ -45,8 +45,8 @@ export function resolveDocumentPath(value: string, options: DocumentPathOptions 
   const cwd = options.cwd ?? process.cwd();
   const windows = platform === 'win32';
   const path = windows ? win32 : posix;
-  const raw = unquote(String(value ?? '').trim());
-  if (!raw || raw.includes('\0') || /[\r\n]/.test(raw)) return null;
+  const raw = unquote(value);
+  if (!/\S/.test(raw) || raw.includes('\0') || /[\r\n]/.test(raw)) return null;
 
   const windowsDrive = windows && /^[a-zA-Z]:[\\/]/.test(raw);
   const uriLike = !windowsDrive && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw);
@@ -84,16 +84,10 @@ export function documentArguments(argv: readonly string[], options: DocumentPath
   return result;
 }
 
-/** 把 argv 里的文档登记进队列；返回这次新增的条目（顺序同 argv）。 */
-export function queueDocumentArguments(
-  registry: NativeOpenRegistry,
-  argv: readonly string[],
-  options: DocumentPathOptions = {},
-): NativeOpenDocument[] {
-  const added: NativeOpenDocument[] = [];
-  for (const path of documentArguments(argv, options)) {
-    const document = registry.add(path);
-    if (document) added.push(document);
+/** Preserve an explicit empty selection too: only a previous app version lacks this payload. */
+export function secondInstanceDocuments(data: unknown, argv: readonly string[], cwd: string): string[] {
+  if (data && typeof data === 'object' && 'documents' in data && Array.isArray(data.documents)) {
+    return data.documents.filter((path): path is string => typeof path === 'string');
   }
-  return added;
+  return documentArguments(argv, { cwd: cwd || process.cwd() });
 }

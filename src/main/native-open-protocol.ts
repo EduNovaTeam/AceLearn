@@ -10,9 +10,9 @@ export const NATIVE_OPEN_DIALOG_CHANNEL = 'deckrush:native-open:dialog';
 export const NATIVE_OPEN_PENDING_CHANNEL = 'deckrush:native-open:pending';
 /** invoke：页面处理成功或失败后释放一个文档 id。 */
 export const NATIVE_OPEN_ACK_CHANNEL = 'deckrush:native-open:ack';
-/** 主进程 → 页面：有新文档进入队列。参数是当时的完整 pending 列表。 */
+/** 主进程 → 页面：无参数通知；页面按需查询等待处理的文档。 */
 export const NATIVE_OPEN_AVAILABLE_CHANNEL = 'deckrush:native-open:available';
 
 export type NativeOpenItems = NativeOpenItem[];
-export type NativeOpenAvailableListener = (documents: NativeOpenItems) => void;
+export type NativeOpenAvailableListener = () => void;
 export type { NativeOpenItem };

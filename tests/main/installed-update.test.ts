@@ -24,6 +24,7 @@ const handoffDir = join(root, '用户 profile & notes');
 const updateArgs = ['--updated', `--acelearn-update-data-dir=${handoffDir}`, '--acelearn-update-language=2052', `/D=${root}`];
 
 class FakeUpdater extends EventEmitter {
+  netSession = { webRequest: { onBeforeSendHeaders: vi.fn() } };
   autoDownload = true;
   autoInstallOnAppQuit = true;
   autoRunAppAfterInstall = true;
@@ -93,6 +94,59 @@ describe('installed update lifecycle', () => {
     expect(states.map(state => state.revision)).toEqual([1, 2]);
   });
 
+  it('removes rollout identifiers before the first metadata request and on redirects without losing other headers', async () => {
+    const { service, updater } = create();
+    const sent: Electron.BeforeSendResponse['requestHeaders'][] = [];
+    function request(requestHeaders: Record<string, string>) {
+      const intercept = updater.netSession.webRequest.onBeforeSendHeaders.mock.calls.at(-1)?.[0];
+      if (!intercept) sent.push(requestHeaders);
+      else intercept({ requestHeaders }, (result: Electron.BeforeSendResponse) => sent.push(result.requestHeaders ?? requestHeaders));
+    }
+    updater.checkForUpdates.mockImplementationOnce(async () => {
+      request({ Accept: 'application/atom+xml', 'x-user-staging-id': 'persistent' });
+      request({ 'X-User-Staging-ID': 'persistent', 'X-User-Staging-ID-Extra': 'keep' });
+      request({ Accept: 'application/octet-stream' });
+      return { isUpdateAvailable: false, updateInfo: { version: '0.1.5' } };
+    });
+    expect(await service.check()).toBeNull();
+    expect(sent).toEqual([
+      { Accept: 'application/atom+xml' }, { 'X-User-Staging-ID-Extra': 'keep' }, { Accept: 'application/octet-stream' },
+    ]);
+  });
+
+  it('skips the network lookup when the updater session cannot remove tracking headers', async () => {
+    const { service, updater } = create();
+    updater.netSession.webRequest.onBeforeSendHeaders.mockImplementationOnce(() => { throw new Error('session unavailable'); });
+    expect(await service.check()).toBeNull();
+    expect(updater.checkForUpdates).not.toHaveBeenCalled();
+    expect(service.getState()?.status).toBe('idle');
+  });
+
+  it.each(['offer', 'checkpoint failed', 'download failed', 'install failed'])('defers %s until a fresh process and rejects stale actions', async stage => {
+    const { service, updater, states } = await available();
+    if (stage === 'download failed') {
+      updater.downloadUpdate.mockRejectedValueOnce(new Error('offline'));
+      await expect(service.download()).rejects.toThrow('Update download failed.');
+    } else if (stage !== 'offer') {
+      await service.download();
+      if (stage === 'install failed') {
+        updater.quitAndInstall.mockRejectedValueOnce(new Error('installer unavailable'));
+        await expect(service.install()).rejects.toThrow('Update installation failed.');
+      }
+    }
+    const previous = service.getState()!;
+    service.dismiss();
+    expect(service.getState()).toMatchObject({ status: 'dismissed', revision: previous.revision + 1 });
+    expect(states.at(-1)).toEqual(service.getState());
+    expect(await service.check()).toBeNull();
+    await service.download();
+    await service.install();
+    expect(updater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(stage === 'offer' ? 0 : 1);
+    expect(updater.quitAndInstall).toHaveBeenCalledTimes(stage === 'install failed' ? 1 : 0);
+    expect((await available()).service.getState()?.status).toBe('available');
+  });
+
   it('keeps failed/no-update checks quiet and does not retry a failed check in this process', async () => {
     const quiet = create();
     quiet.updater.checkForUpdates.mockResolvedValueOnce({ isUpdateAvailable: false, updateInfo: { version: '0.1.5' } });
@@ -115,6 +169,7 @@ describe('installed update lifecycle', () => {
     await Promise.resolve();
     expect(updater.downloadUpdate).toHaveBeenCalledTimes(1);
     updater.emit('download-progress', { percent: 37.5 });
+    service.dismiss(); // A stale action cannot suspend an in-flight download.
     expect(service.getState()).toMatchObject({ status: 'downloading', percent: 37.5 });
     updater.emit('update-downloaded', { version: '0.2.0', downloadedFile: '/private/installer.exe' });
     await service.install();

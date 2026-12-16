@@ -13,6 +13,7 @@ describe('startup update check', () => {
     const [url, init] = vi.mocked(fetch).mock.calls[0];
     expect(url).toBe('https://api.github.com/repos/EduNovaTeam/AceLearn/releases/latest');
     expect(new Headers(init.headers).get('User-Agent')).toBe('AceLearn/0.1.1');
+    expect(init.credentials).toBe('omit');
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 

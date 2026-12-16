@@ -5,7 +5,7 @@
  * system browser, everything else (new windows, permissions, foreign navigation) is denied. The preload script gives
  * the page narrow, origin-checked capabilities for screenshots, OS document opens and explicit update actions.
  */
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type OpenDialogOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { databasePath } from '@/server/db';
@@ -14,12 +14,13 @@ import { NativeOpenRegistry } from '@/server/native-open';
 import { CAPTURE_CHANNEL, captureRegion } from './capture';
 import { desktopExecutable, installLinuxDesktopIntegration, removeLinuxDesktopIntegration } from './desktop-integration';
 import { createInstalledUpdateService } from './installed-update';
+import { nativeLanguage, nativeMenu, nativeMessages, type NativeLanguage, type NativeMessage } from './native-menu';
 import { NATIVE_OPEN_ACK_CHANNEL, NATIVE_OPEN_AVAILABLE_CHANNEL, NATIVE_OPEN_DIALOG_CHANNEL, NATIVE_OPEN_PENDING_CHANNEL } from './native-open-protocol';
-import { queueDocumentArguments } from './native-open';
+import { documentArguments, secondInstanceDocuments } from './native-open';
 import { resolveDataDir } from './paths';
-import { OPEN_SEARCH_CHANNEL, OPEN_SETTINGS_CHANNEL, SYSTEM_LANGUAGES_ARG } from './window-protocol';
+import { MENU_LANGUAGE_CHANNEL, OPEN_SEARCH_CHANNEL, OPEN_SETTINGS_CHANNEL, SYSTEM_LANGUAGES_ARG } from './window-protocol';
 import { checkForUpdate, UPDATE_CHANNEL } from './update';
-import { UPDATE_DOWNLOAD_CHANNEL, UPDATE_GET_STATE_CHANNEL, UPDATE_INSTALL_CHANNEL, UPDATE_STATE_CHANNEL } from './update-protocol';
+import { UPDATE_DISMISS_CHANNEL, UPDATE_DOWNLOAD_CHANNEL, UPDATE_GET_STATE_CHANNEL, UPDATE_INSTALL_CHANNEL, UPDATE_STATE_CHANNEL } from './update-protocol';
 
 const PORT_FILE = 'port';
 
@@ -60,7 +61,7 @@ const nativeOpen = new NativeOpenRegistry();
 
 function notifyDocuments(): void {
   if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
-  window.webContents.send(NATIVE_OPEN_AVAILABLE_CHANNEL, nativeOpen.pending());
+  window.webContents.send(NATIVE_OPEN_AVAILABLE_CHANNEL);
 }
 
 /** 登记已归一化的绝对路径；新增时才通知页面。 */
@@ -70,11 +71,6 @@ function queueDocuments(paths: readonly string[]): void {
   if (added) notifyDocuments();
 }
 
-function queueArguments(argv: readonly string[], workingDirectory?: string): void {
-  const added = queueDocumentArguments(nativeOpen, argv, { cwd: workingDirectory || process.cwd() });
-  if (added.length > 0) notifyDocuments();
-}
-
 function focusWindow(target = window): void {
   if (!target) return;
   if (target.isMinimized()) target.restore();
@@ -82,20 +78,15 @@ function focusWindow(target = window): void {
   target.focus();
 }
 
-/** 反馈文案跟随设置里的界面语言（auto 时跟随系统）。 */
-function feedbackLanguage(): 'zh' | 'en' {
-  const preference = server?.settings.get().language ?? 'auto';
-  if (preference === 'en') return 'en';
-  if (preference === 'zh-CN') return 'zh';
-  return /^en/i.test(app.getLocale()) ? 'en' : 'zh';
+let menuLanguage: NativeLanguage | undefined;
+
+function feedbackLanguage(locale: string = menuLanguage ?? app.getLocale()): NativeLanguage {
+  return nativeLanguage(server?.settings.get().language ?? 'auto', locale);
 }
 
-function localized(zh: string, en: string): string {
-  return feedbackLanguage() === 'en' ? en : zh;
-}
-
-function showFeedback(type: 'info' | 'error', zh: string, en: string): void {
-  const options = { type, message: localized(zh, en), buttons: ['OK'] };
+function showFeedback(type: 'info' | 'error', key: NativeMessage, detail?: string): void {
+  const t = nativeMessages(feedbackLanguage());
+  const options = { type, message: t(key, detail), buttons: [t('ok')] };
   void (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
 }
 
@@ -127,11 +118,12 @@ async function launchServer(): Promise<RunningServer> {
 }
 
 async function openDocumentsFromDialog(): Promise<void> {
+  const t = nativeMessages(feedbackLanguage());
   const options: OpenDialogOptions = {
-    title: localized('打开课件', 'Open courseware'),
-    buttonLabel: localized('打开', 'Open'),
+    title: t('openTitle'),
+    buttonLabel: t('open'),
     properties: ['openFile', 'multiSelections'],
-    filters: [{ name: localized('课件', 'Courseware'), extensions: ['pdf', 'pptx', 'docx', 'md', 'markdown'] }],
+    filters: [{ name: t('courseware'), extensions: ['pdf', 'pptx', 'docx', 'md', 'markdown'] }],
   };
   let result;
   try {
@@ -149,9 +141,7 @@ async function installDesktopIntegration(): Promise<void> {
   if (process.platform !== 'linux') return;
   const executable = desktopExecutable(process.env, process.execPath, app.isPackaged);
   if (!executable) {
-    showFeedback('info',
-      '桌面集成只在打包版本可用。请从 AppImage 或安装包运行后再试。',
-      'Desktop integration is available in packaged builds. Run the AppImage or installer and try again.');
+    showFeedback('info', 'packagedOnly');
     return;
   }
   try {
@@ -161,58 +151,28 @@ async function installDesktopIntegration(): Promise<void> {
       dataDir,
       iconSource: join(process.resourcesPath, 'icon.png'),
     });
-    showFeedback('info',
-      `桌面集成已安装：${result.desktopFile}\n文件管理器的「打开方式」会出现 AceLearn；默认程序未被修改。`,
-      `Desktop integration installed: ${result.desktopFile}\nAceLearn now appears in the file manager's "Open with"; your default apps were not changed.`);
+    showFeedback('info', 'installed', result.desktopFile);
   } catch (error) {
-    showFeedback('error',
-      `无法安装桌面集成：${error instanceof Error ? error.message : String(error)}`,
-      `Could not install desktop integration: ${error instanceof Error ? error.message : String(error)}`);
+    showFeedback('error', 'installFailed', error instanceof Error ? error.message : String(error));
   }
 }
 
 async function removeDesktopIntegration(): Promise<void> {
   if (process.platform !== 'linux') return;
   try {
-    if (removeLinuxDesktopIntegration({ env: process.env })) {
-      showFeedback('info',
-        '已移除 AceLearn 的桌面集成；默认程序没有改动。',
-        'AceLearn desktop integration removed; your default apps were not changed.');
-    } else {
-      showFeedback('info',
-        '没有找到 AceLearn 安装的桌面集成，未改动任何文件。',
-        'No AceLearn desktop integration was installed; nothing was changed.');
-    }
+    showFeedback('info', removeLinuxDesktopIntegration({ env: process.env }) ? 'removed' : 'notInstalled');
   } catch (error) {
-    showFeedback('error',
-      `无法移除桌面集成：${error instanceof Error ? error.message : String(error)}`,
-      `Could not remove desktop integration: ${error instanceof Error ? error.message : String(error)}`);
+    showFeedback('error', 'removeFailed', error instanceof Error ? error.message : String(error));
   }
 }
 
-function installMenu(): void {
-  const template: MenuItemConstructorOptions[] = [
-    ...(process.platform === 'darwin' ? [{ role: 'appMenu' } as const] : []),
-    {
-      label: '文件 / File',
-      submenu: [
-        { label: '打开… / Open…', click: () => void openDocumentsFromDialog() },
-        ...(process.platform === 'linux' ? [
-          { type: 'separator' as const },
-          { label: '安装桌面集成 / Install Desktop Integration', click: () => void installDesktopIntegration() },
-          { label: '移除桌面集成 / Remove Desktop Integration', click: () => void removeDesktopIntegration() },
-        ] : []),
-      ],
-    },
-    { role: 'editMenu' },
-    // Electron's default zoom accelerators resize the whole interface. The reader handles zoom on its preview only.
-    { role: 'viewMenu', submenu: [
-      { role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' },
-      { type: 'separator' }, { role: 'togglefullscreen' },
-    ] },
-    { role: 'windowMenu' },
-  ];
+function installMenu(language = feedbackLanguage()): void {
+  if (language === menuLanguage) return;
+  const template = nativeMenu(language, process.platform, {
+    open: openDocumentsFromDialog, install: installDesktopIntegration, remove: removeDesktopIntegration,
+  });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  menuLanguage = language;
 }
 
 const windowSizes = {
@@ -223,8 +183,9 @@ const windowSizes = {
 
 function createWindow(origin: string, page: 'reader' | AuxiliaryPage): BrowserWindow {
   const path = page === 'reader' ? '/' : `/${page}`;
+  const t = nativeMessages(menuLanguage ?? feedbackLanguage());
   const target = new BrowserWindow({
-    title: page === 'reader' ? app.getName() : page === 'settings' ? localized('设置', 'Settings') : localized('搜索会话', 'Search sessions'),
+    title: page === 'reader' ? app.getName() : t(page),
     ...windowSizes[page],
     show: false,
     autoHideMenuBar: true,
@@ -278,15 +239,23 @@ function handleBridge(origin: string): void {
   ipcMain.handle(OPEN_SEARCH_CHANNEL, (event) => {
     if (fromAppPage(event)) openAuxiliary(origin, 'search');
   });
+  ipcMain.handle(MENU_LANGUAGE_CHANNEL, (event, locale: unknown) => {
+    if (fromAppPage(event) && (locale === 'zh-CN' || locale === 'en')) installMenu(feedbackLanguage(locale));
+  });
   ipcMain.handle(CAPTURE_CHANNEL, (event, rect: unknown) => {
     if (!fromAppPage(event)) throw new Error('Capture is not allowed here.');
     return captureRegion(event.sender, rect);
   });
   // One check per launch; installed builds share the NSIS result instead of making a second REST request.
-  const update = installedUpdate.supported
+  let update = installedUpdate.supported
     ? installedUpdate.check()
     : checkForUpdate((url, init) => net.fetch(url, init), app.getVersion());
   ipcMain.handle(UPDATE_CHANNEL, (event) => (fromAppPage(event) ? update : null));
+  ipcMain.handle(UPDATE_DISMISS_CHANNEL, (event) => {
+    if (!fromAppPage(event)) throw new Error('Update dismissal is not allowed here.');
+    installedUpdate.dismiss();
+    update = Promise.resolve(null);
+  });
   ipcMain.handle(UPDATE_GET_STATE_CHANNEL, (event) => (fromAppPage(event) ? installedUpdate.getState() : null));
   ipcMain.handle(UPDATE_DOWNLOAD_CHANNEL, (event) => {
     if (!fromAppPage(event)) throw new Error('Update download is not allowed here.');
@@ -308,8 +277,8 @@ async function start(): Promise<void> {
   session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => {
     callback(permission === 'clipboard-sanitized-write');
   });
-  installMenu();
   server = await launchServer();
+  installMenu();
   handleBridge(server.url);
   window = createWindow(server.url, 'reader');
   window.once('closed', () => {
@@ -318,7 +287,10 @@ async function start(): Promise<void> {
   });
 }
 
-if (!app.requestSingleInstanceLock()) {
+// Chromium rewrites second-instance argv (including trimming filename whitespace on Linux).
+// Resolve only document arguments in the launching process, which still has the original argv and cwd.
+const documents = documentArguments(process.argv);
+if (!app.requestSingleInstanceLock({ documents })) {
   app.quit();
 } else {
   // macOS delivers Finder double-clicks here, possibly before the app is ready; the queue keeps them until the page asks.
@@ -327,10 +299,9 @@ if (!app.requestSingleInstanceLock()) {
     queueDocuments([path]);
     focusWindow();
   });
-  // Cold start (packaged app: argv[0] is the executable; dev: argv[1] is the app path and is ignored as a directory).
-  queueArguments(process.argv);
-  app.on('second-instance', (_event, argv, workingDirectory) => {
-    queueArguments(argv, workingDirectory);
+  queueDocuments(documents);
+  app.on('second-instance', (_event, argv, workingDirectory, data) => {
+    queueDocuments(secondInstanceDocuments(data, argv, workingDirectory));
     focusWindow();
   });
   app.on('window-all-closed', () => app.quit());
@@ -338,9 +309,13 @@ if (!app.requestSingleInstanceLock()) {
     nativeOpen.clear();
     ipcMain.removeHandler(OPEN_SETTINGS_CHANNEL);
     ipcMain.removeHandler(OPEN_SEARCH_CHANNEL);
+    ipcMain.removeHandler(MENU_LANGUAGE_CHANNEL);
+    ipcMain.removeHandler(CAPTURE_CHANNEL);
     ipcMain.removeHandler(NATIVE_OPEN_DIALOG_CHANNEL);
     ipcMain.removeHandler(NATIVE_OPEN_PENDING_CHANNEL);
     ipcMain.removeHandler(NATIVE_OPEN_ACK_CHANNEL);
+    ipcMain.removeHandler(UPDATE_CHANNEL);
+    ipcMain.removeHandler(UPDATE_DISMISS_CHANNEL);
     ipcMain.removeHandler(UPDATE_GET_STATE_CHANNEL);
     ipcMain.removeHandler(UPDATE_DOWNLOAD_CHANNEL);
     ipcMain.removeHandler(UPDATE_INSTALL_CHANNEL);
@@ -353,7 +328,8 @@ if (!app.requestSingleInstanceLock()) {
     void running.close().finally(() => setImmediate(() => app.quit()));
   });
   app.whenReady().then(start).catch((error: unknown) => {
-    dialog.showErrorBox(app.getName(), `启动失败 / Failed to start:\n${error instanceof Error ? error.message : String(error)}\n\n${dataDir}`);
+    const t = nativeMessages(menuLanguage ?? nativeLanguage('auto', app.getLocale()));
+    dialog.showErrorBox(app.getName(), t('startupFailed', `${error instanceof Error ? error.message : String(error)}\n\n${dataDir}`));
     app.exit(1);
   });
 }

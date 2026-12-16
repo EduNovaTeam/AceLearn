@@ -36,6 +36,7 @@ export async function checkForUpdate(fetch: Fetch, currentVersion: string): Prom
   try {
     const response = await fetch(LATEST_RELEASE_API, {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': `AceLearn/${currentVersion}` },
+      credentials: 'omit',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!response.ok) return null;

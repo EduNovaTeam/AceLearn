@@ -60,7 +60,7 @@
 </template>
 
 <script setup>
-import { t } from '@/i18n/Index.js'
+import { locale, t } from '@/i18n/Index.js'
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
@@ -84,6 +84,11 @@ const router = useRouter()
 const message = useMessage()
 const { loadError, loading, settings: appSettings } = useAppSettings()
 const unavailable = computed(() => !loading.value && Boolean(loadError.value))
+
+// Only mirror the effective language after loading the saved preference, including changes to the system locale.
+watch([() => appSettings.value?.language, locale], ([preference, language]) => {
+  if (preference) window.deckrush?.syncMenuLanguage?.(language)
+}, { immediate: true })
 
 // The coordinator (and its learning store) only exists once the server has
 // answered /api/settings; an unreachable server keeps the unavailable state.

@@ -45,9 +45,9 @@ onMounted(async () => {
   if (result && !result.installable) update.value = result
 })
 
-function close() {
+async function close() {
   closed.value = true
-  dismissUpdate()
+  closed.value = await dismissUpdate()
 }
 </script>
 

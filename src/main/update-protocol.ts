@@ -8,15 +8,18 @@
 export const UPDATE_STATE_CHANNEL = 'deckrush:update-state';
 /** invoke：当前快照；不提供安装更新的构建返回 null。 */
 export const UPDATE_GET_STATE_CHANNEL = 'deckrush:update-get-state';
+/** invoke：本次启动不再提示；仅在提示或失败时使用。 */
+export const UPDATE_DISMISS_CHANNEL = 'deckrush:update-dismiss';
 /** invoke：用户同意后开始下载；只有处于 available / error(download) 时才有效。 */
 export const UPDATE_DOWNLOAD_CHANNEL = 'deckrush:update-download';
-/** invoke：安装已经下载完成的更新；只有处于 downloaded 时才有效。 */
+/** invoke：安装已经下载完成的更新；仅允许 downloaded / error(install)。 */
 export const UPDATE_INSTALL_CHANNEL = 'deckrush:update-install';
 
 export type InstallUpdateStatus =
   | 'idle'
   | 'checking'
   | 'available'
+  | 'dismissed'
   | 'downloading'
   | 'downloaded'
   | 'installing'
