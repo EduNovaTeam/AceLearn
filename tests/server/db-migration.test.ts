@@ -1,10 +1,14 @@
 // @vitest-environment node
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '@/server/db';
+import { readBranchPath, threadRows } from '@/server/learning/branches';
+import { saveMessages } from '@/server/learning/store';
+import { scanEligibleSessions } from '@/server/memory/phase1';
 
 const SESSIONS_TABLE = `
   CREATE TABLE sessions (
@@ -92,6 +96,14 @@ const MODEL_CONTEXT_TABLES = `
   );
 `;
 
+const V10_STATE = `
+  DROP TRIGGER release_session_extraction;
+  ALTER TABLE memory_jobs DROP COLUMN last_success_cursor;
+  ALTER TABLE memory_jobs DROP COLUMN last_success_at;
+  ALTER TABLE profile_facts DROP COLUMN user_disabled;
+  PRAGMA user_version = 10;
+`;
+
 /** 旧库逐版本升级到当前结构：补列、补表且保留已有数据。 */
 describe('database migration', () => {
   it('can write again after a deferred commit fails and after a nested rollback', () => {
@@ -114,16 +126,76 @@ describe('database migration', () => {
     } finally { db.close(); rmSync(dataDir, { recursive: true, force: true }); }
   });
 
+  it('restores an empty v10 extraction only up to its collection time and keeps later messages eligible', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'acelearn-empty-upgrade-'));
+    try {
+      const old = openDatabase(dataDir);
+      try {
+        old.exec(`${V10_STATE}
+          INSERT INTO sessions (id,title,document_id,file_name,file_type,file_size,total_pages,created_at,updated_at,last_used_at)
+            VALUES ('idle','A','a','a.pdf','pdf',1,1,1,1,1), ('changed','B','b','b.pdf','pdf',1,1,1,1,1);
+          INSERT INTO memory_jobs (kind,user_id,job_key,source_session_id,status,last_outcome,last_success_fingerprint,
+            started_at,finished_at,created_at,updated_at) SELECT 'phase1','nw-user-1',id,id,'succeeded','succeeded_no_output',
+            'legacy-fingerprint','2020-01-01T00:00:00Z','2020-01-01T00:01:00Z','1','1' FROM sessions;
+          INSERT INTO chat_messages (session_id,role,content,status,created_at)
+            SELECT 'idle','user','{"text":"已处理"}','done',1 FROM json_each('[1,2,3,4,5,6,7,8,9,10,11,12]');
+          INSERT INTO chat_messages (session_id,role,content,status,created_at) VALUES
+            ('changed','user','{"text":"已处理"}','done',1577836799999),
+            ('changed','assistant','{"text":"同秒新写入"}','done',1577836800010);
+          DROP TABLE translations;
+          CREATE TABLE translations (session_id TEXT, page_number INTEGER, target_language TEXT,
+            source_hash TEXT, content TEXT, updated_at INTEGER, PRIMARY KEY(session_id,page_number,target_language));
+          INSERT INTO translations VALUES ('idle',1,'en','saved-hash','["translation"]',10);`);
+      } finally { old.close(); }
+      const db = openDatabase(dataDir);
+      try {
+        expect(db.all('SELECT job_key,last_success_cursor FROM memory_jobs ORDER BY job_key')).toEqual([
+          { job_key: 'changed', last_success_cursor: 13 }, { job_key: 'idle', last_success_cursor: 12 },
+        ]);
+        expect(scanEligibleSessions(db, 'nw-user-1')).toEqual(['changed']);
+        expect(db.get('SELECT fragment,source_hash,content FROM translations'))
+          .toEqual({ fragment: 0, source_hash: 'saved-hash', content: '["translation"]' });
+      } finally { db.close(); }
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
+  it('separates automatic and tool slot replacements from older support without discarding provenance', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'acelearn-slot-upgrade-'));
+    try {
+      const old = openDatabase(dataDir);
+      try {
+        old.exec(V10_STATE);
+        for (const id of ['pipeline', 'agent', 'ambiguous', 'reinforced']) {
+          const before = { content: '旧值', source_event_ids: ['tool_call:past'], active_source_memory_output_ids: ['a'] };
+          const after = { content: id === 'reinforced' ? '旧值' : '新值',
+            source_event_ids: [...before.source_event_ids, id === 'agent' ? 'tool_call:new' : 'chat_message:1'],
+            active_source_memory_output_ids: ['pipeline', 'reinforced'].includes(id) ? ['a', 'b'] : ['a'] };
+          old.run(`INSERT INTO memory_audit_logs (id,user_id,action,object_type,object_id,before_state,after_state,created_at)
+            VALUES (?, 'u', 'slot_profile_fact', 'user_profile_facts', ?, ?, ?, '1')`, [id, id, before, after]);
+          const active = id === 'pipeline' ? ['a', 'b', 'later'] : after.active_source_memory_output_ids;
+          old.run(`INSERT INTO profile_facts (id,user_id,fact_type,content,source_event_ids,memory_pipeline_managed,
+            source_memory_output_ids,active_source_memory_output_ids,created_at,updated_at)
+            VALUES (?, 'u','language',?,?,1,?,?,'1','1')`, [id, after.content, after.source_event_ids, active, active]);
+        }
+      } finally { old.close(); }
+      const db = openDatabase(dataDir);
+      try {
+        const read = (id: string) => db.get(`SELECT memory_pipeline_managed AS managed, active_source_memory_output_ids AS active,
+          source_memory_output_ids AS historical FROM profile_facts WHERE id = ?`, [id]);
+        expect(read('pipeline')).toEqual({ managed: 1, active: '["b","later"]', historical: '["a","b","later"]' });
+        expect(read('agent')).toEqual({ managed: 0, active: '[]', historical: '["a"]' });
+        expect(read('ambiguous')).toEqual({ managed: 1, active: '["a"]', historical: '["a"]' });
+        expect(read('reinforced')).toEqual({ managed: 1, active: '["a","b"]', historical: '["a","b"]' });
+      } finally { db.close(); }
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
   it('upgrades v10 job progress, manual decisions and duplicate message sequences without dropping evidence', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'acelearn-memory-migration-'));
     try {
       const old = openDatabase(dataDir);
       try {
-        old.exec(`DROP TRIGGER release_session_extraction;
-          ALTER TABLE memory_jobs DROP COLUMN last_success_cursor;
-          ALTER TABLE memory_jobs DROP COLUMN last_success_at;
-          ALTER TABLE profile_facts DROP COLUMN user_disabled;
-          PRAGMA user_version = 10;
+        old.exec(`${V10_STATE}
           INSERT INTO sessions (id,title,document_id,file_name,file_type,file_size,total_pages,created_at,updated_at,last_used_at)
             VALUES ('s','Title','d','a.pdf','pdf',1,1,1,1,1);
           INSERT INTO messages (id,session_id,sequence,role,page_number,kind,content,status,request_id,updated_at) VALUES
@@ -371,7 +443,8 @@ describe('database migration', () => {
     }
   });
 
-  it('builds the linear question chain and adds budget/branch columns to a v8 database without touching rows', () => {
+  it('migrates v8 linear branches and keeps direct model history after a new UI question', () => {
+    const session = randomUUID(), document = randomUUID();
     const dataDir = mkdtempSync(join(tmpdir(), 'deckrush-migration-'));
     try {
       const legacy = new DatabaseSync(join(dataDir, 'deckrush.db'));
@@ -409,6 +482,16 @@ describe('database migration', () => {
                ('q2-user', 'session-1', 'session-1', 2, 'user', 1, 'question', '问题二', 'completed', 'q2', 2),
                ('q2-answer', 'session-1', 'session-1', 3, 'assistant', 1, 'question', '回答二', 'completed', 'q2', 2),
                ('explain', 'session-1', NULL, 4, 'assistant', 1, 'explain', '讲解', 'completed', 'e1', 3);
+        ${MODEL_CONTEXT_TABLES}
+        ALTER TABLE chat_messages ADD COLUMN conversation_id TEXT;
+        ALTER TABLE context_checkpoints RENAME COLUMN session_id TO conversation_id;
+        ALTER TABLE context_checkpoints ADD COLUMN session_id TEXT;
+        INSERT INTO sessions (id,title,document_id,file_name,file_type,file_size,total_pages,created_at,updated_at,last_used_at)
+          VALUES ('${session}','旧课件','${document}','a.pdf','pdf',1,1,1,1,1);
+        INSERT INTO conversations (id,session_id,position,created_at) VALUES ('${session}','${session}',0,1);
+        INSERT INTO chat_messages (session_id,conversation_id,role,content,status,created_at) VALUES
+          ('${session}','${session}','user','{"text":"旧直调问题","request_id":"direct"}','done',1),
+          ('${session}','${session}','assistant','{"text":"旧直调回答","request_id":"direct"}','done',1);
         PRAGMA user_version = 8;
       `);
       legacy.close();
@@ -422,8 +505,15 @@ describe('database migration', () => {
           { id: 'explain', parent_request_id: null },
         ]);
         expect(db.all('SELECT id, budget_json FROM messages ORDER BY sequence').every(row => row.budget_json === null)).toBe(true);
-        expect(db.get('SELECT branch_path_json FROM conversations')).toEqual({ branch_path_json: null });
+        expect(db.get("SELECT branch_path_json FROM conversations WHERE id = 'session-1'")).toEqual({ branch_path_json: null });
         expect(db.get("SELECT content FROM messages WHERE id = 'q1-user'")).toEqual({ content: '问题一' });
+        const requestId = randomUUID();
+        saveMessages(db, session, [{ id: randomUUID(), documentId: document, conversationId: session, requestId,
+          parentRequestId: null, sequence: 0, role: 'user', pageNumber: 1, kind: 'question', content: '界面追问', status: 'completed' }]);
+        expect(readBranchPath(db, session)).toEqual([requestId]);
+        const history = threadRows(db, session, session);
+        expect(db.all(`SELECT json_extract(content, '$.text') AS text FROM chat_messages WHERE ${history.clause} ORDER BY id`, history.params))
+          .toEqual([{ text: '旧直调问题' }, { text: '旧直调回答' }]);
       } finally {
         db.close();
       }

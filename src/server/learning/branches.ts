@@ -180,7 +180,7 @@ export function chatBranchAnchor(db: Db, conversationId: string, requestId: stri
   return readBranchPath(db, conversationId)?.at(-1) ?? linearLeaf(db, conversationId);
 }
 
-/** v9/v10 曾将直接请求追加到界面路径末尾。升级事务里把它们改挂在最后一个真实节点上。 */
+/** 升级旧库：为线性对话补直调锚点，并移除 v9/v10 界面路径末尾的直调节点。 */
 export function migrateChatBranchAnchors(db: Db): void {
   const tables = new Set(db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'").map(row => row.name));
   if (!tables.has('conversations') || !tables.has('messages') || !tables.has('chat_messages')) return;

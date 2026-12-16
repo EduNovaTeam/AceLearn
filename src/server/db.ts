@@ -348,14 +348,39 @@ WITH decisions AS (
 )
 UPDATE profile_facts AS f SET user_disabled = 1, status = 'outdated', injectable = 0 FROM decisions AS d
 WHERE f.user_id = d.user_id AND f.id = d.object_id AND d.rank = 1 AND d.status = 'outdated' AND f.status <> 'deleted';
-WITH edits AS (
-  SELECT user_id, object_id, json_extract(after_state, '$.content') AS content,
+
+-- Older slot writes accumulated every preceding value's support. Only assign a replacement
+-- when we can prove who wrote it; don't infer ownership from timestamps or a reinforcement.
+WITH revisions AS (
+  SELECT user_id, object_id, action, before_state, after_state,
     ROW_NUMBER() OVER (PARTITION BY user_id, object_id ORDER BY rowid DESC) AS rank
-  FROM memory_audit_logs WHERE object_type = 'user_profile_facts'
-    AND action IN ('edit_profile_slot', 'restore_profile_slot_value') AND json_valid(after_state)
+  FROM memory_audit_logs
+  WHERE object_type = 'user_profile_facts' AND json_valid(before_state) AND json_valid(after_state)
+    AND (action IN ('edit_profile_slot', 'restore_profile_slot_value') OR (action = 'slot_profile_fact'
+      AND json_extract(before_state, '$.content') <> json_extract(after_state, '$.content')))
+), replacements AS (
+  SELECT f.id, f.active_source_memory_output_ids AS live, r.before_state, r.after_state,
+    r.action <> 'slot_profile_fact' OR EXISTS (
+      SELECT value FROM json_each(r.after_state, '$.source_event_ids') WHERE value GLOB 'tool_call:*'
+      EXCEPT SELECT value FROM json_each(r.before_state, '$.source_event_ids')
+    ) AS manual
+  FROM revisions r JOIN profile_facts f ON f.id = r.object_id AND f.user_id = r.user_id
+  WHERE r.rank = 1 AND f.content = json_extract(r.after_state, '$.content')
+    AND f.memory_pipeline_managed = 1 AND f.status <> 'deleted' AND json_valid(f.active_source_memory_output_ids)
+), repaired AS MATERIALIZED (
+  SELECT id, manual, CASE WHEN manual THEN '[]' ELSE (
+    SELECT json_group_array(value) FROM json_each(live) WHERE value NOT IN (
+      SELECT value FROM json_each(before_state, '$.active_source_memory_output_ids')
+    )) END AS support
+  FROM replacements WHERE manual OR EXISTS (
+    SELECT value FROM json_each(after_state, '$.active_source_memory_output_ids')
+    EXCEPT SELECT value FROM json_each(before_state, '$.active_source_memory_output_ids')
+  )
 )
-UPDATE profile_facts AS f SET memory_pipeline_managed = 0, active_source_memory_output_ids = '[]' FROM edits AS e
-WHERE f.user_id = e.user_id AND f.id = e.object_id AND e.rank = 1 AND f.content = e.content;
+UPDATE profile_facts AS f SET memory_pipeline_managed = NOT r.manual, active_source_memory_output_ids = r.support,
+  status = CASE WHEN NOT r.manual AND r.support = '[]' AND f.status = 'active' THEN 'outdated' ELSE f.status END,
+  injectable = CASE WHEN NOT r.manual AND r.support = '[]' THEN 0 ELSE f.injectable END
+FROM repaired AS r WHERE f.id = r.id;
 `;
 
 /** Older clients could allocate the same sequence while an edit and an explanation were both saving. */
@@ -368,18 +393,31 @@ function repairMessageOrder(db: Db): void {
   ) UPDATE messages SET sequence = ranked.ordinal FROM ranked WHERE messages.id = ranked.id`);
 }
 
-/** 课件「一键翻译」的译文缓存（v4）：按（会话、页、目标语言）存一页译文，随会话级联删除。 */
+/** 同一页、目标语言下的各分片独立保存，普通页面与旧缓存均使用第 0 片。 */
 const TRANSLATIONS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS translations (
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   page_number INTEGER NOT NULL,
   target_language TEXT NOT NULL,
+  fragment INTEGER NOT NULL DEFAULT 0,
   source_hash TEXT NOT NULL,
   content TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
-  PRIMARY KEY (session_id, page_number, target_language)
+  PRIMARY KEY (session_id, page_number, target_language, fragment)
 );
 `;
+
+/** 旧版一页只有一条记录，原样移入首片，保留其来源摘要和断点。 */
+function migrateTranslationCache(db: Db): void {
+  const columns = db.all<{ name: string }>('PRAGMA table_info(translations)');
+  if (!columns.length) { db.exec(TRANSLATIONS_SCHEMA); return; }
+  if (columns.some(column => column.name === 'fragment')) return;
+  db.exec(`ALTER TABLE translations RENAME TO translations_v10;
+    ${TRANSLATIONS_SCHEMA}
+    INSERT INTO translations (session_id, page_number, target_language, source_hash, content, updated_at)
+      SELECT session_id, page_number, target_language, source_hash, content, updated_at FROM translations_v10;
+    DROP TABLE translations_v10;`);
+}
 
 /** 提问附带的截图（v5）：图片文件在 <dataDir>/attachments/，这里记归属，随会话级联删除。 */
 const ATTACHMENTS_SCHEMA = `
@@ -563,9 +601,18 @@ export function openDatabase(dataDir: string): Db {
         } else {
           for (let next = version + 1; next <= SCHEMA_VERSION; next += 1) {
             for (const statement of MIGRATIONS[next] ?? []) db.exec(statement);
-            if (next === 11 && version >= 9 && db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'")) {
+            if (next === 11) {
               migrateChatBranchAnchors(db);
-              repairMessageOrder(db);
+              if (db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'")) repairMessageOrder(db);
+              if (db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_messages'")) {
+                // v10 的空结果没有输出行。领取时间只有秒精度，不能把此后（含同秒）新写的消息算进去。
+                db.exec(`UPDATE memory_jobs AS j SET last_success_cursor = COALESCE((
+                  SELECT MAX(id) FROM chat_messages m WHERE m.session_id = j.source_session_id
+                    AND m.created_at < unixepoch(j.started_at) * 1000
+                ), 0) WHERE j.kind = 'phase1' AND j.status = 'succeeded' AND j.last_success_cursor = 0
+                  AND (j.last_outcome = 'succeeded_no_output' OR (j.last_outcome = 'up_to_date' AND j.last_success_fingerprint IS NOT NULL))`);
+              }
+              migrateTranslationCache(db);
             }
           }
         }
