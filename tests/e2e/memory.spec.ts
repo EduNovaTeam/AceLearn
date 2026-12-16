@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
 import { closeAuxiliary, openSettings, resetLearningData, uploadDocument } from './support';
@@ -49,11 +50,13 @@ test('the model saves a preference and a progress note through its tools; both s
   expect(toolNames(second)).toEqual([]);
   expect(second.messages.at(-1)?.role).toBe('tool');
 
-  await ask(page, '记住进度：我在复习第 2 页');
+  // 关闭课件不会删除跨会话记忆，重复运行时必须识别本次真实写入的片段。
+  const progress = `用户正在复习第 2 页的推导过程（${randomUUID()}）`;
+  await ask(page, `记住进度：${progress}`);
 
   const settings = await openSettings(page, 'memory');
   await expect(settings.getByTestId('memory-fact-row').filter({ hasText: '用户希望讲解时多举生活中的例子' })).toBeVisible();
-  await expect(settings.getByTestId('memory-chunk-row').filter({ hasText: '用户正在复习第 2 页的推导过程' })).toBeVisible();
+  await expect(settings.getByTestId('memory-chunk-row').filter({ hasText: progress })).toBeVisible();
 });
 
 test('turning memory off removes the write tools; turning personalization off removes the recall tools', async ({ page }) => {

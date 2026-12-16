@@ -5,7 +5,7 @@ import type { SettingsStore } from '@/server/settings';
 import { createMemoryCompletion, type MemoryCompletion } from './completion';
 import { LOCAL_ROOT_NAMESPACE } from './namespaces';
 import { processProfileConsolidation } from './phase2';
-import { runPhase1ForUser, scanEligibleSessions } from './phase1';
+import { pruneEmptyExtractions, runPhase1ForUser, scanEligibleSessions } from './phase1';
 import { enqueueIfSelectionChanged, listRecoverableJobs } from './jobs';
 
 export class MemoryWorker {
@@ -46,8 +46,7 @@ export class MemoryWorker {
       const jobLimit = envInt('PROFILE_MEMORY_RECOVERY_JOB_LIMIT', 500, 1, 5000);
       const selectionLimit = envInt('PROFILE_MEMORY_PHASE2_INPUT_LIMIT', 32, 1, 500);
       const retentionDays = envInt('PROFILE_MEMORY_RETENTION_DAYS', 365, 0, 3650);
-      this.db.run(`DELETE FROM memory_jobs WHERE kind = 'phase1'
-        AND NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.id = memory_jobs.source_session_id)`);
+      pruneEmptyExtractions(this.db);
       const hasJobs = listRecoverableJobs(this.db, jobLimit).length > 0;
       const maintenance = enqueueIfSelectionChanged(this.db, LOCAL_ROOT_NAMESPACE, { limit: selectionLimit, retentionDays });
       if (hasJobs || maintenance.outcome === 'enqueued' || scanEligibleSessions(this.db, LOCAL_ROOT_NAMESPACE, { limit: 1 }).length) {

@@ -96,23 +96,20 @@ export function collectSessionLearningSource(
   const session = readSession(db, String(sourceSessionId));
   if (!session) throw new Error('Chat session not found.');
 
-  // 每个对话一个 checkpoint；讲解（conversation_id 为空）在所有对话的上下文里，被任一 checkpoint 覆盖即算已覆盖。
+  // 摘要来源经过页码、分支和讲解替换筛选，截止 ID 不能证明单条原文被覆盖。两类证据独立提供。
   const checkpoints = db.all<Record<string, unknown>>(
     `SELECT c.conversation_id, c.covered_through_message_id, c.checkpoint_text, c.source_hash, c.version, c.updated_at
      FROM context_checkpoints c JOIN conversations v ON v.id = c.conversation_id
      WHERE c.session_id = ? ORDER BY v.position ASC, v.id ASC`, [session.id]);
-  const coveredBy = new Map(checkpoints.map(row => [String(row['conversation_id']), Number(row['covered_through_message_id'] ?? 0)]));
-  const covered = Math.max(0, ...coveredBy.values());
   const checkpointVersion = checkpoints.reduce((sum, row) => sum + Number(row['version'] ?? 0), 0);
 
   const messageLimit = Math.max(1, Math.trunc(options.messageLimit ?? 240));
   const messages = db.all<Record<string, unknown>>(
-    `SELECT id, conversation_id, role, content, created_at FROM chat_messages WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
+    `SELECT id, role, content, created_at FROM chat_messages WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
     [session.id, messageLimit],
   ).map(row => ({
     id: Number(row['id']), role: String(row['role'] ?? ''), content: String(row['content'] ?? ''),
     created_at: Number(row['created_at'] ?? 0),
-    coveredThrough: typeof row['conversation_id'] === 'string' ? coveredBy.get(row['conversation_id']) ?? 0 : covered,
   }));
 
   const evidence: TimedEvidence[] = [];
@@ -124,7 +121,6 @@ export function collectSessionLearningSource(
       item: {
         source_id: `chat_message:${message.id}`, kind: 'chat_message', role: message.role, text,
         created_at: toIso(message.created_at),
-        covered_by_checkpoint: Boolean(message.coveredThrough && message.id <= message.coveredThrough),
       },
     });
   }
@@ -219,6 +215,18 @@ export function collectSessionLearningSource(
   return source;
 }
 
+const HAS_MESSAGE_TEXT = `trim(CASE WHEN json_valid(m.content) THEN COALESCE(json_extract(m.content, '$.text'), '')
+  ELSE m.content END, ' ' || char(9, 10, 13)) <> ''`;
+
+/** 关闭最后一个有内容的对话后，空课件不再能领取提取作业。保留历史产物与尚在租期内的执行者。 */
+export function pruneEmptyExtractions(db: Db): void {
+  db.run(`DELETE FROM memory_jobs WHERE kind = 'phase1' AND (
+    NOT EXISTS (SELECT 1 FROM sessions WHERE id = memory_jobs.source_session_id)
+    OR ((status IN ('pending', 'backoff') OR (status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= ?)))
+      AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = memory_jobs.source_session_id AND ${HAS_MESSAGE_TEXT})))`,
+    [utcNowSeconds()]);
+}
+
 export interface ScanOptions { limit?: number; idleMinutes?: number; cursorThreshold?: number }
 
 /** 资格门：会话空闲 ≥30 分钟 / 距上次游标新增 ≥12 条消息（无 ended 标记时以空闲代替）。 */
@@ -235,8 +243,7 @@ export function scanEligibleSessions(db: Db, profileUserIdValue: string, options
     `SELECT s.id FROM sessions s
      JOIN chat_messages latest ON latest.id = (
        SELECT m.id FROM chat_messages m WHERE m.session_id = s.id
-         AND trim(CASE WHEN json_valid(m.content) THEN COALESCE(json_extract(m.content, '$.text'), '') ELSE m.content END,
-                  ' ' || char(9, 10, 13)) <> ''
+         AND ${HAS_MESSAGE_TEXT}
        ORDER BY m.id DESC LIMIT 1)
      LEFT JOIN memory_jobs j ON j.kind = 'phase1' AND j.user_id = ? AND j.job_key = s.id
      WHERE (j.status IS NULL OR j.status = 'pending'

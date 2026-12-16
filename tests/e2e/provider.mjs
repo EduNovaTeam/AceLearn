@@ -39,7 +39,7 @@ createServer(async (req, res) => {
     : input.includes('记住偏好') && offered.has('profile_remember')
       ? { name: 'profile_remember', arguments: { fact_type: 'example_preference', content: '用户希望讲解时多举生活中的例子', confidence: 0.9 } }
       : input.includes('记住进度') && offered.has('memory_save')
-        ? { name: 'memory_save', arguments: { summary: '用户正在复习第 2 页的推导过程', tags: ['当前进度'] } }
+        ? { name: 'memory_save', arguments: { summary: input.split('记住进度：').at(-1).trim(), tags: ['当前进度'] } }
         : input.includes('读取前后页') && offered.has('read_pages')
           ? { name: 'read_pages', arguments: { pages: [1, 3] }, thought: '需要对照前后页的定义。' }
           : null;

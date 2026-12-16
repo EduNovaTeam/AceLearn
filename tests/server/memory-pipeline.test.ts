@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSession, deleteSession, newSessionInput } from '@/server/learning/store';
+import { createConversation, createSession, deleteConversation, deleteSession, newSessionInput } from '@/server/learning/store';
 import * as model from '@/server/ai/complete';
 import { MemoryWorker } from '@/server/memory/worker';
 import { processProfileConsolidation } from '@/server/memory/phase2';
@@ -10,6 +10,8 @@ import { canonicalProfileUserId, profileSessionId, profileUserId, sessionProfile
 import { collectSessionLearningSource, processSessionMemoryJob, runPhase1ForUser, scanEligibleSessions } from '@/server/memory/phase1';
 import { enqueuePhase1Job, getSessionMemoryOutput, listSessionMemoryJobs } from '@/server/memory/jobs';
 import { ensureCheckpointRow } from '@/server/chat/compaction';
+import { prepareChatContext } from '@/server/chat/context';
+import { appendChatMessage } from '@/server/chat/store';
 import { createTestServer, pdfBytes, type TestServer } from './helpers';
 
 let server: TestServer;
@@ -169,6 +171,43 @@ describe('Phase-1 extraction', () => {
     expect(source.input_watermark).toContain(source.source_updated_at);
   });
 
+  it('does not claim a skipped later-page question was covered by a sparse checkpoint', async () => {
+    const sessionId = createChatSession();
+    const turn = (page: number, requestId: string, text: string) => {
+      const common = { sessionId, conversationId: sessionId, kind: 'question' as const, page, requestId };
+      const user = appendChatMessage(server.db, { ...common, role: 'user', text });
+      const answer = appendChatMessage(server.db, { ...common, role: 'assistant', text: `第 ${page} 页回答` });
+      return { user, answer };
+    };
+    const skipped = turn(8, 'later-page', '第八页的疑问');
+    const included = turn(2, 'visible', '第二页的疑问');
+    for (let round = 1; round <= 3; round += 1) turn(3, `recent-${round}`, '近期问题');
+    const current = turn(4, 'current', '当前问题');
+    const prepared = await prepareChatContext(server.db, {
+      db: server.db, sessionId, currentUserMessageId: current.user, modelId: 'question', language: 'zh', contextWindowTokens: 131_072,
+      capabilities: { contextCompaction: true, imageInput: false, toolCalls: false }, forceCompaction: true,
+      request: {
+        sessionId, conversationId: sessionId, documentId: 'lesson', requestId: 'current', kind: 'question', pageNumber: 4,
+        totalPages: 10, currentPage: { pageNumber: 4, text: '本页' }, nearbyPages: [], input: '当前问题', history: [],
+      },
+      compaction: {
+        modelName: 'compactor', contextWindowTokens: 131_072,
+        runner: async ({ messages }) => {
+          const source = JSON.stringify(messages);
+          expect(source).toContain('第二页的疑问');
+          expect(source).not.toContain('第八页的疑问');
+          return { text: '第二页摘要', finishReason: 'stop', reportedInputTokens: 100 };
+        },
+      },
+    });
+    expect(prepared.coveredThroughMessageId).toBe(included.answer);
+    const { evidence } = collectSessionLearningSource(server.db, ROOT, sessionId);
+    expect(evidence).toContainEqual(expect.objectContaining({ kind: 'chat_context_checkpoint', text: '第二页摘要' }));
+    const skippedItem = evidence.find(item => item.source_id === `chat_message:${skipped.user}`);
+    expect(skippedItem?.text).toBe('第八页的疑问');
+    expect(skippedItem?.covered_by_checkpoint).not.toBe(true);
+  });
+
   it('drops illegal candidates and persists only the valid one, then enqueues phase-2', async () => {
     const sessionId = createChatSession();
     const first = addMessage(sessionId, '我希望用中文讲解，先给结论再推导。');
@@ -318,6 +357,27 @@ describe('memory worker lifecycle', () => {
     await worker.scan();
     expect(listSessionMemoryJobs(server.db, ROOT)).toEqual([]);
     expect(request).not.toHaveBeenCalled();
+    await worker.stop();
+  });
+
+  it('drops pending extraction after the last populated conversation closes, but keeps prior output and other sessions', async () => {
+    const id = createChatSession();
+    appendChatMessage(server.db, { sessionId: id, conversationId: id, role: 'user', text: '准备期末' });
+    await processSessionMemoryJob(server.db, ROOT, id, { completion: summaryCompletion });
+    const prior = getSessionMemoryOutput(server.db, ROOT, id);
+    expect(prior?.session_summary).toBe('准备期末');
+    const other = createChatSession();
+    addMessage(other, '新问题');
+    for (const key of [id, other]) enqueuePhase1Job(server.db, ROOT, key);
+    createConversation(server.db, id, randomUUID());
+    deleteConversation(server.db, server.dataDir, id, id);
+    addMessage(id, '  \n ', Date.now(), 'assistant');
+    server.settings.patch({ capabilities: { memory: true } });
+    const worker = new MemoryWorker(server.db, server.settings);
+    await worker.scan();
+    expect(listSessionMemoryJobs(server.db, ROOT).filter(job => job.kind === 'phase1').map(job => job.job_key)).toEqual([other]);
+    expect(getSessionMemoryOutput(server.db, ROOT, id)).toEqual(prior);
+    expect(server.db.get('SELECT 1 FROM sessions WHERE id = ?', [id])).toBeDefined();
     await worker.stop();
   });
 

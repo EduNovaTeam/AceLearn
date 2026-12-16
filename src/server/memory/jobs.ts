@@ -5,7 +5,7 @@ import type { Db } from '@/server/db';
 import {
   AUTOMATIC_DURABLE_FACT_TYPES, AUTHORITATIVE_PROFILE_PAYLOAD_KEYS, ownEntry, slotKeyForFact,
 } from './catalog';
-import { isProtectedProfileFact, sameProfileClaim, type PlannedOperation } from './consolidation';
+import { isProtectedProfileFact, type PlannedOperation } from './consolidation';
 import {
   decodeFact, decodeJob, decodeSessionOutput, enqueuePhase2Job, getMemorySummary, insertAudit,
   listProfileFacts, upsertProfileFact, writeSummary, type FactRow, type MemoryJobRow, type SessionMemoryOutputRow,
@@ -585,7 +585,9 @@ function verifyPhase2Owner(db: Db, userId: string, ownershipToken: string, runId
 /** 模型推理期间用户可编辑、删证据或调整置信度；秒级 updated_at 不能充当版本号。 */
 function currentOperations(
   db: Db, root: string, operations: PlannedOperation[], existingFacts: Record<string, Array<Record<string, unknown>>>,
-): PlannedOperation[] {
+  withdrawn: ReadonlySet<string>,
+) {
+  const versions = new Map<string, { content: string; status: string }>();
   const blocked = new Set<string>();
   const blockedSlots = new Set<string>();
   for (const [namespace, expected] of Object.entries(existingFacts)) {
@@ -593,9 +595,14 @@ function currentOperations(
     for (const live of listProfileFacts(db, namespace)) {
       const before = previous.get(live.id);
       previous.delete(live.id);
-      if (!isProtectedProfileFact(live) && before && isDeepStrictEqual(live, {
-        ...before, usage_count: live.usage_count, last_usage: live.last_usage,
-      })) continue;
+      if (!isProtectedProfileFact(live)) {
+        if (before && isDeepStrictEqual(live, { ...before, usage_count: live.usage_count, last_usage: live.last_usage })) {
+          versions.set(live.id, { content: live.content, status: live.status });
+          continue;
+        }
+        // 若旧版合并不可再用，不能单独执行其支撑撤回：下一次必须用新画像重新裁决整批。
+        if (live.memory_pipeline_managed && live.active_source_memory_output_ids.some(id => withdrawn.has(id))) return null;
+      }
       blocked.add(live.id);
       if (live.slot_key) blockedSlots.add(live.slot_key);
     }
@@ -605,15 +612,19 @@ function currentOperations(
       if (row['slot_key']) blockedSlots.add(String(row['slot_key']));
     }
   }
-  return operations.filter(operation => {
+  const allowed = operations.filter(operation => {
     if (operation.target_fact_ids.some(id => blocked.has(id))) return false;
     if (operation.target_profile_id !== root) return true;
     const slot = slotKeyForFact(String(operation.candidate['fact_type'] ?? ''));
     return !slot || !blockedSlots.has(slot);
   });
+  return { operations: allowed, versions };
 }
 
-function applyConsolidationOperations(db: Db, rootUserId: string, operations: PlannedOperation[], runId: string, now: string): FactRow[] {
+function applyConsolidationOperations(
+  db: Db, rootUserId: string, operations: PlannedOperation[], runId: string, now: string,
+  versions: Map<string, { content: string; status: string }>,
+): FactRow[] {
   const touched: FactRow[] = [];
   for (const operation of operations) {
     const candidate = { ...(operation.candidate ?? {}) } as Record<string, unknown>;
@@ -628,9 +639,12 @@ function applyConsolidationOperations(db: Db, rootUserId: string, operations: Pl
     if (action === 'merge') {
       const target = targets[0];
       if (!target) continue;
-      // 同一批中的前一操作也可能已经替换了本槽，不能把原值的支撑归给新值。
-      if (target.slot_key && !sameProfileClaim(target.fact_type, target.content, String(candidate['claim'] ?? ''))) continue;
-      touched.push(mergeCandidateIntoFact(db, target, candidate, now));
+      // 校验的是目标版本，而非候选与原文的字面相似度。合法改述仍可合并，替换或停用后不再重放旧建议。
+      const version = versions.get(target.id);
+      if (!version || target.content !== version.content || target.status !== version.status) continue;
+      const merged = mergeCandidateIntoFact(db, target, candidate, now);
+      versions.set(target.id, { content: merged.content, status: merged.status });
+      touched.push(merged);
       continue;
     }
     if (['replace', 'deprecate', 'conflict', 'archive', 'decay'].includes(action)) {
@@ -669,7 +683,7 @@ function applyConsolidationOperations(db: Db, rootUserId: string, operations: Pl
     const expiresAt = parseUtc(validUntil);
     const expired = Boolean(expiresAt && expiresAt.getTime() < Date.now());
     const status = action === 'conflict' ? 'conflicted' : (expired ? 'outdated' : 'active');
-    touched.push(upsertProfileFact(db, {
+    const saved = upsertProfileFact(db, {
       userId: targetUserId, factType, content: String(candidate['claim'] ?? ''),
       structuredPayload: payload, confidence: num(candidate['confidence'] ?? 0.5, 0.5),
       sensitivity: String(candidate['sensitivity'] || 'low') as string,
@@ -680,7 +694,9 @@ function applyConsolidationOperations(db: Db, rootUserId: string, operations: Pl
       injectable: !expired && action !== 'conflict',
       conflictGroupId: action === 'conflict' ? String(operation.conflict_group_id || `memory-conflict-${runId.slice(0, 12)}`) : null,
       now,
-    }));
+    });
+    if (saved._slot_outcome === 'replaced') versions.delete(saved.id);
+    touched.push(saved);
   }
   return touched;
 }
@@ -698,10 +714,13 @@ function mergeCandidateIntoFact(db: Db, before: FactRow, candidate: Record<strin
   const mergedEvents = uniqueSorted([...priorEvents, ...incomingEvents]);
   const mergedOutputs = uniqueSorted([...priorOutputs, ...incomingOutputs]);
   const mergedActive = uniqueSorted([...normalizeList(before.active_source_memory_output_ids), ...incomingOutputs]);
-  const hasNewEvidence = mergedEvents.length > new Set(priorEvents).size || mergedOutputs.length > new Set(priorOutputs).size;
+  // 同一来源的重新提取不是独立佐证，不能因此再提高用户刚刚手调的置信度。
   const incomingConfidence = num(candidate['confidence'] ?? 0.5, 0.5);
-  let confidence = Math.max(before.confidence, incomingConfidence);
-  if (hasNewEvidence && incomingConfidence > 0) confidence = Math.min(0.99, confidence + (1 - confidence) * 0.08);
+  let confidence = before.confidence;
+  if (mergedOutputs.length > priorOutputs.length && incomingConfidence > 0) {
+    confidence = Math.max(confidence, incomingConfidence);
+    confidence = Math.min(0.99, confidence + (1 - confidence) * 0.08);
+  }
   const validUntil = candidate['valid_until'] === null || candidate['valid_until'] === undefined ? before.valid_until : String(candidate['valid_until']);
   const expiresAt = parseUtc(validUntil);
   const expired = Boolean(expiresAt && expiresAt.getTime() < Date.now());
@@ -737,9 +756,16 @@ export function commitConsolidation(db: Db, input: {
   return db.transaction(() => {
     if (!verifyPhase2Owner(db, input.userId, input.ownershipToken, input.runId)) return { outcome: 'failed', reason: 'ownership_lost' };
     const run = db.get<Record<string, unknown>>('SELECT input_watermark, selection_fingerprint, selection_diff FROM consolidation_runs WHERE id = ?', [input.runId]) ?? {};
-    const operations = currentOperations(db, input.userId, input.operations, input.existingFacts);
-    awaitWithdrawChangedSupport(db, input.userId, jsonDecode<Record<string, unknown>>(run['selection_diff'], { added: [], modified: [], removed: [] }), now);
-    const facts = applyConsolidationOperations(db, input.userId, operations, input.runId, now);
+    const diff = jsonDecode<SelectionDiff>(run['selection_diff'], { added: [], modified: [], removed: [] });
+    const withdrawn = new Set(diff.removed.map(snapshot => String(snapshot['id'])));
+    for (const change of diff.modified) withdrawn.add(String(change.before['id']));
+    const current = currentOperations(db, input.userId, input.operations, input.existingFacts, withdrawn);
+    if (!current) {
+      const paused = pauseMemoryJob(db, 'phase2', input.userId, input.userId, input.ownershipToken);
+      return { ...paused, reason: 'profile_changed', run_id: input.runId };
+    }
+    withdrawChangedSupport(db, input.userId, withdrawn, now);
+    const facts = applyConsolidationOperations(db, input.userId, current.operations, input.runId, now, current.versions);
     facts.push(...finalizeWithdrawnSupport(db, input.userId, now));
     const summary = writeSummary(db, input.userId, {
       sourceRunId: input.runId,
@@ -776,26 +802,16 @@ export function commitConsolidation(db: Db, input: {
   });
 }
 
-function awaitWithdrawChangedSupport(db: Db, rootUserId: string, selectionDiff: Record<string, unknown>, now: string): void {
-  const withdrawn = new Set<string>();
-  for (const snapshot of (selectionDiff['removed'] as unknown[] | undefined) ?? []) {
-    const id = snapshot && typeof snapshot === 'object' ? String((snapshot as Record<string, unknown>)['id'] ?? '') : '';
-    if (id) withdrawn.add(id);
-  }
-  for (const change of (selectionDiff['modified'] as unknown[] | undefined) ?? []) {
-    const before = change && typeof change === 'object' ? (change as Record<string, unknown>)['before'] : null;
-    const id = before && typeof before === 'object' ? String((before as Record<string, unknown>)['id'] ?? '') : '';
-    if (id) withdrawn.add(id);
-  }
+function withdrawChangedSupport(db: Db, rootUserId: string, withdrawn: ReadonlySet<string>, now: string): void {
   if (!withdrawn.size) return;
   const rows = db.all<Record<string, unknown>>(
     `SELECT * FROM profile_facts WHERE (user_id = ? OR user_id LIKE ?) AND memory_pipeline_managed = 1 AND status <> 'deleted'`,
     [rootUserId, `${rootUserId}-sess-%`],
   );
   for (const row of rows) {
+    // 人工停用只锁定内容和状态；基线推进前仍须撤回失效支撑，否则恢复后会误用旧来源。
     const fact = decodeFact(row);
-    if (isProtectedProfileFact(fact)) continue;
-    const active = normalizeList(fact.active_source_memory_output_ids);
+    const active = fact.active_source_memory_output_ids;
     const retained = active.filter(value => !withdrawn.has(value));
     if (retained.length === active.length) continue;
     db.run('UPDATE profile_facts SET active_source_memory_output_ids = ?, updated_at = ? WHERE id = ? AND user_id = ?',

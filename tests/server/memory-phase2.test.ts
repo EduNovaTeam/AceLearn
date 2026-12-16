@@ -4,7 +4,7 @@ import { profileUserId } from '@/server/memory/namespaces';
 import { processProfileConsolidation } from '@/server/memory/phase2';
 import { enqueuePhase2Job, listProfileFacts, recordInjectedMemoryUsage, upsertProfileFact, type FactRow } from '@/server/memory/repository';
 import { enqueueIfSelectionChanged, listSessionMemoryJobs } from '@/server/memory/jobs';
-import { updateProfileSlot } from '@/server/memory/profile-admin';
+import { getProfileSlotEvidence, updateProfileSlot } from '@/server/memory/profile-admin';
 import { createTestServer, type TestServer } from './helpers';
 
 let server: TestServer;
@@ -194,6 +194,56 @@ describe('processProfileConsolidation', () => {
     expect(result.summary?.summary_text).not.toContain(fact.content);
   });
 
+  it.each(['modified', 'removed'])('withdraws %s support while disabled without restoring or changing the claim', async change => {
+    seedOutput();
+    await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({ decisions: [decision(1, 'add')], memory_summary: '' }),
+    });
+    const [fact] = listProfileFacts(server.db, ROOT);
+    updateProfileSlot(server.db, ROOT, fact.id, { status: 'outdated' });
+    if (change === 'modified') {
+      server.db.run(`UPDATE session_memory_outputs SET source_fingerprint = 'changed', session_summary = '新的课程目标',
+        candidates_json = json_set(candidates_json, '$[0].claim', '新的课程目标') WHERE id = ?`, [OUTPUT_ID]);
+    } else {
+      server.db.run('DELETE FROM session_memory_outputs WHERE id = ?', [OUTPUT_ID]);
+    }
+    vi.setSystemTime(Date.now() + 3_600_000);
+    enqueueIfSelectionChanged(server.db, ROOT);
+    const result = await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({ decisions: change === 'modified' ? [decision(1, 'replace', fact.id)] : [], memory_summary: '' }),
+    });
+    expect(result.outcome).toBe('succeeded');
+    expect(listProfileFacts(server.db, ROOT)).toMatchObject([{
+      id: fact.id, content: fact.content, status: 'outdated', user_disabled: 1, injectable: 0,
+      source_memory_output_ids: [OUTPUT_ID], active_source_memory_output_ids: [],
+    }]);
+    expect(getProfileSlotEvidence(server.db, ROOT, fact.id).evidence.filter(entry => entry.kind === 'memory_output')).toEqual([]);
+    expect(updateProfileSlot(server.db, ROOT, fact.id, { status: 'active' })).toMatchObject({
+      status: 'active', user_disabled: 0, injectable: 1, memory_pipeline_managed: 0, content: fact.content,
+    });
+  });
+
+  it('keeps the remaining valid support when restoring a disabled claim', async () => {
+    seedOutput();
+    seedOutput(2);
+    await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({ decisions: [decision(1, 'add'), decision(2, 'add')], memory_summary: '' }),
+    });
+    const [fact] = listProfileFacts(server.db, ROOT);
+    expect(fact.active_source_memory_output_ids).toEqual([OUTPUT_ID, 'output-2']);
+    updateProfileSlot(server.db, ROOT, fact.id, { status: 'outdated' });
+    server.db.run('DELETE FROM session_memory_outputs WHERE id = ?', [OUTPUT_ID]);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    enqueueIfSelectionChanged(server.db, ROOT);
+    const result = await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({ decisions: [decision(2, 'skip')], memory_summary: '' }),
+    });
+    expect(result.outcome).toBe('succeeded');
+    expect(updateProfileSlot(server.db, ROOT, fact.id, { status: 'active' })).toMatchObject({
+      status: 'active', memory_pipeline_managed: 1, active_source_memory_output_ids: ['output-2'],
+    });
+  });
+
   it.each([{ value: '改为准备英语考试' }, { status: 'outdated' }, { confidenceDelta: -0.2 }, { status: 'deleted' }])(
     'does not overwrite a same-second manual change made during inference: %j', async changes => {
       const fact = upsertProfileFact(server.db, {
@@ -211,6 +261,84 @@ describe('processProfileConsolidation', () => {
       expect(listProfileFacts(server.db, ROOT, true)).toEqual(edited);
     },
   );
+
+  it('keeps support for a semantic paraphrase from the same updated source', async () => {
+    seedOutput(1, '回答尽量简短');
+    server.db.run(`UPDATE session_memory_outputs SET candidates_json = json_set(candidates_json,
+      '$[0].fact_type', 'response_style', '$[0].structured_payload', json('{}'))`);
+    await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({ decisions: [decision(1, 'add')], memory_summary: '' }),
+    });
+    const [fact] = listProfileFacts(server.db, ROOT);
+    server.db.run(`UPDATE session_memory_outputs SET source_fingerprint = 'v2',
+      candidates_json = json_set(candidates_json, '$[0].claim', '言简意赅')`);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    enqueueIfSelectionChanged(server.db, ROOT);
+    const result = await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({ decisions: [decision(1, 'merge', fact.id)], memory_summary: '' }),
+    });
+    expect(result.outcome).toBe('succeeded');
+    expect(listProfileFacts(server.db, ROOT)).toMatchObject([{
+      id: fact.id, content: '言简意赅', status: 'active', injectable: 1, active_source_memory_output_ids: [OUTPUT_ID],
+    }]);
+    expect(result.summary?.summary_text).toContain('言简意赅');
+  });
+
+  it('rejects a stale merge if an earlier add in the same batch has already replaced its target', async () => {
+    seedOutput(1, '预习微积分');
+    await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({ decisions: [decision(1, 'add')], memory_summary: '' }),
+    });
+    const [fact] = listProfileFacts(server.db, ROOT);
+    seedOutput(2, '练习英文写作');
+    seedOutput(3, '预习微积分');
+    vi.setSystemTime(Date.now() + 3_600_000);
+    enqueueIfSelectionChanged(server.db, ROOT);
+    const result = await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({
+        decisions: [decision(1, 'skip'), decision(2, 'add'), decision(3, 'merge', fact.id)], memory_summary: '',
+      }),
+    });
+    expect(result.outcome).toBe('succeeded');
+    expect(listProfileFacts(server.db, ROOT)).toMatchObject([{
+      id: fact.id, content: '练习英文写作', status: 'active', active_source_memory_output_ids: ['output-2'],
+    }]);
+  });
+
+  it('requeues the entire selection on a confidence edit before withdrawing or committing any support', async () => {
+    seedOutput();
+    const initial = await processProfileConsolidation(server.db, ROOT, {
+      completion: completionWith({ decisions: [decision(1, 'add')], memory_summary: '' }),
+    });
+    const [fact] = listProfileFacts(server.db, ROOT);
+    server.db.run("UPDATE session_memory_outputs SET source_fingerprint = 'v2'");
+    seedOutput(2, '简短回答');
+    server.db.run(`UPDATE session_memory_outputs SET candidates_json = json_set(candidates_json,
+      '$[0].fact_type', 'response_style', '$[0].structured_payload', json('{}')) WHERE id = 'output-2'`);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    enqueueIfSelectionChanged(server.db, ROOT);
+    const completion = completionWith({ decisions: [decision(1, 'merge', fact.id), decision(2, 'add')], memory_summary: '' });
+    const interrupted = await processProfileConsolidation(server.db, ROOT, { completion: async () => {
+      updateProfileSlot(server.db, ROOT, fact.id, { confidenceDelta: -0.2 });
+      return completion();
+    } });
+    expect(interrupted).toMatchObject({ outcome: 'paused', reason: 'profile_changed' });
+    expect(listSessionMemoryJobs(server.db, ROOT)[0]).toMatchObject({ status: 'pending', retry_remaining: 3, ownership_token: null });
+    const edited = listProfileFacts(server.db, ROOT);
+    expect(edited).toMatchObject([{ id: fact.id, status: 'active', injectable: 1, active_source_memory_output_ids: [OUTPUT_ID] }]);
+    expect(edited[0].confidence).toBeCloseTo(0.6);
+    expect(server.db.get('SELECT source_run_id FROM memory_summaries')).toMatchObject({ source_run_id: initial.run_id });
+    expect(server.db.all('SELECT run_id FROM selection_snapshots WHERE is_successful_baseline = 1')).toEqual([{ run_id: initial.run_id }]);
+    expect(server.db.get('SELECT status FROM consolidation_runs WHERE id = ?', [interrupted.run_id])).toMatchObject({ status: 'paused' });
+    const retried = await processProfileConsolidation(server.db, ROOT, { completion });
+    expect(retried.outcome).toBe('succeeded');
+    const facts = listProfileFacts(server.db, ROOT);
+    expect(facts.find(item => item.id === fact.id)).toMatchObject({
+      status: 'active', injectable: 1, confidence: edited[0].confidence, active_source_memory_output_ids: [OUTPUT_ID],
+    });
+    expect(facts.find(item => item.fact_type === 'response_style')).toMatchObject({ content: '简短回答', status: 'active' });
+    expect(server.db.get('SELECT source_run_id FROM memory_summaries')).toMatchObject({ source_run_id: retried.run_id });
+  });
 
   it('keeps historical provenance but withdraws the new value when only the old source remains', async () => {
     seedOutput(1, '复习数学分析');
