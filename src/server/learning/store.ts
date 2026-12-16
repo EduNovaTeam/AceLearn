@@ -71,12 +71,14 @@ const SettingsPatch = z.object({
 }).refine(patch => Object.values(patch).some(value => value !== undefined));
 /**
  * `layer: 'translation'`：引用的是预览里的译文（开启「一键翻译」时选中的文字），不是课件原文。
+ * `translationHash`：全文指纹使截取正文后的长译文仍能校验原选区，旧引用没有。
  * `kind: 'answer'`：引用的是对话栏里一条已完成的回答（messageId 指向它）。
  */
 const Quote = z.object({
   id: z.string().max(64), text: z.string().max(600), kind: z.enum(['page', 'explanation', 'answer']), page: Page, start: Offset,
   length: Offset, messageId: Uuid.optional(), layer: z.literal('translation').optional(),
-});
+  translationHash: z.string().regex(/^[0-9a-f]{16}$/).optional(),
+}).refine(quote => quote.translationHash === undefined || quote.layer === 'translation');
 /** 随提问发送的截图 id（见 attachments.ts）。 */
 const Attachments = z.array(Uuid).max(CHAT_LIMITS.screenshots.max);
 /** 回答过程中的一次工具调用（前端 transport.js 的 toolRecord，边界同 TOOL_LIMITS）：只留展示所需，不含页面正文与摘要。 */

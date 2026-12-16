@@ -317,6 +317,28 @@ describe('learning storage routes', () => {
     ]);
   });
 
+  it('retains long translated selection fingerprints through storage and editing alongside legacy quotes', async () => {
+    const { meta } = await upload();
+    const legacy = { id: 'legacy', text: 'x'.repeat(600), kind: 'page', page: 1, start: 0, length: 614, layer: 'translation' };
+    const translated = { ...legacy, id: 'translated', translationHash: 'deaf123456789abc' };
+    const question = message(meta, { quotes: [legacy, translated] });
+    expect((await putMessages(meta.id, [question])).status).toBe(200);
+    for (const invalid of ['0'.repeat(15), '0'.repeat(17), 'z'.repeat(16), 123]) {
+      const altered = { ...question, quotes: [{ ...translated, translationHash: invalid }] };
+      expect((await putMessages(meta.id, [altered])).status).toBe(400);
+    }
+    expect((await putMessages(meta.id, [{ ...question, quotes: [{ ...translated, layer: undefined }] }])).status).toBe(400);
+    expect((await opened(meta.id)).messages).toEqual([question]);
+    const revised = { ...translated, translationHash: '9876543210abcdef' };
+    const response = await server.app.request(`/api/learning/sessions/${meta.id}/conversations/${meta.id}/questions/${question.id}/edit`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: question.content, quotes: [legacy, revised] }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ changed: true, user: { quotes: [legacy, revised] } });
+    expect((await opened(meta.id)).messages).toMatchObject([question, { quotes: [legacy, revised] }, { status: 'pending' }]);
+  });
+
   it('round-trips long DOM ranges independently of quote text and rejects unsafe offsets atomically', async () => {
     const { meta } = await upload();
     const quote = { id: 'long', text: '末段', kind: 'page', page: 1, start: 250_000, length: 300_000 };

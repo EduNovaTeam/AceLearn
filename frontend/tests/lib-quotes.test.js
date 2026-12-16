@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  composeInput, offsetWithin, QUOTE_MAX_LENGTH, quoteFromSelection, quoteLabel, rangeFromOffsets, resolveQuote, sameQuote,
+  composeInput, offsetWithin, QUOTE_MAX_LENGTH, quoteFromSelection, quoteLabel, rangeFromOffsets, resolveQuote, sameQuote, storedQuotes,
 } from '@/lib/learning/quotes.js'
 
 function quoteRoot(text, { kind = 'page', page = '2', message } = {}) {
@@ -226,6 +226,36 @@ describe('resolveQuote', () => {
     root.textContent = 'signal'
     expect(resolveQuote(boundary, previous).toString()).toBe('signal')
     expect(resolveQuote(boundary, current)).toBeNull()
+    boundary.remove()
+  })
+
+  it('checks the entire translated selection after storage even when only the suffix beyond the model limit changes', () => {
+    const boundary = document.createElement('main')
+    const root = quoteRoot('')
+    root.dataset.quoteLayer = 'translation'
+    const prefix = 'x'.repeat(QUOTE_MAX_LENGTH)
+    root.innerHTML = `<pre>${prefix}</pre><p>原有译文</p>`
+    boundary.append(root)
+    document.body.append(boundary)
+    const selected = () => quoteFromSelection(select(root.firstChild.firstChild, 0, root.lastChild.firstChild, 4), boundary)
+    const [saved] = storedQuotes([selected()])
+    expect(saved.text).toBe(prefix)
+    expect(saved.translationHash).toMatch(/^[0-9a-f]{16}$/)
+    expect(composeInput('问题', [saved])).toBe(`【引用 1 · 第 2 页讲义译文】\n${prefix}\n\n【问题】\n问题`)
+    expect(sameQuote(saved, selected())).toBe(true)
+    expect(resolveQuote(boundary, saved).toString()).toBe(`${prefix}原有译文`)
+    const legacy = { ...saved }
+    delete legacy.translationHash
+    expect(resolveQuote(boundary, legacy).toString()).toBe(`${prefix}原有译文`)
+    root.lastChild.textContent = '新版译文'
+    const current = selected()
+    expect(current.text).toBe(saved.text)
+    expect(current.length).toBe(saved.length)
+    expect(sameQuote(saved, current)).toBe(false)
+    expect(resolveQuote(boundary, saved)).toBeNull()
+    expect(resolveQuote(boundary, current).toString()).toBe(`${prefix}新版译文`)
+    root.lastChild.textContent = '原有译文'
+    expect(resolveQuote(boundary, saved).toString()).toBe(`${prefix}原有译文`)
     boundary.remove()
   })
 

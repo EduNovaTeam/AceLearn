@@ -15,7 +15,8 @@
 // @typedef {{ id: string, documentId: string, sequence: number, role: 'user'|'assistant', pageNumber: number,
 //   kind: RequestKind, content: string, status: MessageStatus, requestId: string, error?: string,
 //   reasoning?: string, tools?: ToolCall[], quotes?: import('./quotes.js').Quote[], attachments?: string[],
-//   conversationId?: string, parentRequestId?: string|null, budget?: ContextBudget }} LearningMessage
+//   conversationId?: string, parentRequestId?: string|null, budget?: ContextBudget, localOnly?: boolean }} LearningMessage
+//   `localOnly`：仅在视图中展示的未落库轮次，不参与分支、序号分配或模型上下文。
 //   `attachments`：随提问发送的截图 id（/api/learning/sessions/:id/attachments/:attachmentId）。
 //   `conversationId`：提问所在的对话（对话栏的标签页）；讲解属于整个会话，没有。
 //   `parentRequestId`：同轮 user/assistant 相同的父提问轮（没有 = 分支根）。

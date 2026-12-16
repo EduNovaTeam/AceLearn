@@ -8,8 +8,9 @@ export const FLASH_HIGHLIGHT = 'deckrush-flash'
 
 /**
  * @typedef {{ id: string, text: string, kind: 'page'|'explanation'|'answer', page: number,
- *   messageId?: string, start: number, length: number, layer?: 'translation' }} Quote
+ *   messageId?: string, start: number, length: number, layer?: 'translation', translationHash?: string }} Quote
  *   `layer: 'translation'`：选自预览里的译文（「一键翻译」），不是课件原文。
+ *   `translationHash`：长译文完整选区的指纹，旧记录仅保存截取后的文字。
  *   `kind: 'answer'`：选自对话栏里一条已完成的回答（messageId 是该回答，page 是它所针对的页）。
  */
 
@@ -31,14 +32,15 @@ export function composeInput(text, quotes) {
 
 /** Plain, storable copy of a quote list (drops anything that is not part of the record). */
 export function storedQuotes(quotes) {
-  return (quotes ?? []).map(({ id, text, kind, page, messageId, start, length, layer }) => ({
-    id, text, kind, page, start, length, ...(messageId ? { messageId } : {}), ...(layer === 'translation' ? { layer } : {}),
+  return (quotes ?? []).map(({ id, text, kind, page, messageId, start, length, layer, translationHash }) => ({
+    id, text, kind, page, start, length, ...(messageId ? { messageId } : {}),
+    ...(layer === 'translation' ? { layer, ...(translationHash ? { translationHash } : {}) } : {}),
   }))
 }
 
 export const sameQuote = (a, b) => a.kind === b.kind && a.page === b.page && a.messageId === b.messageId
   && a.start === b.start && a.length === b.length && (a.layer ?? null) === (b.layer ?? null)
-  && (a.layer !== 'translation' || a.text === b.text)
+  && (a.layer !== 'translation' || (a.text === b.text && a.translationHash === b.translationHash))
 
 function elementOf(node) {
   return node?.nodeType === 1 ? node : node?.parentElement ?? null
@@ -98,8 +100,17 @@ export function rangeText(range) {
   return text
 }
 
-// 译文随语言设置或重译而变化，校验时必须沿用选取时的分段、空白和长度规则。
-const quotedText = range => collapse(rangeText(range)).slice(0, QUOTE_MAX_LENGTH)
+// 选取和重定位都是同步的；仅用作长译文的变更检测，不将完整选区存入引用或发给模型。
+function translationFingerprint(text) {
+  // FNV-1a 和 DJB2 分别累积完整归一化文本的 UTF-16 码元。
+  let fnv = 0x811c9dc5, djb = 5381
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    fnv = Math.imul(fnv ^ code, 0x01000193)
+    djb = Math.imul(djb, 33) ^ code
+  }
+  return (fnv >>> 0).toString(16).padStart(8, '0') + (djb >>> 0).toString(16).padStart(8, '0')
+}
 
 /** Quote for the current selection when it starts inside a `[data-quote-root]` within `boundary`. */
 export function quoteFromSelection(selection, boundary) {
@@ -112,15 +123,17 @@ export function quoteFromSelection(selection, boundary) {
   if (root.contains(range.endContainer)) clipped.setEnd(range.endContainer, range.endOffset)
   else clipped.setEnd(root, root.childNodes.length)
   const raw = clipped.toString()
-  const text = quotedText(clipped)
+  const text = collapse(rangeText(clipped))
   if (!text) return null
+  const translated = root.dataset.quoteLayer === 'translation'
   return {
     id: crypto.randomUUID(),
-    text,
+    text: text.slice(0, QUOTE_MAX_LENGTH),
     kind: ['explanation', 'answer'].includes(root.dataset.quoteKind) ? root.dataset.quoteKind : 'page',
     page: Number(root.dataset.quotePage),
     ...(root.dataset.quoteMessage ? { messageId: root.dataset.quoteMessage } : {}),
-    ...(root.dataset.quoteLayer === 'translation' ? { layer: 'translation' } : {}),
+    ...(translated ? { layer: 'translation' } : {}),
+    ...(translated && text.length >= QUOTE_MAX_LENGTH ? { translationHash: translationFingerprint(text) } : {}),
     start: offsetWithin(root, range.startContainer, range.startOffset),
     length: raw.length,
   }
@@ -136,7 +149,12 @@ export function quoteRootSelector(quote) {
 export function resolveQuote(boundary, quote) {
   const root = boundary?.querySelector(quoteRootSelector(quote))
   const range = root ? rangeFromOffsets(root, quote.start, quote.length) : null
-  if (range && quote.layer === 'translation' && quotedText(range) !== quote.text) return null
+  if (range && quote.layer === 'translation') {
+    const text = collapse(rangeText(range))
+    // 老引用没有指纹，只能按当时保存的正文匹配。
+    if (text.slice(0, QUOTE_MAX_LENGTH) !== quote.text) return null
+    if (quote.translationHash && translationFingerprint(text) !== quote.translationHash) return null
+  }
   return range
 }
 

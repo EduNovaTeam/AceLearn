@@ -876,6 +876,99 @@ describe('question branches', () => {
     await expect(controller.checkpoint()).rejects.toThrow('保留当前会话')
   })
 
+  it('keeps a twice-unsaved lecture visible without seeding it into the edited answer or its follow-up', async () => {
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    store.messages.mockRejectedValueOnce(new Error('首次写入失败')).mockRejectedValueOnce(new Error('补写失败'))
+    await controller.explainPage(1)
+    expect([...records.keys()]).toEqual(['u-old', 'a-old'])
+    const failed = controller.getSnapshot().messages.at(-1)
+    expect(failed).toMatchObject({ kind: 'explain', status: 'error', error: '保存失败，内容未完成保存' })
+
+    store.editQuestion.mockResolvedValueOnce(editedTurn)
+    expect(await controller.editQuestion(oldUser.id, '新问题')).toBe(true)
+    expect(deps.stream.mock.calls[0][0].history).toEqual([])
+    await controller.send('追问')
+    const followUp = deps.stream.mock.calls[1][0]
+    expect(followUp.history.map(item => [item.id, item.sequence])).toEqual([['u-new', 2], ['a-new', 3]])
+    expect([...records.values()].map(item => item.sequence)).toEqual([0, 1, 2, 3, 4, 5])
+    expect([...records.values()].at(-2)).toMatchObject({ content: '追问', parentRequestId: 'r-new' })
+    const { messages } = controller.getSnapshot()
+    expect(messages.find(message => message.id === failed.id)).toMatchObject({ status: 'error', kind: 'explain' })
+    expect(new Set(messages.map(item => item.sequence)).size).toBe(messages.length)
+    await controller.explainPage(1)
+    expect(controller.getSnapshot().messages.some(message => message.id === failed.id)).toBe(false)
+    expect(controller.getSnapshot().messages.at(-1)).toMatchObject({ kind: 'explain', status: 'completed' })
+  })
+
+  it.each([
+    ['empty', [], { id: 'c1' }, null],
+    ['linear', [oldUser, oldAnswer], { id: 'c1' }, 'r-old'],
+    ['branched', [oldUser, oldAnswer], branchConversation, 'r-old'],
+  ])('does not make a twice-unsaved question the parent of a later submission in a %s chat', async (_name, existing, conversation, parent) => {
+    const { controller, store, records, dependencies: deps } = await setup({}, existing, [conversation])
+    store.messages.mockRejectedValueOnce(new Error('首次写入失败')).mockRejectedValueOnce(new Error('补写失败'))
+    await controller.send('未落库的问题')
+    const snapshot = controller.getSnapshot()
+    const visible = visibleConversationMessages(snapshot.messages, snapshot.conversations[0])
+    expect(visible.slice(-2)).toMatchObject([{ content: '未落库的问题' }, { status: 'error' }])
+    expect(branchInfoForConversation(snapshot.messages, snapshot.conversations[0]).has(visible.at(-2).requestId)).toBe(false)
+    await controller.send('存储恢复后的问题')
+    const [user, answer] = [...records.values()].slice(-2)
+    expect(user).toMatchObject({ content: '存储恢复后的问题', sequence: existing.length, parentRequestId: parent })
+    expect(answer).toMatchObject({ status: 'completed', sequence: existing.length + 1 })
+    expect(deps.stream).toHaveBeenCalledTimes(1)
+    expect(deps.stream.mock.calls[0][0].history.map(item => item.id)).toEqual(existing.map(item => item.id))
+    expect(controller.getSnapshot().conversations[0].branchPath).toEqual(parent ? [parent, user.requestId] : [user.requestId])
+  })
+
+  it('retries a local-only question as a first write, keeping its page, attachments and draft until saved', async () => {
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    store.messages.mockRejectedValueOnce(new Error('首次写入失败')).mockRejectedValueOnce(new Error('补写失败'))
+    await controller.send('未落库的问题', 'question', { page: 2, quotes: [quote], attachments: ['shot-2'] })
+    const failed = controller.getSnapshot().messages.at(-2)
+    const onAccepted = vi.fn()
+    store.messages.mockRejectedValueOnce(new Error('仍然不可写'))
+    expect(await controller.editQuestion(failed.id, '重新发送', { onAccepted })).toBe(false)
+    expect(onAccepted).not.toHaveBeenCalled()
+    expect(deps.stream).not.toHaveBeenCalled()
+    expect(await controller.editQuestion(failed.id, '重新发送', { onAccepted })).toBe(true)
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(store.editQuestion).not.toHaveBeenCalled()
+    expect(deps.stream.mock.calls[0][0]).toMatchObject({ pageNumber: 2, input: composeInput('重新发送', [quote]), attachments: ['shot-2'] })
+    expect(deps.stream.mock.calls[0][0].history.map(item => item.id)).toEqual(['u-old', 'a-old'])
+    expect(records.get(failed.id)).toMatchObject({ parentRequestId: 'r-old', sequence: 2, content: '重新发送' })
+    expect(records.get(failed.id)).not.toHaveProperty('localOnly')
+    expect(controller.getSnapshot().messages.at(-1)).toMatchObject({ status: 'completed', sequence: 3 })
+    await controller.send('继续追问', 'question', { page: 2 })
+    expect(controller.getSnapshot().messages.at(-2).parentRequestId).toBe(failed.requestId)
+  })
+
+  it('never retries an older failed edit against a different unsaved question in the same chat', async () => {
+    const { controller, store, dependencies: deps } = await setup()
+    store.messages.mockRejectedValue(new Error('不可写'))
+    await controller.send('第一条未写入的问题')
+    const first = controller.getSnapshot().messages[0]
+    const second = controller.send('第二条未写入的问题')
+    const stale = controller.editQuestion(first.id, '迟到的修改')
+    await second
+    expect(await stale).toBe(false)
+    expect(store.messages).toHaveBeenCalledTimes(4)
+    expect(controller.getSnapshot().messages[0].content).toBe('第二条未写入的问题')
+    expect(deps.prepare).not.toHaveBeenCalled()
+  })
+
+  it('keeps a question whose terminal save succeeded in the actual path and model history', async () => {
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    store.messages.mockRejectedValueOnce(new Error('首次写入失败'))
+    await controller.send('补写成功')
+    const [user, answer] = [...records.values()].slice(-2)
+    expect(answer).toMatchObject({ status: 'error', error: '首次写入失败' })
+    expect(controller.getSnapshot().conversations[0].branchPath).toEqual(['r-old', user.requestId])
+    await controller.send('下一问')
+    expect([...records.values()].at(-2).parentRequestId).toBe(user.requestId)
+    expect(deps.stream.mock.calls[0][0].history.map(item => item.id)).toEqual(['u-old', 'a-old', user.id, answer.id])
+  })
+
   it('stops a pending edit only after the server supplies its branch and never starts its model', async () => {
     const saved = deferred()
     const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
