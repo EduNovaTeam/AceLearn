@@ -48,6 +48,14 @@ function offsetWithin(element, root) {
   return { left, top }
 }
 
+// The PPTX renderer exposes the title placeholders only in its rendered event. Keep the
+// strings, not a reference to the whole parsed archive. The DOM is the fallback for custom slides.
+function slideTitle(slide) {
+  const title = slide.nodes?.find(node => node.type === 'title' || node.type === 'ctrTitle')
+  return title?.textBody?.paragraphs?.map(paragraph =>
+    paragraph.rows.map(row => row.isBr ? ' ' : row.text).join('')).join(' ').replace(/\s+/g, ' ').trim()
+}
+
 export class OfficeDocument {
   constructor(kind, container, app) {
     this.kind = kind
@@ -65,9 +73,9 @@ export class OfficeDocument {
     container.className = `office-document office-${kind}`
     offscreenHost().append(container)
     const src = await blob.arrayBuffer()
-    let app = null
+    let app = null, rendered
     try {
-      await new Promise((resolve, reject) => {
+      rendered = await new Promise((resolve, reject) => {
         app = createApp({
           render: () => h(component, { src, options: OPTIONS[kind], onRendered: resolve, onError: reject }),
         })
@@ -79,6 +87,7 @@ export class OfficeDocument {
       throw new Error(kind === 'pptx' ? '无法打开 PPT：文件可能损坏或不是 .pptx 格式。' : '无法打开 Word：文件可能损坏或不是 .docx 格式。')
     }
     const document_ = new OfficeDocument(kind, container, app)
+    if (rendered?.slides) document_.slideTitles = rendered.slides.map(slideTitle)
     if (!document_.pageCount) {
       document_.destroy()
       throw new Error('课件中没有可显示的页面。')

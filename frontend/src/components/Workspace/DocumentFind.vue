@@ -1,31 +1,31 @@
 <template>
   <n-button
-    text size="small" class="pdf-find-toggle" data-testid="pdf-find-toggle" data-shortcut="pdfFind"
-    data-tooltip :aria-label="t('pdfFind.open')" :aria-expanded="shown" @click="shown ? close() : open()"
+    text size="small" class="doc-find-toggle" data-testid="pdf-find-toggle" data-shortcut="pdfFind"
+    data-tooltip :aria-label="t('find.open')" :aria-expanded="shown" @click="shown ? close() : open()"
   >
     <template #icon><n-icon :component="SearchOutline" /></template>
   </n-button>
-  <div v-if="shown" class="pdf-find-bar" role="search" :aria-label="t('pdfFind.open')" data-testid="pdf-find-bar">
+  <div v-if="shown" class="doc-find-bar" role="search" :aria-label="t('find.open')" data-testid="pdf-find-bar">
     <n-input
-      ref="input" v-model:value="query" size="small" class="pdf-find-input" data-testid="pdf-find-input"
-      :placeholder="t('pdfFind.input')" :input-props="{ 'aria-label': t('pdfFind.input'), spellcheck: false }"
+      ref="input" v-model:value="query" size="small" class="doc-find-input" data-testid="pdf-find-input"
+      :placeholder="t('find.input')" :input-props="{ 'aria-label': t('find.input'), spellcheck: false }"
       @keydown="onInputKey"
     />
-    <span role="status" class="pdf-find-count" data-testid="pdf-find-count">
-      <n-spin v-if="busy" :size="14" :aria-label="t('pdfFind.searching')" />
-      <template v-else-if="total">{{ t('pdfFind.count', { current: ordinal, total }) }}</template>
-      <template v-else-if="query.trim() && !failed">{{ t(hasText ? 'pdfFind.none' : 'pdfFind.noText') }}</template>
-      <span v-if="failed" data-tooltip :aria-label="t('pdfFind.failed')" role="img"><n-icon :component="AlertCircleOutline" /></span>
+    <span role="status" class="doc-find-count" data-testid="pdf-find-count">
+      <n-spin v-if="busy" :size="14" :aria-label="t('find.searching')" />
+      <template v-else-if="total">{{ t('find.count', { current: ordinal, total }) }}</template>
+      <template v-else-if="query.trim() && !failed">{{ t(hasText ? 'find.none' : 'find.noText') }}</template>
+      <span v-if="failed" data-tooltip :aria-label="t('find.failed')" role="img"><n-icon :component="AlertCircleOutline" /></span>
     </span>
     <n-button text size="small" data-testid="pdf-find-previous" :disabled="!total" data-tooltip
-      :aria-label="t('pdfFind.previous')" @mousedown.prevent @click="step(-1)">
+      :aria-label="t('find.previous')" @mousedown.prevent @click="step(-1)">
       <template #icon><n-icon :component="ChevronUpOutline" /></template>
     </n-button>
     <n-button text size="small" data-testid="pdf-find-next" :disabled="!total" data-tooltip
-      :aria-label="t('pdfFind.next')" @mousedown.prevent @click="step(1)">
+      :aria-label="t('find.next')" @mousedown.prevent @click="step(1)">
       <template #icon><n-icon :component="ChevronDownOutline" /></template>
     </n-button>
-    <n-button text size="small" data-testid="pdf-find-close" data-tooltip :aria-label="t('pdfFind.close')" @click="close">
+    <n-button text size="small" data-testid="pdf-find-close" data-tooltip :aria-label="t('find.close')" @click="close">
       <template #icon><n-icon :component="CloseOutline" /></template>
     </n-button>
   </div>
@@ -37,20 +37,21 @@ import { NButton, NIcon, NInput, NSpin } from 'naive-ui'
 import { AlertCircleOutline, ChevronDownOutline, ChevronUpOutline, CloseOutline, SearchOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
 import { paintHighlight } from '@/lib/learning/quotes.js'
-import { createPdfSearch, pdfMatchRanges } from '@/lib/pdf/find.js'
+import { createDocumentSearch, pdfMatchRanges } from '@/lib/documents/find.js'
 
 const props = defineProps({
-  pdf: { type: Object, required: true },
+  document: { type: Object, required: true },
   host: { type: Object, required: true },
   current: { type: Number, required: true },
   revealPage: { type: Function, required: true },
 })
+const emit = defineEmits(['searching', 'match'])
 const shown = ref(false), input = ref(null), query = ref('')
 const busy = ref(false), hasText = ref(false), failed = ref(false)
 const total = ref(0), ordinal = ref(0)
 const ALL = 'acelearn-find', CURRENT = 'acelearn-find-current'
 const layers = new Map(), groups = new Map(), order = []
-let search = createPdfSearch(props.pdf)
+let search = createDocumentSearch(props.document)
 let timer, controller, active, pendingScroll, jumping, highlights
 let earlier = 0
 
@@ -79,9 +80,10 @@ function onInputKey(event) {
   else if (active) step(event.shiftKey ? -1 : 1)
 }
 
-// Watch text-layer replacement only while searching. A page can render after the jump,
-// re-render on zoom, or drop all its text while offscreen. Never touch the user's selection.
+// Re-index a redrawn source diagram, but never index the translated clone. PDF layers
+// can appear after a jump, be replaced on zoom, or be discarded when scrolled away.
 const observer = new MutationObserver(records => {
+  if (props.document.office) return schedule(query.value)
   const changed = new Set()
   for (const record of records) {
     const layer = record.target.closest('.pdf-text-layer, .xfaLayer')
@@ -97,6 +99,9 @@ function updateLayer(layer) {
   if (!group) return
   for (const range of group.ranges) highlights?.delete(range)
   group.ranges = pdfMatchRanges(layer, group.hits)
+  highlight(group)
+}
+function highlight(group) {
   if (!highlights && group.ranges.length && globalThis.CSS?.highlights && globalThis.Highlight) {
     highlights = new Highlight()
     highlights.priority = -2
@@ -115,14 +120,7 @@ function scrollToMatch() {
   const { left, top } = pendingScroll
   pendingScroll = null
   // Don't undo a manual scroll while waiting for a lazy page.
-  if (host.scrollLeft !== left || host.scrollTop !== top) return
-  const rect = range.getClientRects()[0]
-  if (!rect) return
-  const box = host.getBoundingClientRect()
-  host.scrollTop += rect.top + rect.height / 2 - box.top - host.clientHeight / 2
-  if (rect.left < box.left || rect.right > box.left + host.clientWidth) {
-    host.scrollLeft += rect.left + Math.min(rect.width, host.clientWidth) / 2 - box.left - host.clientWidth / 2
-  }
+  if (host.scrollLeft === left && host.scrollTop === top) emit('match', active.group.page, range)
 }
 // Scan from the focused page but number matches from page one.
 function updateOrdinal() {
@@ -135,6 +133,10 @@ async function choose(group, index) {
   updateOrdinal()
   pendingScroll = null
   paintHighlight(CURRENT, [group.ranges[index]], -1)
+  if (props.document.office) {
+    emit('match', group.page, group.ranges[index])
+    return
+  }
   // Stepping within a page shouldn't send the reader back to its top between hits.
   if (!samePage) jumping = props.revealPage(group.page)
   if (jumping) {
@@ -160,20 +162,24 @@ async function run() {
   controller = new AbortController()
   const { signal } = controller
   const first = props.current || 1
-  for (const layer of props.host.querySelectorAll('.pdf-text-layer:not(:empty), .xfaLayer')) updateLayer(layer)
-  observer.observe(props.host, { childList: true, subtree: true })
+  if (props.document.office) {
+    observer.observe(props.document.office.container, { childList: true, characterData: true, subtree: true })
+  } else {
+    for (const layer of props.host.querySelectorAll('.pdf-text-layer:not(:empty), .xfaLayer')) updateLayer(layer)
+    observer.observe(props.host, { childList: true, subtree: true })
+  }
   for await (const result of search(query.value, first, signal)) {
     if (signal.aborted) return
     hasText.value ||= result.hasText
     failed.value ||= result.failed
     if (!result.hits.length) continue
-    const group = { page: result.page, hits: result.hits, position: order.length, before: total.value, ranges: [] }
+    const group = { page: result.page, hits: result.hits, position: order.length, before: total.value, ranges: result.ranges ?? [] }
     groups.set(result.page, group)
     order.push(group)
     total.value += group.hits.length / 2
     if (result.page < first) earlier += group.hits.length / 2
-    const layer = layers.get(result.page)
-    if (layer) updateLayer(layer)
+    if (result.ranges) highlight(group)
+    else if (layers.has(result.page)) updateLayer(layers.get(result.page))
     if (!active) void choose(group, 0)
   }
   if (signal.aborted) return
@@ -195,15 +201,18 @@ function clear() {
   total.value = ordinal.value = 0
   busy.value = hasText.value = failed.value = false
 }
-watch(query, value => {
+function schedule(value) {
   clear()
-  if (!value.trim()) return
+  const searching = !!value.trim()
+  emit('searching', searching)
+  if (!searching) return
   busy.value = true
   timer = setTimeout(run, 180)
-}, { flush: 'sync' })
-watch(() => props.pdf, pdf => {
+}
+watch(query, schedule, { flush: 'sync' })
+watch(() => props.document, document => {
   close()
-  search = createPdfSearch(pdf)
+  search = createDocumentSearch(document)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onEscape)
@@ -213,16 +222,17 @@ defineExpose({ open })
 </script>
 
 <style scoped>
-.pdf-find-toggle, .pdf-find-bar .n-button { flex: none; width: 22px; height: 22px; padding: 0; }
-.pdf-find-toggle[aria-expanded="true"] { color: var(--nw-primary); }
-.pdf-find-bar {
+.doc-find-toggle, .doc-find-bar .n-button { flex: none; width: 22px; height: 22px; padding: 0; }
+.doc-find-toggle[aria-expanded="true"] { color: var(--nw-primary); }
+.doc-find-bar {
   position: absolute;
   top: calc(100% + 6px);
   left: -1px;
   display: flex;
   align-items: center;
   gap: 4px;
-  width: min(340px, calc(100vw - 26px));
+  box-sizing: border-box;
+  width: min(340px, calc(var(--preview-width) - 24px));
   padding: 6px 8px;
   border: 1px solid var(--nw-border-control);
   border-radius: var(--nw-radius);
@@ -230,8 +240,8 @@ defineExpose({ open })
   backdrop-filter: var(--nw-glass-filter);
   box-shadow: var(--nw-shadow-raised);
 }
-.pdf-find-input { flex: 1; min-width: 0; }
-.pdf-find-count { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: calc(12px * var(--nw-ui-scale, 1)); }
+.doc-find-input { flex: 1; min-width: 0; }
+.doc-find-count { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: calc(12px * var(--nw-ui-scale, 1)); }
 </style>
 
 <style>

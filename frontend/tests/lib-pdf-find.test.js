@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { createPdfSearch, pdfMatchRanges } from '@/lib/pdf/find.js'
+import { createDocumentSearch, pdfMatchRanges } from '@/lib/documents/find.js'
 
 function documentSearch(pages) {
-  return createPdfSearch({
+  return createDocumentSearch({ pdf: {
     numPages: pages.length,
     getPage: page => ({ getTextContent: async () => ({ items: await pages[page - 1]() }) }),
-  })
+  } })
 }
 async function collect(results) {
   const pages = []
@@ -60,6 +60,21 @@ describe('PDF text search', () => {
     expect((await updated).map(page => page.hits)).toEqual([[0, 3], [8, 11]])
     expect((await collect(search('old', 1, live.signal))).map(page => page.hits)).toEqual([[0, 3], []])
     expect(reads).toEqual([1, 2])
+  })
+
+  it('finds rendered text across Office runs, keeping controls, hidden text and markup out of the index', async () => {
+    const root = document.createElement('section')
+    root.innerHTML = '<style>hidden</style><p>LO<span>NG</span> <b>WORD</b></p><p>第二<span>节</span></p>'
+      + '<button>hidden</button><span class="katex-mathml">hidden</span><i hidden>hidden</i>'
+      + '<span style="display:none">hidden</span><pre><code><b>long</b> word</code></pre>'
+    const search = createDocumentSearch({ office: { pages: [root] } })
+    const lookup = async query => (await collect(search(query, 1, new AbortController().signal)))[0].ranges
+    const matches = await lookup('long word')
+    expect(matches.map(range => range.toString())).toEqual(['LONG WORD', 'long word'])
+    expect(matches[1].startContainer).toBe(root.querySelector('code b').firstChild)
+    expect((await lookup('第二节'))[0].toString()).toBe('第二节')
+    expect(await lookup('hidden')).toEqual([])
+    expect(await lookup('WORD第二节')).toEqual([])
   })
 
   it('distinguishes a scan from an extraction error and keeps searching subsequent pages', async () => {

@@ -42,7 +42,7 @@ test('the session shows explanation, preview and chat as split columns; pages fi
   }
   await expect(page.getByTestId('explanation-slot')).toHaveCSS('border-right-width', '1px');
   await expect(page.getByTestId('chat-slot')).toHaveCSS('border-left-width', '1px');
-  // 预览上不再显示会话名，只有缩放百分比。
+  // 文件名留在会话标签中；阅读工具栏保留缩放百分比。
   await expect(page.locator('.doc-preview-pane')).not.toContainText('预览.pdf');
   await expect(page.getByTestId('document-zoom')).toHaveText('100%');
   await expect(page.getByTestId('page-explanation')).toHaveAttribute('data-page', '1');
@@ -127,6 +127,16 @@ test('ctrl+wheel zooms about the pointer, the percentage resets to 100% and a re
   await expect(page.getByTestId('page-focus')).toHaveAttribute('data-page', '2');
   expect(Math.abs(await pageOffsetFromCentre(page, 2))).toBeLessThanOrEqual(1);
   await expect.poll(() => requestCount(page)).toBe(0);
+});
+
+test('a PDF without embedded bookmarks offers every physical page from the outline', async ({ page }) => {
+  await page.getByTestId('pdf-outline-toggle').click();
+  const entries = page.getByTestId('pdf-outline-item');
+  await expect(entries).toHaveText(['第 1 页', '第 2 页', '第 3 页']);
+  await entries.last().click();
+  await expect(page.getByTestId('page-focus')).toHaveAttribute('data-page', '3');
+  await page.getByTestId('pdf-back').click();
+  await expect(page.getByTestId('page-focus')).toHaveAttribute('data-page', '1');
 });
 
 test('the bottom-left page number jumps to a typed page', async ({ page }) => {

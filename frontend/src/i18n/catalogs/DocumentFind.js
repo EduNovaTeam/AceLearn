@@ -1,0 +1,26 @@
+export default {
+  zh: {
+    'find.open': '在课件中查找',
+    'find.input': '查找原文',
+    'find.previous': '上一个匹配项',
+    'find.next': '下一个匹配项',
+    'find.close': '关闭查找',
+    'find.searching': '正在查找…',
+    'find.count': '{current} / {total}',
+    'find.none': '未找到',
+    'find.noText': '无可搜索文字',
+    'find.failed': '部分页面无法读取文字',
+  },
+  en: {
+    'find.open': 'Find in courseware',
+    'find.input': 'Find in original text',
+    'find.previous': 'Previous match',
+    'find.next': 'Next match',
+    'find.close': 'Close find bar',
+    'find.searching': 'Searching…',
+    'find.count': '{current} / {total}',
+    'find.none': 'No matches',
+    'find.noText': 'No searchable text',
+    'find.failed': 'Text could not be read on some pages',
+  },
+}

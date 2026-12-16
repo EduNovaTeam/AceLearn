@@ -1,17 +1,17 @@
 import { mount } from '@vue/test-utils'
 import { expect, it } from 'vitest'
-import PdfFind from '@/components/Workspace/PdfFind.vue'
+import DocumentFind from '@/components/Workspace/DocumentFind.vue'
 
 it('starts at the focused page but numbers repeated hits in document order, even before text layers render', async () => {
   const pages = ['word', 'word word', '', 'word']
   const jumps = []
-  const wrapper = mount(PdfFind, {
+  const wrapper = mount(DocumentFind, {
     props: {
       host: document.createElement('div'), current: 2,
-      pdf: {
+      document: { pdf: {
         numPages: pages.length,
         getPage: page => ({ getTextContent: async () => ({ items: [{ str: pages[page - 1] }] }) }),
-      },
+      } },
       revealPage: async page => { jumps.push(page); return true },
     },
   })

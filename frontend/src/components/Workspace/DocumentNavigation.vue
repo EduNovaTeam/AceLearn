@@ -1,28 +1,28 @@
 <template>
-  <n-popover v-if="sections.length" v-model:show="open" trigger="click" placement="bottom-start" :show-arrow="false" raw>
+  <n-popover v-model:show="open" trigger="click" placement="bottom-start" :show-arrow="false" raw>
     <template #trigger>
-      <n-button ref="trigger" text size="small" data-testid="pdf-outline-toggle" :aria-expanded="open"
-        :aria-label="t('pdf.navigation')" data-tooltip>
+      <n-button ref="trigger" text size="small" class="doc-outline-trigger" data-testid="pdf-outline-toggle"
+        :aria-expanded="open" :aria-label="t(reader ? 'pdf.navigation' : 'pdf.outline')" data-tooltip>
         <template #icon><n-icon :component="ListOutline" /></template>
       </n-button>
     </template>
-    <div ref="panel" class="pdf-navigation" data-testid="pdf-navigation" @keydown="keyDown">
-      <div class="pdf-sections">
+    <div ref="panel" class="doc-navigation" data-testid="pdf-navigation" :style="{ maxWidth: `${previewWidth - 48}px` }" @keydown="keyDown">
+      <div v-if="sections.length > 1" class="doc-sections">
         <button v-for="key in sections" :key="key" class="nw-tab" :class="{ active: key === section }"
           type="button" :aria-pressed="key === section" :data-testid="`pdf-${key}-tab`" @click="tab = key">{{ t(`pdf.${key}`) }}</button>
       </div>
-      <div :key="section" class="pdf-rows">
+      <div :key="section" class="doc-rows">
         <template v-if="section === 'outline'">
           <div v-for="row in rows" :key="row.id" class="outline-row" :style="{ paddingInlineStart: `${Math.min(row.depth, 10) * 14}px` }">
             <button v-if="row.item.items.length" type="button" class="outline-fold nw-tab" :aria-expanded="!closed.has(row.item)"
               :aria-label="t(closed.has(row.item) ? 'pdf.expand' : 'pdf.collapse', { title: row.item.title })" @click="fold(row.item)">
               <n-icon :component="closed.has(row.item) ? ChevronForwardOutline : ChevronDownOutline" />
             </button>
-            <button type="button" class="pdf-row nw-tab" data-testid="pdf-outline-item" :data-tooltip="row.item.title"
+            <button type="button" class="doc-row nw-tab" data-testid="pdf-outline-item" :data-tooltip="row.item.title"
               :class="{ leaf: !row.item.items.length, bold: row.item.bold, italic: row.item.italic }"
-              :aria-current="row.page === current ? 'page' : undefined" @click="choose(row.item)">
+              :aria-current="row === activeRow ? 'page' : undefined" @click="choose(row.item)">
               <span>{{ row.item.title || t('pdf.untitled') }}</span>
-              <small v-if="row.page">{{ reader.labels[row.page - 1] || row.page }}</small>
+              <small v-if="row.page && !row.item.numbered && document.kind !== 'md'">{{ reader?.labels[row.page - 1] || row.page }}</small>
             </button>
           </div>
         </template>
@@ -33,42 +33,38 @@
           </div>
         </template>
         <template v-else>
-          <button v-for="file in reader.attachments" :key="file.id" type="button" class="pdf-row nw-tab" data-testid="pdf-attachment"
+          <button v-for="file in reader.attachments" :key="file.id" type="button" class="doc-row nw-tab" data-testid="pdf-attachment"
             :data-tooltip="file.description || file.filename" @click="reader.download(file)">
             <span>{{ file.filename }}</span><n-icon :component="DownloadOutline" />
           </button>
         </template>
       </div>
-      <n-button v-if="reader.forms" size="small" block secondary data-testid="pdf-save-form" @click="reader.saveForm(fileName)">
+      <n-button v-if="reader?.forms" size="small" block secondary data-testid="pdf-save-form" @click="reader.saveForm(fileName)">
         {{ t('pdf.saveForm') }}
       </n-button>
     </div>
   </n-popover>
-  <template v-if="reader.canBack || reader.canForward">
-    <n-button v-for="step in [-1, 1]" :key="step" text size="small" :disabled="step < 0 ? !reader.canBack : !reader.canForward"
-      :data-testid="step < 0 ? 'pdf-back' : 'pdf-forward'" :aria-label="t(step < 0 ? 'pdf.back' : 'pdf.forward')" data-tooltip
-      @click="reader.history(step)">
-      <template #icon><n-icon :component="step < 0 ? ArrowBackOutline : ArrowForwardOutline" /></template>
-    </n-button>
-  </template>
 </template>
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, shallowReactive, watch } from 'vue'
 import { NButton, NCheckbox, NIcon, NPopover } from 'naive-ui'
-import { ArrowBackOutline, ArrowForwardOutline, ChevronDownOutline, ChevronForwardOutline, DownloadOutline, ListOutline } from '@vicons/ionicons5'
+import { ChevronDownOutline, ChevronForwardOutline, DownloadOutline, ListOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
+import { documentOutline } from '@/lib/documents/outline.js'
 
 const props = defineProps({
-  reader: { type: Object, required: true },
-  pdf: { type: Object, required: true },
+  reader: { type: Object, default: null },
+  document: { type: Object, required: true },
   current: { type: Number, required: true },
+  previewWidth: { type: Number, required: true },
   fileName: { type: String, required: true },
 })
+const emit = defineEmits(['navigate'])
 const open = ref(false), tab = ref(''), trigger = ref(null), panel = ref(null)
 const closed = shallowReactive(new Set())
 const layers = computed(() => {
-  const config = props.reader.layers
+  const config = props.reader?.layers
   if (!config) return []
   const result = []
   function append(order, depth) {
@@ -86,30 +82,48 @@ const layers = computed(() => {
   return result
 })
 const sections = computed(() => {
-  const keys = []
-  if (props.reader.outline.length) keys.push('outline')
+  const keys = ['outline']
   if (layers.value.length) keys.push('layers')
-  if (props.reader.attachments.length) keys.push('attachments')
-  if (!keys.length && props.reader.forms) keys.push('forms')
+  if (props.reader?.attachments.length) keys.push('attachments')
   return keys
 })
 const section = computed(() => tab.value || sections.value[0])
+// Only read Office paragraphs when the menu is first opened, not on every preview or scroll.
+const outline = computed(() => props.reader?.outline.length ? props.reader.outline : documentOutline(props.document))
 
 // Flatten only expanded entries; never resolve every named destination just to display the menu.
 const rows = computed(() => {
   if (!open.value || section.value !== 'outline') return []
   const result = []
-  const stack = props.reader.outline.map(item => ({ item, depth: 0 })).reverse()
+  const stack = outline.value.map(item => ({ item, depth: 0 })).reverse()
   while (stack.length) {
     const { item, depth } = stack.pop()
     const ref = Array.isArray(item.dest) && item.dest[0]
-    const page = Number.isInteger(ref) ? ref + 1 : ref && props.pdf.cachedPageNumber(ref)
+    const page = item.page ?? (Number.isInteger(ref) ? ref + 1 : ref && props.document.pdf.cachedPageNumber(ref))
     result.push({ item, depth, page, id: result.length })
     if (!closed.has(item)) {
       for (let i = item.items.length - 1; i >= 0; --i) stack.push({ item: item.items[i], depth: depth + 1 })
     }
   }
   return result
+})
+// Word headings can share a page, or govern several pages. Compare only the headings on
+// the current page to the reading line, once when opening the menu.
+const activeRow = computed(() => {
+  if (props.document.kind !== 'docx') return rows.value.find(row => row.page === props.current)
+  let active, readingLine
+  for (const row of rows.value) {
+    if (row.page > props.current) break
+    if (row.page === props.current && row.item.target) {
+      if (readingLine == null) {
+        const host = row.item.target.closest('.doc-preview')
+        readingLine = host.getBoundingClientRect().top + host.clientHeight / 2
+      }
+      if (row.item.target.getBoundingClientRect().top > readingLine + 1) break
+    }
+    active = row
+  }
+  return active ?? rows.value[0]
 })
 function fold(item) {
   if (!closed.delete(item)) closed.add(item)
@@ -119,13 +133,15 @@ function close() {
   trigger.value?.$el.focus({ preventScroll: true })
 }
 function choose(item) {
-  if (item.items.length && !item.dest && !item.action && !item.url && !item.attachment && !item.setOCGState) return fold(item)
+  if (!item.page && item.items.length && !item.dest && !item.action && !item.url && !item.attachment && !item.setOCGState) return fold(item)
   close()
-  void props.reader.activate(item)
+  if (!props.reader) emit('navigate', item)
+  else if (item.page) void props.reader.navigate({ page: item.page })
+  else void props.reader.activate(item)
 }
 function keyDown(event) {
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-  const buttons = panel.value.querySelectorAll('.pdf-row')
+  const buttons = panel.value.querySelectorAll('.doc-row')
   if (!buttons.length) return
   event.preventDefault()
   const index = Array.prototype.indexOf.call(buttons, event.target)
@@ -142,7 +158,7 @@ watch(open, async shown => {
   window.addEventListener('keydown', escape, true)
   await nextTick()
   const current = panel.value?.querySelector('[aria-current="page"]')
-  const first = current ?? panel.value?.querySelector('.pdf-row, .n-checkbox, .n-button')
+  const first = current ?? panel.value?.querySelector('.doc-row, .n-checkbox, .n-button')
   first?.focus({ preventScroll: true })
   current?.scrollIntoView({ block: 'nearest' })
 })
@@ -150,8 +166,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', escape, true))
 </script>
 
 <style scoped>
-.pdf-navigation {
-  width: min(340px, calc(100vw - 24px));
+.doc-outline-trigger[aria-expanded="true"] { color: var(--nw-primary); }
+.doc-navigation {
+  box-sizing: border-box;
+  width: 340px;
   padding: 6px;
   background: var(--nw-bg-elevated);
   border: 1px solid var(--nw-border-control);
@@ -160,17 +178,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', escape, true))
   color: var(--nw-text-primary);
   font-size: calc(13px * var(--nw-ui-scale, 1));
 }
-.pdf-sections, .outline-row, .pdf-row { display: flex; align-items: center; }
-.pdf-sections { gap: 4px; padding-bottom: 5px; border-bottom: 1px solid var(--nw-border-soft); }
-.pdf-navigation button.nw-tab { color: inherit; font: inherit; border: none; cursor: pointer; padding: 6px 8px; }
-.pdf-rows { max-height: min(56vh, 440px); overflow-y: auto; overscroll-behavior: contain; margin-block: 4px; }
-.pdf-row { width: 100%; min-width: 0; gap: 8px; text-align: start; }
-.pdf-row span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pdf-row small { color: var(--nw-text-tertiary); font-variant-numeric: tabular-nums; }
-.pdf-navigation .pdf-row[aria-current] { color: var(--nw-primary); }
-.pdf-navigation .pdf-row.bold { font-weight: 600; }
-.pdf-navigation .pdf-row.italic { font-style: italic; }
+.doc-sections, .outline-row, .doc-row { display: flex; align-items: center; }
+.doc-sections { flex-wrap: wrap; gap: 4px; padding-bottom: 5px; border-bottom: 1px solid var(--nw-border-soft); }
+.doc-navigation button.nw-tab { color: inherit; font: inherit; border: none; cursor: pointer; padding: 6px 8px; }
+.doc-rows { max-height: min(56vh, 440px); overflow-y: auto; overscroll-behavior: contain; margin-block: 4px; }
+.doc-row { flex: 1; width: 100%; min-width: 0; gap: 8px; text-align: start; }
+.doc-row span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-row small { color: var(--nw-text-tertiary); font-variant-numeric: tabular-nums; }
+.doc-navigation .doc-row[aria-current] { color: var(--nw-primary); }
+.doc-navigation .doc-row.bold { font-weight: 600; }
+.doc-navigation .doc-row.italic { font-style: italic; }
 .outline-fold { flex: 0 0 24px; display: grid; place-content: center; }
-.pdf-row.leaf { margin-inline-start: 24px; }
+.doc-row.leaf { margin-inline-start: 24px; }
 .pdf-layer { padding: 6px 8px; overflow-wrap: anywhere; }
 </style>

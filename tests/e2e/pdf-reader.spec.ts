@@ -75,6 +75,13 @@ test.beforeEach(async ({ page }) => {
 test('nested outline and on-page links resolve named positions, preserve history and ignore broken targets', async ({ page }) => {
   await uploadDocument(page, await documentFile());
   const navigation = page.getByTestId('pdf-outline-toggle');
+  const find = page.getByTestId('pdf-find-toggle');
+  const zoom = page.getByTestId('document-zoom');
+  const ordered = async () => {
+    const [list, search, reset] = await Promise.all([navigation.boundingBox(), find.boundingBox(), zoom.boundingBox()]);
+    return list && search && reset && list.x + list.width < search.x && search.x + search.width < reset.x;
+  };
+  await expect.poll(ordered).toBe(true);
   const before = await previewState(page);
   await navigation.click();
   const menu = page.getByTestId('pdf-navigation');
@@ -86,6 +93,7 @@ test('nested outline and on-page links resolve named positions, preserve history
   await menu.screenshot({ path: 'test-results/pdf-outline.png' });
   await child.click();
   await targetVisible(page);
+  await expect.poll(ordered).toBe(true);
   await page.getByTestId('pdf-back').click();
   await focus(page, 1);
   await expect.poll(async () => (await previewState(page)).scrollTop).toBe(before.scrollTop);

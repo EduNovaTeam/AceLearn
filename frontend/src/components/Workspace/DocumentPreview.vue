@@ -136,7 +136,13 @@
       <p v-if="loadError" class="doc-preview-loading" role="alert">{{ loadError }}</p>
       <div v-else-if="!ready" class="doc-preview-loading" role="status"><n-spin :size="28" /></div>
     </div>
-    <div class="doc-zoom-bubble" data-preview-control>
+    <div class="doc-zoom-bubble" data-preview-control :style="{ '--preview-width': `${size.width}px` }">
+      <template v-if="ready">
+        <DocumentNavigation :reader="pdfReader" :document="document" :current="rawPage" :file-name="workspace.fileName"
+          :preview-width="size.width" @navigate="navigateOutline" />
+        <DocumentFind ref="findBar" :document="document" :host="host" :current="rawPage" :reveal-page="revealPage"
+          @match="revealMatch" @searching="finding = $event" />
+      </template>
       <n-button
         text
         size="small"
@@ -147,9 +153,12 @@
         :disabled="!ready"
         @click="fitToWidth"
       >{{ zoomLabel }}</n-button>
-      <template v-if="pdfReader && ready">
-        <PdfNavigation :reader="pdfReader" :pdf="document.pdf" :current="focusedPage" :file-name="workspace.fileName" />
-        <PdfFind ref="pdfFind" :pdf="document.pdf" :host="host" :current="focusedPage" :reveal-page="revealPage" />
+      <template v-if="pdfReader?.canBack || pdfReader?.canForward">
+        <n-button v-for="step in [-1, 1]" :key="step" text size="small" :disabled="step < 0 ? !pdfReader.canBack : !pdfReader.canForward"
+          :data-testid="step < 0 ? 'pdf-back' : 'pdf-forward'" :aria-label="t(step < 0 ? 'pdf.back' : 'pdf.forward')" data-tooltip
+          @click="pdfReader.history(step)">
+          <template #icon><n-icon :component="step < 0 ? ArrowBackOutline : ArrowForwardOutline" /></template>
+        </n-button>
       </template>
     </div>
     <div
@@ -203,7 +212,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NSpin } from 'naive-ui'
-import { AlertCircleOutline, SparklesOutline } from '@vicons/ionicons5'
+import { AlertCircleOutline, ArrowBackOutline, ArrowForwardOutline, SparklesOutline } from '@vicons/ionicons5'
 import { t } from '@/i18n/Index.js'
 import { useExternalStore } from '@/composables/useExternalStore.js'
 import { useShortcuts } from '@/composables/useShortcuts.js'
@@ -214,8 +223,8 @@ import {
 import { pdfPageRatios } from '@/lib/pdf/layout.js'
 import { destinationScroll, destinationView, pageFromInput } from '@/lib/pdf/navigation.js'
 import { usePdfReader } from '@/composables/usePdfReader.js'
-import PdfNavigation from './PdfNavigation.vue'
-import PdfFind from './PdfFind.vue'
+import DocumentNavigation from './DocumentNavigation.vue'
+import DocumentFind from './DocumentFind.vue'
 import { resolveQuote } from '@/lib/learning/quotes.js'
 import PdfPage from './PdfPage.vue'
 import OfficeFrame from './OfficeFrame.vue'
@@ -254,9 +263,10 @@ const revealing = ref(0)
 const restored = ref(false)
 const hoverPage = ref(0)
 const pageInput = ref(null)
-const pdfFind = ref(null)
+const findBar = ref(null)
+const finding = ref(false)
 const pdfReader = props.document.kind === 'pdf' ? usePdfReader(props.document.pdf, {
-  position: pdfPosition, visit: visitPdf, jump: startPageEdit, find: () => pdfFind.value?.open(),
+  position: pdfPosition, visit: visitPdf, jump: startPageEdit, find: () => findBar.value?.open(),
 }) : null
 const density = Math.min(window.devicePixelRatio || 1, 2)
 /** Page the session was left on (the component is remounted per session). */
@@ -273,8 +283,8 @@ let ringTimer = null
 // ── 「一键翻译」 state ───────────────────────────────────────────────────
 const translationState = useExternalStore(() => props.translator)
 const translating = computed(() => !!translationState.value?.enabled)
-/** 「展示原文」: the original and the translation side by side. */
-const paired = computed(() => translating.value && !!props.translation?.showOriginal)
+// Temporarily keep the searchable source visible in translation-only mode without changing the saved preference.
+const paired = computed(() => translating.value && (finding.value || !!props.translation?.showOriginal))
 
 // ── Layout ───────────────────────────────────────────────────────────────
 /** Before opening, 100% follows the preview width; from then on the page size ignores the preview width. */
@@ -551,7 +561,7 @@ function turnPage(step) {
 
 useShortcuts({
   jump: () => markdown.value ? emit('directory') : startPageEdit(),
-  pdfFind: () => pdfFind.value?.open(),
+  pdfFind: () => findBar.value?.open(),
   previousPage: () => turnPage(-1),
   nextPage: () => turnPage(1),
   firstPage: () => revealPage(1),
@@ -676,6 +686,45 @@ async function revealPage(page) {
   if (!ready.value || !box) return false
   pdfReader?.cancel()
   return revealPosition(page, scroll.value.left, revealTop(box, size.value.height), 'auto')
+}
+
+function navigateOutline({ page, target }) {
+  const box = pages.value[page - 1]
+  const element = host.value
+  // A Word page may contain several headings. Read the position in the current zoom,
+  // not the one that was in effect when the menu was first built.
+  const rect = target?.getBoundingClientRect()
+  const top = rect ? element.scrollTop + rect.top - element.getBoundingClientRect().top + (rect.height - element.clientHeight) / 2
+    : revealTop(box, element.clientHeight)
+  return revealPosition(page, 0, top, 'destination')
+}
+
+/** Jump directly to the source text without rebuilding the user's quote selection. Keep
+ * the real section focused, even if explanation settings group it under an earlier one. */
+function revealMatch(page, range) {
+  const element = host.value
+  const start = range.startContainer.parentElement
+  for (let parent = start; parent && parent !== element; parent = parent.parentElement) {
+    if (parent.tagName === 'DETAILS' && !parent.open) parent.open = true
+  }
+  const nested = start.closest('pre, table, .katex-display')
+  if (nested && nested.scrollWidth > nested.clientWidth) {
+    const box = nested.getBoundingClientRect(), hit = range.getClientRects()[0]
+    if (hit && box.width && (hit.left < box.left || hit.right > box.right)) {
+      nested.scrollLeft += (hit.left - box.left - box.width / 2) * nested.offsetWidth / box.width
+    }
+  }
+  const rect = range.getClientRects()[0]
+  if (!rect) return
+  const frame = element.getBoundingClientRect()
+  const top = element.scrollTop + rect.top + rect.height / 2 - frame.top - element.clientHeight / 2
+  const left = rect.left < frame.left || rect.right > frame.left + element.clientWidth
+    ? element.scrollLeft + rect.left + Math.min(rect.width, element.clientWidth) / 2 - frame.left - element.clientWidth / 2
+    : element.scrollLeft
+  pdfReader?.cancel()
+  stopTween()
+  setScroll(left, top)
+  focus.value = autoPage.value === page ? { mode: 'auto', page: 0 } : { mode: 'destination', page }
 }
 
 let revealId = 0
