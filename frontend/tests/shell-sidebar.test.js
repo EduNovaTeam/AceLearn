@@ -213,6 +213,31 @@ describe('SideBar', () => {
     expect(wrapper.emitted('update:hovered').at(-1)).toEqual([false])
   })
 
+  it.each(['left', 'top'])('hides the %s overlay from the last exit even while the pointer keeps moving outside', (position) => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mount(SideBar, { props: { ...baseProps(), hovered: true, position } })
+      wrapper.get('aside').element.getBoundingClientRect = () => position === 'top'
+        ? new DOMRect(0, 0, 1000, 52) : new DOMRect(0, 0, 240, 600)
+      const move = (x, y) => window.dispatchEvent(new MouseEvent('pointermove', { clientX: x, clientY: y }))
+      move(400, 200)
+      vi.advanceTimersByTime(100)
+      move(10, 10)
+      vi.advanceTimersByTime(120)
+      expect(wrapper.emitted('update:hovered')).toBeUndefined()
+      move(450, 250)
+      vi.advanceTimersByTime(100)
+      move(500, 300)
+      vi.advanceTimersByTime(79)
+      move(550, 350)
+      expect(wrapper.emitted('update:hovered')).toBeUndefined()
+      vi.advanceTimersByTime(1)
+      expect(wrapper.emitted('update:hovered')).toEqual([[false]])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the hotzone open while the panel is still outside the viewport during its animation', async () => {
     const wrapper = mount(SideBar, { props: { ...baseProps(), hovered: true, position: 'top' } })
     wrapper.find('aside').element.getBoundingClientRect = () => ({

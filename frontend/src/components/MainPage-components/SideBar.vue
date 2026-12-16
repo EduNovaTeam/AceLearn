@@ -153,9 +153,8 @@ function clearHide() {
 
 /** Ask the parent to close the sidebar, but only once nothing holds it open. */
 function requestHide() {
-  if (props.pinned) return
-  clearHide()
-  if (pointerInside.value || held.value) return
+  // Measure from the first exit, not from the last movement in the reading area.
+  if (props.pinned || pointerInside.value || held.value || hideTimer !== null) return
   hideTimer = setTimeout(() => {
     hideTimer = null
     if (props.pinned || pointerInside.value || held.value) return

@@ -36,12 +36,13 @@ vi.mock('@/composables/useAppSettings.js', async () => {
   mocks.state.settings = ref(null)
   mocks.state.loadError = ref('')
   mocks.state.loading = ref(false)
+  mocks.state.saving = ref(false)
   return {
     useAppSettings: () => ({
       settings: readonly(mocks.state.settings),
       loadError: readonly(mocks.state.loadError),
       loading: readonly(mocks.state.loading),
-      saving: ref(false),
+      saving: readonly(mocks.state.saving),
     }),
     ensureAppSettings: async () => mocks.state.settings.value,
     saveAppSettings: (...args) => mocks.save(...args),
@@ -101,7 +102,7 @@ function applyPatch(base, patch) {
   if (patch.language) next.language = patch.language
   if (patch.models) {
     next.models = JSON.parse(JSON.stringify(patch.models))
-    for (const key of ['explain', 'question', 'compaction']) {
+    for (const key of Object.keys(next.features)) {
       if (!next.models.some(row => row.id === next.features[key])) next.features[key] = 'default'
     }
   }
@@ -135,6 +136,15 @@ const SLOTS = [
 const CHUNKS = [
   { id: 'c1', chunk_type: 'harness_memory', summary: '用户喜欢例子', updated_at: '2026-11-20T09:00:00Z' },
 ]
+
+const HISTORY_ITEM = {
+  ref: 'superseded:0', kind: 'superseded', kind_label: '被替换的历史值', title: '历史值',
+  content: '旧目标', occurred_at: '2026-11-01T00:00:00Z',
+}
+
+function historyPayload(content) {
+  return { ok: true, evidence: { evidence: [{ ...HISTORY_ITEM, content }] } }
+}
 
 function profilePayload(slots = SLOTS, chunks = CHUNKS) {
   return {
@@ -191,15 +201,12 @@ beforeEach(() => {
   mocks.profile.mockResolvedValue(profilePayload())
   mocks.deleteChunk.mockResolvedValue({ ok: true, chunk: { id: 'c1' } })
   mocks.updateSlot.mockResolvedValue({ ok: true, slot: { id: 'f1', status: 'outdated', content: '准备期末' } })
-  mocks.restoreSlot.mockResolvedValue({ ok: true, slot: { id: 'f2', status: 'active', content: '中文讲解' } })
+  mocks.restoreSlot.mockResolvedValue({ ok: true, slot: { id: 'f1', status: 'active', content: '旧目标' } })
   mocks.slotEvidence.mockResolvedValue({
     ok: true,
     evidence: {
       evidence: [
-        {
-          ref: 'superseded:0', kind: 'superseded', kind_label: '被替换的历史值', title: '历史值',
-          content: '旧目标', occurred_at: '2026-11-01T00:00:00Z',
-        },
+        HISTORY_ITEM,
         {
           ref: 'memory_output:o1', kind: 'memory_output', kind_label: '会话记忆摘要', title: '会话 3',
           content: '', occurred_at: '2026-11-02T00:00:00Z',
@@ -493,22 +500,89 @@ describe('SettingsPage', () => {
     expect(models[2]).toMatchObject({ contextWindowTokens: 131072, reasoningEffort: 'none', imageInput: true, toolCalls: true })
   })
 
-  it('deletes a row only after the second click and lets features fall back to default', async () => {
-    const wrapper = mountSettings()
+  it('deletes a row only after the second click and lets all six features fall back to default', async () => {
+    const features = ['explain', 'question', 'compaction', 'memoryExtract', 'memoryConsolidate', 'translate']
+    const wrapper = mountSettings(makeSettings({ features: Object.fromEntries(features.map(key => [key, 'm2'])) }))
     await openModelTab(wrapper)
 
     const remove = wrapper.find('[data-testid="settings-remove-m2"]')
-    await remove.trigger('click')
-    expect(remove.text()).toBe('确认删除')
+    mocks.state.saving.value = true // The preceding input has just blurred.
+    try {
+      await remove.trigger('click')
+      expect(remove.text()).toBe('确认删除')
+    } finally {
+      mocks.state.saving.value = false
+    }
     expect(mocks.save).not.toHaveBeenCalled()
 
     await wrapper.find('[data-testid="settings-remove-m2"]').trigger('click')
     await flushPromises()
     expect(modelPayload()).toHaveLength(1)
     expect(modelPayload()[0].id).toBe('default')
-    // question referenced m2; the server (mock) fell it back to default.
-    expect(mocks.state.settings.value.features.question).toBe('default')
+    for (const key of features) {
+      expect(mocks.state.settings.value.features[key]).toBe('default')
+      expect(wrapper.get(`[data-testid="settings-feature-${key}"]`).text()).toContain('默认模型')
+    }
     expect(wrapper.find('[data-testid="settings-model-m2"]').exists()).toBe(false)
+  })
+
+  it.each([false, true])('preserves edits made while removing a model without replaying or undoing the removal (success: %s)', async (success) => {
+    const wrapper = mountSettings()
+    await openModelTab(wrapper)
+    const gate = Promise.withResolvers()
+    const persist = mocks.save.getMockImplementation()
+    mocks.save.mockImplementationOnce(async patch => {
+      await gate.promise
+      return success ? persist(patch) : { ok: false, error: '接口地址无效' }
+    })
+    const url = wrapper.get('[data-testid="settings-base-url-default"] input')
+    if (!success) await url.setValue('invalid')
+    const remove = wrapper.get('[data-testid="settings-remove-m2"]')
+    await remove.trigger('click')
+    await remove.trigger('click')
+    expect(modelPayload().map(row => row.id)).toEqual(['default'])
+    // Another field blurs before the server has accepted or rejected the removal.
+    await url.setValue('https://changed.example.com/v1')
+    await url.trigger('blur')
+    gate.resolve()
+    await flushPromises()
+    expect(modelPayload()[0].baseUrl).toBe('https://changed.example.com/v1')
+    expect(modelPayload().map(row => row.id)).toEqual(success ? ['default'] : ['default', 'm2'])
+    expect(wrapper.find('[data-testid="settings-model-m2"]').exists()).toBe(!success)
+    expect(wrapper.get('[data-testid="settings-feature-question"]').text()).toContain(success ? '默认模型' : '快速模型')
+    if (!success) {
+      expect(mocks.message.error).toHaveBeenCalledWith('接口地址无效')
+      expect(modelPayload()[1]).toEqual(FAST_ROW)
+    }
+  })
+
+  it.each([false, true])('keeps a fast switch back to the original selection through queued writes (last save succeeds: %s)', async (success) => {
+    const wrapper = mountSettings()
+    await openModelTab(wrapper)
+    const select = wrapper.findAllComponents(NSelect).find(item => item.attributes('data-testid') === 'settings-feature-explain')
+    const first = Promise.withResolvers(), second = Promise.withResolvers()
+    const persist = mocks.save.getMockImplementation()
+    mocks.save.mockImplementationOnce(async patch => {
+      await first.promise
+      return persist(patch)
+    }).mockImplementationOnce(async patch => {
+      await second.promise
+      return success ? persist(patch) : { ok: false, error: '保存失败' }
+    })
+    select.vm.$emit('update:value', 'm2')
+    await nextTick()
+    expect(select.props('value')).toBe('m2')
+    select.vm.$emit('update:value', 'default')
+    first.resolve()
+    await flushPromises()
+    expect(mocks.state.settings.value.features.explain).toBe('m2')
+    expect(select.props('value')).toBe('default')
+    second.resolve()
+    await flushPromises()
+    const expected = success ? 'default' : 'm2'
+    expect(mocks.state.settings.value.features.explain).toBe(expected)
+    expect(select.props('value')).toBe(expected)
+    if (!success) expect(mocks.message.error).toHaveBeenCalledWith('保存失败')
   })
 
   it('saves per-row image/tool switches as part of the model list', async () => {
@@ -671,10 +745,12 @@ describe('SettingsPage · 学习记忆 tab', () => {
     await openMemoryTab(wrapper)
     const paused = wrapper.findAll('[data-testid="memory-fact-row"]')[1]
 
-    mocks.updateSlot.mockResolvedValue({ ok: true, slot: { id: 'f2', status: 'active', content: '中文讲解' } })
+    expect(paused.get('.slot-source').text()).toBe('自动整理')
+    mocks.updateSlot.mockResolvedValue({ ok: true, slot: { id: 'f2', status: 'active', content: '中文讲解', memory_pipeline_managed: 0 } })
     await paused.find('.slot-restore-btn').trigger('click')
     await flushPromises()
     expect(mocks.updateSlot).toHaveBeenCalledWith('f2', { status: 'active' })
+    expect(paused.get('.slot-source').text()).toBe('智能体维护')
     expect(wrapper.text()).toContain('2 条有效')
   })
 
@@ -706,6 +782,176 @@ describe('SettingsPage · 学习记忆 tab', () => {
     await flushPromises()
     expect(mocks.deleteEvidence).toHaveBeenCalledWith('f1', 'memory_output:o1')
     expect(mocks.slotEvidence).toHaveBeenCalledWith('f1')
+  })
+
+  it.each(['rollback', 'edit'])('requires fresh confirmation when %s reuses the same history index', async (operation) => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const first = wrapper.get('[data-testid="memory-fact-row"]')
+    await first.get('.slot-toggle').trigger('click')
+    await flushPromises()
+    await first.get('.ev-trash').trigger('click')
+    expect(first.get('.ev-confirm').text()).toBe('确认删除')
+    const write = Promise.withResolvers()
+    mocks.slotEvidence.mockResolvedValueOnce(historyPayload('准备期末'))
+    if (operation === 'rollback') {
+      mocks.restoreSlot.mockReturnValueOnce(write.promise)
+      await first.get('.slot-rollback').trigger('click')
+    } else {
+      mocks.updateSlot.mockReturnValueOnce(write.promise)
+      await first.get('.slot-manage-actions > .slot-action').trigger('click')
+      await first.get('.slot-edit-input').setValue('旧目标')
+      await first.get('.slot-action-primary').trigger('click')
+    }
+    expect(first.find('.ev-confirm').exists()).toBe(false)
+    expect(first.get('.ev-trash').element.disabled).toBe(true)
+    expect(first.get('.slot-rollback').element.disabled).toBe(true)
+    write.resolve({ ok: true, slot: { id: 'f1', content: '旧目标' } })
+    await flushPromises()
+    expect(first.get('.ev-content').text()).toBe('准备期末')
+    await first.get('.ev-trash').trigger('click')
+    expect(mocks.deleteEvidence).not.toHaveBeenCalled()
+    const deletion = Promise.withResolvers()
+    mocks.deleteEvidence.mockReturnValueOnce(deletion.promise)
+    await first.get('.ev-confirm').trigger('click')
+    expect(first.get('.slot-rollback').element.disabled).toBe(true)
+    expect(first.get('.ev-confirm').element.disabled).toBe(true)
+    mocks.slotEvidence.mockResolvedValueOnce({ ok: true, evidence: { evidence: [] } })
+    deletion.resolve({ ok: true, removed: { fact_id: 'f1', evidence_count: 0 } })
+    await flushPromises()
+    expect(mocks.deleteEvidence).toHaveBeenCalledWith('f1', 'superseded:0')
+    expect(first.find('.slot-evidence-item').exists()).toBe(false)
+  })
+
+  it('does not strand a second slot loading when the first slot refreshes after a write', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const [first, second] = wrapper.findAll('[data-testid="memory-fact-row"]')
+    await first.get('.slot-toggle').trigger('click')
+    await flushPromises()
+    const write = Promise.withResolvers(), evidence = Promise.withResolvers()
+    mocks.updateSlot.mockReturnValueOnce(write.promise)
+    await first.get('.slot-manage-actions > .slot-action').trigger('click')
+    await first.get('.slot-edit-input').setValue('准备期中')
+    await first.get('.slot-action-primary').trigger('click')
+    mocks.slotEvidence.mockReturnValueOnce(evidence.promise).mockResolvedValueOnce(historyPayload('准备期末'))
+    await second.get('.slot-toggle').trigger('click')
+    write.resolve({ ok: true, slot: { id: 'f1', content: '准备期中' } })
+    await flushPromises()
+    evidence.resolve(historyPayload('英文讲解'))
+    await flushPromises()
+    expect(second.get('.ev-content').text()).toBe('英文讲解')
+    await first.get('.slot-toggle').trigger('click')
+    expect(first.get('.ev-content').text()).toBe('准备期末')
+    await second.get('.slot-toggle').trigger('click')
+    expect(second.get('.ev-content').text()).toBe('英文讲解')
+    expect(mocks.slotEvidence).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['refresh', 'reload'])('discards an older evidence response for the same slot after a %s', async (operation) => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const stale = Promise.withResolvers()
+    mocks.slotEvidence.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(historyPayload('新证据'))
+    await wrapper.get('.slot-toggle').trigger('click')
+    if (operation === 'reload') {
+      await wrapper.get('[data-testid="settings-tab-general"]').trigger('click')
+      await openMemoryTab(wrapper)
+      await wrapper.get('.slot-toggle').trigger('click')
+    } else {
+      await wrapper.get('.slot-conf-actions .slot-action').trigger('click')
+    }
+    await flushPromises()
+    expect(wrapper.get('.ev-content').text()).toBe('新证据')
+    stale.resolve(historyPayload('过时证据'))
+    await flushPromises()
+    expect(wrapper.get('.ev-content').text()).toBe('新证据')
+  })
+
+  it('keeps an unsaved edit while restoring another slot and keeps a newer edit after a late save', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const [first, second] = wrapper.findAll('[data-testid="memory-fact-row"]')
+    await first.get('.slot-toggle').trigger('click')
+    await first.get('.slot-manage-actions > .slot-action').trigger('click')
+    await first.get('.slot-edit-input').setValue('新目标')
+    mocks.updateSlot.mockResolvedValueOnce({ ok: true, slot: { id: 'f2', status: 'active' } })
+    await second.get('.slot-restore-btn').trigger('click')
+    await flushPromises()
+    expect(second.find('.slot-restore-btn').exists()).toBe(false)
+    expect(first.get('.slot-edit-input').element.value).toBe('新目标')
+    const write = Promise.withResolvers()
+    mocks.updateSlot.mockReturnValueOnce(write.promise)
+    await first.get('.slot-action-primary').trigger('click')
+    await second.get('.slot-toggle').trigger('click')
+    await second.get('.slot-manage-actions > .slot-action').trigger('click')
+    await second.get('.slot-edit-input').setValue('双语讲解')
+    write.resolve({ ok: true, slot: { id: 'f1', content: '新目标' } })
+    await flushPromises()
+    expect(first.get('.profile-slot-value').text()).toBe('新目标')
+    expect(second.get('.slot-edit-input').element.value).toBe('双语讲解')
+  })
+
+  it('does not close a reopened editor even if its draft matches a pending save', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const write = Promise.withResolvers()
+    mocks.updateSlot.mockReturnValueOnce(write.promise)
+    await wrapper.get('.slot-toggle').trigger('click')
+    await wrapper.get('.slot-manage-actions > .slot-action').trigger('click')
+    await wrapper.get('.slot-edit-input').setValue('第二次编辑')
+    await wrapper.get('.slot-action-primary').trigger('click')
+    await wrapper.get('.slot-manage-actions .slot-action:not(.slot-action-primary)').trigger('click')
+    await wrapper.get('.slot-manage-actions > .slot-action').trigger('click')
+    await wrapper.get('.slot-edit-input').setValue('第二次编辑')
+    write.resolve({ ok: true, slot: { id: 'f1', content: '第二次编辑' } })
+    await flushPromises()
+    expect(wrapper.get('.slot-edit-input').element.value).toBe('第二次编辑')
+  })
+
+  it('localizes evidence roles, session identifiers and consolidation actions, preserving message content', async () => {
+    const session = 'dc88a747-9656-41a5-8a11-75f51dcebce6'
+    const evidence = [
+      { ref: 'event:chat_message:12', kind: 'event', kind_label: '对话消息', title: '用户消息', content: '原问题' },
+      { ref: 'event:chat_message:13', kind: 'event', kind_label: '对话消息', title: '助手消息', content: '原回答' },
+      { ref: 'memory_output:o1', kind: 'memory_output', kind_label: '会话记忆摘要', title: `会话 ${session}`, content: '' },
+      { ref: 'memory_output:o2', kind: 'memory_output', kind_label: '会话记忆摘要', title: '会话 3', content: '' },
+      ...['replace', 'deprecate', 'conflict', 'archive'].map(action => ({
+        ref: `audit:${action}`, kind: 'audit', kind_label: '变更记录', title: `memory_${action}`, content: '',
+      })),
+    ]
+    mocks.slotEvidence.mockResolvedValueOnce({ ok: true, evidence: { evidence } })
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    await wrapper.get('.slot-toggle').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.ev-content').slice(4).map(item => item.text()))
+      .toEqual(['替换条目', '标记为过时', '标记为冲突', '归档条目'])
+    locale.value = 'en'
+    await nextTick()
+    expect(wrapper.findAll('.ev-role').map(item => item.text())).toEqual(['User message', 'Assistant message'])
+    expect(wrapper.findAll('.ev-content').map(item => item.text())).toEqual([
+      '原问题', '原回答', `Session ${session}`, 'Session 3',
+      'Entry replaced', 'Marked as outdated', 'Marked as conflicting', 'Entry archived',
+    ])
+  })
+
+  it('removes stale history on a failed refresh and retries when the entry reopens', async () => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const toggle = wrapper.get('.slot-toggle')
+    await toggle.trigger('click')
+    await flushPromises()
+    mocks.slotEvidence.mockResolvedValueOnce({ ok: false, error: '无法读取历史' })
+      .mockResolvedValueOnce(historyPayload('准备期末'))
+    await wrapper.get('.slot-rollback').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.slot-evidence-state').text()).toBe('无法读取历史')
+    expect(wrapper.find('.ev-trash').exists()).toBe(false)
+    await toggle.trigger('click')
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.ev-content').text()).toBe('准备期末')
   })
 
   it('edits a slot value and keeps it disabled/active as returned', async () => {

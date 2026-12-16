@@ -22,6 +22,7 @@ export const EXACT = {
   '会话信息无效。': 'Invalid session information.',
   '会话不存在或已被删除。': 'The session does not exist or has been deleted.',
   '请求无效。': 'Invalid request.',
+  '字段不正确。': 'Invalid field.',
   '尚未配置模型，请在「设置 → 模型」中填写接口地址、API Key 和模型。': 'No model is configured yet. Fill in the API base URL, API key and model under Settings → Model.',
   '模型请求失败或超时，请检查模型配置和网络后再次提问。': 'The model request failed or timed out. Check the model settings and network, then ask again.',
   '课件文件为空。': 'The courseware file is empty.',
@@ -55,6 +56,7 @@ export const EXACT = {
   '模型列表至少需要保留一个模型。': 'Keep at least one model in the list.',
   '模型数量不能超过 20 个。': 'At most 20 models are allowed.',
   '接口地址不能超过 2000 个字符。': 'The API base URL cannot exceed 2000 characters.',
+  '接口地址必须是以 http:// 或 https:// 开头的地址。': 'The API base URL must start with http:// or https://.',
   'API Key 不能超过 4000 个字符。': 'The API key cannot exceed 4000 characters.',
   '模型 ID 不能超过 200 个字符。': 'The model ID cannot exceed 200 characters.',
   '上下文窗口必须是整数。': 'The context window must be an integer.',
@@ -65,6 +67,7 @@ export const EXACT = {
   '主题名称不能超过 100 个字符。': 'Theme names cannot exceed 100 characters.',
   '主题名称不能为空。': 'Theme names cannot be empty.',
   '界面语言必须是 auto、zh-CN、en 之一。': 'The interface language must be one of auto, zh-CN, en.',
+  '悬浮提示必须是布尔值。': 'Hover hints must be a boolean.',
   '讲解模型不能为空。': 'The explanation model cannot be empty.',
   '提问模型不能为空。': 'The question model cannot be empty.',
   '上下文压缩模型不能为空。': 'The context compaction model cannot be empty.',
@@ -73,6 +76,11 @@ export const EXACT = {
   '记忆提取模型不能为空。': 'The memory extraction model cannot be empty.',
   '记忆整理模型不能为空。': 'The memory consolidation model cannot be empty.',
   '翻译模型不能为空。': 'The translation model cannot be empty.',
+  '显示讲解栏必须是布尔值。': 'Show explanations must be a boolean.',
+  '显示对话栏必须是布尔值。': 'Show chat must be a boolean.',
+  'Markdown 标题层级必须是 1 到 6 之间的整数。': 'Markdown heading depth must be a whole number from 1 to 6.',
+  '启动时恢复上次的会话必须是布尔值。': 'Restore last session on startup must be a boolean.',
+  '课件使用主题配色必须是布尔值。': 'Use theme colors for courseware must be a boolean.',
   '翻译时过滤公式必须是布尔值。': 'The translation formula filter must be a boolean.',
   '学习记忆开关必须是布尔值。': 'The learning memory switch must be a boolean.',
   '个性化开关必须是布尔值。': 'The personalization switch must be a boolean.',
@@ -124,15 +132,32 @@ export const EXACT = {
   '搜索服务返回了无法解析的内容。': 'The search service returned content that could not be read.',
   '搜索词为空。': 'The search query is empty.',
   '尚未填写这项搜索服务的 API Key。': 'No API key has been entered for this search service.',
+  '联网搜索开关必须是布尔值。': 'The web search switch must be a boolean.',
+  '搜索服务必须是 bocha、tavily、brave、exa、deepseek 之一。': 'The search provider must be one of bocha, tavily, brave, exa, deepseek.',
+  '每次搜索的结果条数必须是 1 到 10 之间的整数。': 'Results per search must be a whole number from 1 to 10.',
   '搜索服务的顺序必须恰好包含每个服务一次。': 'The search service order must list every service exactly once.',
 };
 
+function translateDetail(detail) {
+  return Object.hasOwn(EXACT, detail) ? EXACT[detail] : detail
+}
+
 /** [RegExp, (...groups) => English] for messages with variable parts. */
 export const PATTERNS = [
-  [/^请求无效：(.*)$/, (detail) => `Invalid request: ${detail}`],
+  [/^请求无效：(.*)$/, (detail) => `Invalid request: ${translateDetail(detail)}`],
   [/^服务端 (\S+) 配置无效。$/, (name) => `Server setting ${name} is invalid.`],
-  [/^设置无效：(.*)$/, (detail) => `Invalid settings: ${detail}`],
+  [/^设置无效：(?:([\w.]+)：)?(.*)$/, (path, detail) => `Invalid settings: ${path ? `${path}: ` : ''}${translateDetail(detail)}`],
   [/^对话会话不存在：(.*)$/, (id) => `Conversation session not found: ${id}`],
-  [/^对话检查点反复变化，无法组装上下文：(.*)$/, (detail) => `The conversation checkpoint kept changing; the context could not be assembled: ${detail}`],
-  [/^上下文压缩模型调用失败：(.*)$/, (detail) => `The context compaction model call failed: ${detail}`],
+  [/^对话检查点反复变化，无法组装上下文：(.*)$/, (detail) => `The conversation checkpoint kept changing; the context could not be assembled: ${translateDetail(detail)}`],
+  [/^上下文压缩模型调用失败：(.*)$/, (detail) => `The context compaction model call failed: ${translateDetail(detail)}`],
 ];
+
+export function englishServerText(text) {
+  const trimmed = text.trim()
+  if (Object.hasOwn(EXACT, trimmed)) return EXACT[trimmed]
+  for (const [pattern, render] of PATTERNS) {
+    const match = pattern.exec(trimmed)
+    if (match) return render(...match.slice(1))
+  }
+  return text
+}

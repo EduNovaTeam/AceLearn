@@ -216,6 +216,8 @@ const messages = {
     'settings.profile.families.other': '其他',
     'settings.profile.evidence.learningEvent': '学习事件',
     'settings.profile.evidence.chatMessage': '对话消息',
+    'settings.profile.evidence.userMessage': '用户消息',
+    'settings.profile.evidence.assistantMessage': '助手消息',
     'settings.profile.evidence.toolSource': '工具调用来源',
     'settings.profile.evidence.sourceMarker': '来源标记',
     'settings.profile.evidence.memoryOutput': '会话记忆摘要',
@@ -440,6 +442,8 @@ const messages = {
     'settings.profile.families.other': 'Other',
     'settings.profile.evidence.learningEvent': 'Learning event',
     'settings.profile.evidence.chatMessage': 'Chat message',
+    'settings.profile.evidence.userMessage': 'User message',
+    'settings.profile.evidence.assistantMessage': 'Assistant message',
     'settings.profile.evidence.toolSource': 'Tool call source',
     'settings.profile.evidence.sourceMarker': 'Source marker',
     'settings.profile.evidence.memoryOutput': 'Session memory summary',
@@ -462,7 +466,8 @@ for (const catalog of Object.values(messages)) {
 
 // Parameterised server titles (a session memory summary's 「会话 <id>」).
 const textPatterns = [
-  [/^会话 (\d+)$/, (match) => ['settings.profile.evidence.sessionTitle', { id: match[1] }]],
+  [/^会话 (\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i,
+    (match) => ['settings.profile.evidence.sessionTitle', { id: match[1] }]],
 ]
 
 export function accountText(value, translate) {

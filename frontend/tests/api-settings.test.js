@@ -17,8 +17,11 @@ const settings = {
     imageInput: true,
     toolCalls: true,
   }],
-  features: { explain: 'default', question: 'default', compaction: 'default' },
-  capabilities: { contextCompaction: true },
+  features: {
+    explain: 'default', question: 'default', compaction: 'default',
+    memoryExtract: 'default', memoryConsolidate: 'default', translate: 'default',
+  },
+  capabilities: { contextCompaction: true, memory: true, personalization: true },
 }
 
 beforeEach(() => { locale.value = 'zh-CN' })
@@ -32,18 +35,18 @@ describe('settings API', () => {
   })
 
   it('sends a partial patch and returns the stored settings', async () => {
-    const put = vi.spyOn(http, 'put').mockResolvedValue({ status: 200, data: { ok: true, settings } })
-    const patch = { model: { apiKey: 'sk-new' } }
-    await expect(apiUpdateSettings(patch)).resolves.toEqual({ ok: true, settings })
+    const patch = { models: [{ ...settings.models[0], apiKey: 'sk-new' }] }
+    const stored = { ...settings, ...patch }
+    const put = vi.spyOn(http, 'put').mockResolvedValue({ status: 200, data: { ok: true, settings: stored } })
+    await expect(apiUpdateSettings(patch)).resolves.toEqual({ ok: true, settings: stored })
     expect(put).toHaveBeenCalledWith('/api/settings', patch, expect.objectContaining({ validateStatus: expect.any(Function) }))
   })
 
   it('surfaces the server validation message', async () => {
-    vi.spyOn(http, 'put').mockResolvedValue({ status: 400, data: { ok: false, error: '设置无效：model.baseUrl' } })
-    const result = await apiUpdateSettings({ model: { baseUrl: 'ftp://x' } })
-    expect(result.ok).toBe(false)
-    expect(result.status).toBe(400)
-    expect(result.error).toBe('设置无效：model.baseUrl')
+    const error = '设置无效：models.0.baseUrl：接口地址必须是以 http:// 或 https:// 开头的地址。'
+    vi.spyOn(http, 'put').mockResolvedValue({ status: 400, data: { ok: false, error } })
+    const result = await apiUpdateSettings({ models: [{ ...settings.models[0], baseUrl: 'ftp://x' }] })
+    expect(result).toEqual({ ok: false, status: 400, error })
   })
 
   it('reports a network failure with the localized fallback', async () => {

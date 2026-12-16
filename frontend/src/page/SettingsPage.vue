@@ -162,6 +162,7 @@
             v-for="row in rows"
             :key="row.id"
             class="model-card"
+            :inert="removingModelId === row.id ? true : undefined"
             :data-testid="`settings-model-${row.id}`"
           >
             <div class="model-card-head">
@@ -318,9 +319,10 @@
             </div>
             <NSelect
               class="model-select"
-              :value="features[feature.key]"
+              :value="featureValue(feature.key)"
               :options="modelOptions"
-              :loading="saving"
+              :loading="Boolean(pendingFeatures[feature.key])"
+              :disabled="Boolean(removingModelId)"
               :aria-label="feature.label"
               :data-testid="`settings-feature-${feature.key}`"
               @update:value="(value) => saveFeature(feature.key, value)"
@@ -648,7 +650,7 @@
                     v-if="slot.fact_id && isActiveSlot(slot) && confirmingId !== 'slot:' + slot.fact_id"
                     class="setting-row-item-trash"
                     type="button"
-                    :disabled="slotBusyId === slot.fact_id"
+                    :disabled="slotWrites.has(slot.fact_id)"
                     :aria-label="t('settings.profile.disableAria')"
                     data-tooltip
                     @click.stop="requestDelete('slot', slot.fact_id)"
@@ -659,16 +661,16 @@
                     v-else-if="slot.fact_id && isActiveSlot(slot)"
                     class="setting-row-item-confirm"
                     type="button"
-                    :disabled="slotBusyId === slot.fact_id"
+                    :disabled="slotWrites.has(slot.fact_id)"
                     @click.stop="confirmSlotStatus(slot.fact_id, 'outdated')"
                   >
-                    {{ slotBusyId === slot.fact_id ? t('settings.profile.disabling') : t('settings.profile.confirmDisable') }}
+                    {{ slotWrites.has(slot.fact_id) ? t('settings.profile.disabling') : t('settings.profile.confirmDisable') }}
                   </button>
                   <button
                     v-else-if="slot.fact_id"
                     class="setting-row-item-confirm slot-restore-btn"
                     type="button"
-                    :disabled="slotBusyId === slot.fact_id"
+                    :disabled="slotWrites.has(slot.fact_id)"
                     @click.stop="confirmSlotStatus(slot.fact_id, 'active')"
                   >
                     {{ t('settings.profile.restore') }}
@@ -685,7 +687,7 @@
                     <template v-if="slotEditingId === slot.fact_id">
                       <textarea v-model="slotEditDraft" class="slot-edit-input nw-field" rows="2" />
                       <div class="slot-manage-actions">
-                        <button class="slot-action slot-action-primary" type="button" :disabled="slotBusyId === slot.fact_id" @click="saveSlotValue(slot.fact_id)">
+                        <button class="slot-action slot-action-primary" type="button" :disabled="slotWrites.has(slot.fact_id)" @click="saveSlotValue(slot.fact_id)">
                           {{ t('common.save') }}
                         </button>
                         <button class="slot-action" type="button" @click="cancelSlotEdit">{{ t('common.cancel') }}</button>
@@ -694,10 +696,10 @@
                     <div v-else class="slot-manage-actions">
                       <button class="slot-action" type="button" @click="beginSlotEdit(slot)">{{ t('settings.profile.edit') }}</button>
                       <div class="slot-conf-actions">
-                        <button class="slot-action" type="button" :disabled="slotBusyId === slot.fact_id" @click="nudgeSlotConfidence(slot.fact_id, -0.1)">
+                        <button class="slot-action" type="button" :disabled="slotWrites.has(slot.fact_id)" @click="nudgeSlotConfidence(slot.fact_id, -0.1)">
                           {{ t('settings.profile.lessTrusted') }}
                         </button>
-                        <button class="slot-action" type="button" :disabled="slotBusyId === slot.fact_id" @click="nudgeSlotConfidence(slot.fact_id, 0.1)">
+                        <button class="slot-action" type="button" :disabled="slotWrites.has(slot.fact_id)" @click="nudgeSlotConfidence(slot.fact_id, 0.1)">
                           {{ t('settings.profile.moreTrusted') }}
                         </button>
                       </div>
@@ -719,16 +721,16 @@
                         v-if="item.kind === 'superseded'"
                         class="slot-action slot-rollback"
                         type="button"
-                        :disabled="slotBusyId === slot.fact_id"
+                        :disabled="slotWrites.has(slot.fact_id)"
                         @click.stop="restoreSlotHistory(slot.fact_id, Number(String(item.ref).split(':')[1]))"
                       >
                         {{ t('settings.profile.rollback') }}
                       </button>
                       <button
-                        v-if="item.kind !== 'audit' && evidenceConfirmingId !== evidenceToken(slot.fact_id, item.ref)"
+                        v-if="item.kind !== 'audit' && evidenceConfirmingId !== evidenceToken(slot.fact_id, item.ref) && slotWrites.get(slot.fact_id) !== item.ref"
                         class="setting-row-item-trash ev-trash"
                         type="button"
-                        :disabled="evidenceDeletingId === evidenceToken(slot.fact_id, item.ref)"
+                        :disabled="slotWrites.has(slot.fact_id)"
                         :aria-label="t('settings.profile.deleteEvidence')"
                         data-tooltip
                         @click.stop="requestDeleteEvidence(slot.fact_id, item.ref)"
@@ -739,10 +741,10 @@
                         v-else-if="item.kind !== 'audit'"
                         class="setting-row-item-confirm ev-confirm"
                         type="button"
-                        :disabled="evidenceDeletingId === evidenceToken(slot.fact_id, item.ref)"
+                        :disabled="slotWrites.has(slot.fact_id)"
                         @click.stop="confirmDeleteEvidence(slot.fact_id, item.ref)"
                       >
-                        {{ evidenceDeletingId === evidenceToken(slot.fact_id, item.ref) ? t('account.deleting') : t('account.confirmDelete') }}
+                        {{ slotWrites.get(slot.fact_id) === item.ref ? t('account.deleting') : t('account.confirmDelete') }}
                       </button>
                     </li>
                   </ul>
@@ -815,7 +817,7 @@
 <script setup>
 import { t } from '@/i18n/Index.js'
 import { UI_FONT_SIZE } from '../../../src/lib/ui-font-size'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NInput, NInputNumber, NSelect, NSlider, NSwitch, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline, BanOutline, BookOutline, ChatbubblesOutline, ChevronDownOutline, CubeOutline, EyeOffOutline, EyeOutline,
@@ -849,9 +851,9 @@ const navigationPositions = computed(() => [
 const openSlotFactId = ref(null)
 const {
   profileLoading, profileError, memoryChunks, memoryChunkCount, profileSlots,
-  activeSlotCount, pausedSlotCount, isActiveSlot, slotBusyId, slotEditingId, slotEditDraft,
+  activeSlotCount, pausedSlotCount, isActiveSlot, slotWrites, slotEditingId, slotEditDraft,
   beginSlotEdit, cancelSlotEdit, confirmSlotStatus, saveSlotValue, nudgeSlotConfidence,
-  restoreSlotHistory, slotEvidence, evidenceConfirmingId, evidenceDeletingId, loadSlotEvidence,
+  restoreSlotHistory, slotEvidence, evidenceConfirmingId, loadSlotEvidence,
   requestDeleteEvidence, confirmDeleteEvidence, evidenceToken, confirmingId, deletingId,
   requestDelete, confirmDelete, chunkTypeLabel, loadProfile,
 } = useUserSettings({ message, onProfileReloaded: () => { openSlotFactId.value = null } })
@@ -867,7 +869,8 @@ watch(activeTab, (tab) => {
 })
 
 // Native close and Escape must commit the focused field before disposing the renderer.
-const writing = computed(() => saving.value || Boolean(slotBusyId.value || deletingId.value || evidenceDeletingId.value))
+const removingModelId = ref('')
+const writing = computed(() => saving.value || Boolean(removingModelId.value || slotWrites.size || deletingId.value))
 let closePending = false
 function deferClose() {
   document.activeElement?.blur()
@@ -1094,7 +1097,7 @@ const featureFields = computed(() => FEATURE_KEYS.map(key => ({ key, label: t(FE
 // ── Model rows (local drafts; the whole list is PUT on blur/change) ───────
 const DEFAULT_CONTEXT_WINDOW = 131072
 const rows = ref([])
-const features = reactive(Object.fromEntries(FEATURE_KEYS.map(key => [key, 'default'])))
+const pendingFeatures = shallowReactive({})
 const revealedKeys = ref(new Set())
 const confirmDeleteId = ref('')
 
@@ -1131,9 +1134,6 @@ function syncRows(value) {
   if (!value) return
   const models = Array.isArray(value.models) && value.models.length ? value.models : [newRow({ id: 'default' })]
   rows.value = models.map((row, index) => normalizeRow(row, index))
-  for (const key of FEATURE_KEYS) {
-    features[key] = value.features?.[key] || 'default'
-  }
   for (const provider of SEARCH_PROVIDERS) searchKeys[provider] = value.search?.keys?.[provider] ?? ''
 }
 
@@ -1154,8 +1154,8 @@ function rowLabel(row) {
   return String(row.model || '').trim() || t('settings.model.unnamed')
 }
 
-function serializeRows() {
-  return rows.value.map(row => ({
+function serializeRows(models = rows.value) {
+  return models.map(row => ({
     id: row.id,
     name: String(row.name || ''),
     baseUrl: String(row.baseUrl || ''),
@@ -1206,14 +1206,15 @@ async function saveLanguage(value) {
   await patch({ language: value })
 }
 
-async function saveModels() {
-  const result = await patch({ models: serializeRows() })
-  if (!result.ok) return
-  // Removing a row makes the server fall back any feature that referenced it.
-  const stored = result.settings?.features
-  for (const key of FEATURE_KEYS) {
-    if (!rows.value.some(row => row.id === features[key])) features[key] = stored?.[key] || 'default'
+let saveAfterRemoval = false
+function saveModels() {
+  // An intervening blur must serialize the surviving rows, not replay a failed deletion
+  // or resurrect a row whose removal is about to succeed.
+  if (removingModelId.value) {
+    saveAfterRemoval = true
+    return
   }
+  return patch({ models: serializeRows() })
 }
 
 function saveContextWindow(row) {
@@ -1226,6 +1227,7 @@ function saveContextWindow(row) {
 }
 
 function addModel() {
+  if (removingModelId.value) return
   if (rows.value.length >= 20) {
     message.error(t('settings.model.maxModels'))
     return
@@ -1234,15 +1236,29 @@ function addModel() {
   void saveModels()
 }
 
-function removeModel(row) {
-  if (row.id === 'default' || saving.value) return
+async function removeModel(row) {
+  // Clicking the button also blurs the preceding input. Its save is queued ahead of this deletion.
+  if (row.id === 'default' || removingModelId.value) return
   if (confirmDeleteId.value !== row.id) {
     confirmDeleteId.value = row.id
     return
   }
   confirmDeleteId.value = ''
-  rows.value = rows.value.filter(item => item.id !== row.id)
-  void saveModels()
+  removingModelId.value = row.id
+  const remaining = rows.value.filter(item => item.id !== row.id)
+  try {
+    const result = await patch({ models: serializeRows(remaining) })
+    if (result.ok) {
+      rows.value = remaining
+      revealedKeys.value.delete(row.id)
+    }
+  } finally {
+    removingModelId.value = ''
+    if (saveAfterRemoval) {
+      saveAfterRemoval = false
+      void saveModels()
+    }
+  }
 }
 
 function keyVisible(id) {
@@ -1256,13 +1272,21 @@ function toggleKey(id) {
   revealedKeys.value = next
 }
 
+function featureValue(key) {
+  return pendingFeatures[key]?.value ?? settings.value?.features?.[key] ?? 'default'
+}
+
 async function saveFeature(key, value) {
-  if (!value) return
-  const stored = settings.value?.features?.[key] || 'default'
-  features[key] = value
-  if (value === stored) return
-  const result = await patch({ features: { [key]: value } })
-  if (!result.ok) features[key] = stored
+  if (!value || removingModelId.value || value === featureValue(key)) return
+  // Saves are serialized by useAppSettings. Only the latest choice can release its
+  // optimistic display, revealing the last successful write (including server fallbacks).
+  const choice = { value }
+  pendingFeatures[key] = choice
+  try {
+    await patch({ features: { [key]: value } })
+  } finally {
+    if (pendingFeatures[key] === choice) delete pendingFeatures[key]
+  }
 }
 
 async function saveCompaction(value) {

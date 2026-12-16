@@ -8,7 +8,7 @@
  * - 二次确认是 5 秒自动复位的 per-item token。
  * - 记忆/个性化开关来自 /api/settings（capabilities），不在这里读写。
  */
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { formatDate, parseUtcDate } from '@/utils/DateTime.js'
 import { t } from '@/i18n/Index.js'
 import {
@@ -49,6 +49,10 @@ const AUDIT_ACTION_KEYS = {
   deactivate_slot_sibling: 'runtime.audit.deactivated',
   delete_profile_fact: 'runtime.audit.deleted',
   memory_merge: 'runtime.audit.merge',
+  memory_replace: 'runtime.audit.replaced',
+  memory_deprecate: 'runtime.audit.deprecated',
+  memory_conflict: 'runtime.audit.conflict',
+  memory_archive: 'runtime.audit.archived',
   memory_support_withdrawn: 'runtime.audit.withdrawn',
   memory_decay: 'runtime.audit.decayed',
 }
@@ -79,12 +83,15 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
   }
 
   // ── Detailed management: disable / restore / edit value / confidence ─────
-  const slotBusyId = ref('')
+  // One writer per slot. The value is the evidence ref being removed, or '' for a slot update.
+  const slotWrites = reactive(new Map())
   const slotEditingId = ref('')
   const slotEditDraft = ref('')
+  let editGeneration = 0
 
   function beginSlotEdit(slot) {
     if (!slot?.fact_id) return
+    editGeneration++
     slotEditingId.value = String(slot.fact_id)
     slotEditDraft.value = String(slot.value || '')
   }
@@ -96,24 +103,10 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
 
   const slotEvidence = ref(new Map())
   const evidenceConfirmingId = ref('')
-  const evidenceDeletingId = ref('')
   let evidenceConfirmTimer = null
-  // One generation per evidence batch: reset/reload bumps it so stale responses are dropped.
-  let slotEvidenceGeneration = 0
 
   function evidenceToken(factId, refKey) {
     return `evi:${factId}:${refKey}`
-  }
-
-  /** Re-fetch evidence only for slots that were already expanded. */
-  async function refreshSlotEvidenceIfLoaded(factId) {
-    const key = String(factId)
-    if (!slotEvidence.value.has(key)) return
-    slotEvidenceGeneration += 1
-    const next = new Map(slotEvidence.value)
-    next.delete(key)
-    slotEvidence.value = next
-    await loadSlotEvidence(key)
   }
 
   function evidenceCountOf(row) {
@@ -133,12 +126,14 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
   function mergeSavedSlot(factId, saved) {
     if (!saved || typeof saved !== 'object') return
     // The server writes back exactly the edited row; ignore a mismatched id.
-    if (saved.id && String(saved.id) !== String(factId)) return
+    const id = saved.id ?? saved.fact_id
+    if (id && String(id) !== String(factId)) return
     profileSlots.value = profileSlots.value.map((slot) => {
       if (String(slot.fact_id) !== String(factId)) return slot
       const next = { ...slot }
       if (typeof saved.content === 'string' && saved.content) next.value = saved.content
       if (saved.status) next.status = saved.status
+      if (typeof saved.memory_pipeline_managed === 'number') next.managed_by = saved.memory_pipeline_managed ? 'pipeline' : 'agent'
       if (typeof saved.confidence === 'number') {
         next.confidence = saved.confidence
         next.effective_confidence = saved.confidence
@@ -157,29 +152,40 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
       (superseded.has(String(slot.fact_id)) && isActiveSlot(slot) ? { ...slot, status: 'outdated' } : slot))
   }
 
-  async function applySlotPatch(factId, changes) {
-    if (!factId) return false
-    slotBusyId.value = String(factId)
+  async function writeSlot(factId, send, errorKey, deletingRef = '') {
+    if (!factId || slotWrites.has(factId)) return false
+    // A write may reassign superseded:<index>. Invalidate the confirmation before sending
+    // and keep this slot locked until the new evidence has replaced those indices.
+    resetEvidenceConfirm(factId)
+    slotWrites.set(factId, deletingRef)
     try {
-      const res = await apiUpdateProfileSlot(factId, changes)
+      const res = await send()
       if (!res.ok) {
-        safeMessage(message, 'error', res.error || t('transport.profileItemUpdate'))
+        safeMessage(message, 'error', res.error || t(errorKey))
         return false
       }
-      mergeSavedSlot(factId, res.slot)
+      mergeSavedSlot(factId, res.slot ?? res.removed)
       mergeCrossSlotSuperseded(res.slot?.cross_slot_superseded_ids)
-      await refreshSlotEvidenceIfLoaded(factId)
+      if (slotEvidence.value.delete(String(factId))) await loadSlotEvidence(factId)
       return true
     } finally {
-      if (slotBusyId.value === String(factId)) slotBusyId.value = ''
+      slotWrites.delete(factId)
     }
+  }
+
+  async function applySlotPatch(factId, changes) {
+    const generation = editGeneration
+    const draft = slotEditDraft.value
+    const done = await writeSlot(factId, () => apiUpdateProfileSlot(factId, changes), 'transport.profileItemUpdate')
+    if (done && (changes.value || changes.status) && slotEditingId.value === String(factId)
+      && generation === editGeneration && draft === slotEditDraft.value) cancelSlotEdit()
+    return done
   }
 
   async function confirmSlotStatus(factId, status) {
     const done = await applySlotPatch(factId, { status })
     if (done) {
-      resetConfirm()
-      cancelSlotEdit()
+      if (confirmingId.value === `slot:${factId}`) resetConfirm()
       safeMessage(message, 'success', status === 'active'
         ? t('runtime.userSettings.restored') : t('runtime.userSettings.disabled'))
     }
@@ -187,17 +193,14 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
   }
 
   async function saveSlotValue(factId) {
-    if (!factId) return false
+    if (!factId || slotEditingId.value !== String(factId)) return false
     const value = String(slotEditDraft.value || '').trim()
     if (!value) {
       safeMessage(message, 'error', t('runtime.userSettings.required'))
       return false
     }
     const done = await applySlotPatch(factId, { value })
-    if (done) {
-      cancelSlotEdit()
-      safeMessage(message, 'success', t('runtime.userSettings.savedHistory'))
-    }
+    if (done) safeMessage(message, 'success', t('runtime.userSettings.savedHistory'))
     return done
   }
 
@@ -212,70 +215,29 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
   }
 
   async function restoreSlotHistory(factId, index) {
-    if (!factId) return false
-    slotBusyId.value = String(factId)
-    try {
-      const res = await apiRestoreProfileSlotValue(factId, index)
-      if (!res.ok) {
-        safeMessage(message, 'error', res.error || t('transport.historyRestore'))
-        return false
-      }
-      mergeSavedSlot(factId, res.slot)
-      mergeCrossSlotSuperseded(res.slot?.cross_slot_superseded_ids)
-      await refreshSlotEvidenceIfLoaded(factId)
-      safeMessage(message, 'success', t('runtime.userSettings.restoreHistory'))
-      return true
-    } finally {
-      if (slotBusyId.value === String(factId)) slotBusyId.value = ''
-    }
-  }
-
-  // Every profile reload drops transient evidence/edit state so
-  // old `superseded:<index>` refs can never roll back the wrong value.
-  function resetSlotTransientState() {
-    slotEvidenceGeneration += 1
-    slotEvidence.value = new Map()
-    evidenceConfirmingId.value = ''
-    evidenceDeletingId.value = ''
-    slotEditingId.value = ''
-    slotEditDraft.value = ''
-    if (evidenceConfirmTimer) {
-      clearTimeout(evidenceConfirmTimer)
-      evidenceConfirmTimer = null
-    }
+    const done = await writeSlot(factId, () => apiRestoreProfileSlotValue(factId, index), 'transport.historyRestore')
+    if (done) safeMessage(message, 'success', t('runtime.userSettings.restoreHistory'))
+    return done
   }
 
   async function loadSlotEvidence(factId) {
     if (!factId) return
     const key = String(factId)
     const current = slotEvidence.value.get(key)
-    if (current && !current.error && (current.loading || current.items)) return
-    const loading = new Map(slotEvidence.value)
-    loading.set(key, { loading: true, items: [], error: '' })
-    slotEvidence.value = loading
-    const generation = slotEvidenceGeneration
-    try {
-      const res = await apiGetProfileSlotEvidence(factId)
-      if (generation !== slotEvidenceGeneration) return
-      if (!res.ok) {
-        const failed = new Map(slotEvidence.value)
-        failed.set(key, { loading: false, items: [], error: res.error || t('runtime.userSettings.evidenceLoad') })
-        slotEvidence.value = failed
-        return
-      }
-      const items = Array.isArray(res.evidence?.evidence) ? res.evidence.evidence : []
-      const done = new Map(slotEvidence.value)
-      done.set(key, { loading: false, items, error: '' })
-      slotEvidence.value = done
-    } catch (_) {
-      if (generation !== slotEvidenceGeneration) return
-      const failed = new Map(slotEvidence.value)
-      failed.set(key, { loading: false, items: [], error: t('runtime.userSettings.evidenceLoad') })
-      slotEvidence.value = failed
-    }
+    if (current && !current.error) return
+    resetEvidenceConfirm(factId)
+    // Each request owns its cache entry. A refresh only evicts this slot; a full reload clears all.
+    const entry = reactive({ loading: true, items: [], error: '' })
+    slotEvidence.value.set(key, entry)
+    const res = await apiGetProfileSlotEvidence(factId)
+    if (slotEvidence.value.get(key) !== entry) return
+    if (res.ok && Array.isArray(res.evidence?.evidence)) entry.items = res.evidence.evidence
+    else entry.error = res.error || t('runtime.userSettings.evidenceLoad')
+    entry.loading = false
   }
 
-  function resetEvidenceConfirm() {
+  function resetEvidenceConfirm(factId) {
+    if (factId && !evidenceConfirmingId.value.startsWith(evidenceToken(factId, ''))) return
     evidenceConfirmingId.value = ''
     if (evidenceConfirmTimer) {
       clearTimeout(evidenceConfirmTimer)
@@ -284,6 +246,7 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
   }
 
   function requestDeleteEvidence(factId, refKey) {
+    if (slotWrites.has(factId)) return
     const token = evidenceToken(factId, refKey)
     resetEvidenceConfirm()
     evidenceConfirmingId.value = token
@@ -294,28 +257,9 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
   }
 
   async function confirmDeleteEvidence(factId, refKey) {
-    if (!factId) return
-    const token = evidenceToken(factId, refKey)
-    evidenceDeletingId.value = token
-    try {
-      const res = await apiDeleteProfileSlotEvidence(factId, refKey)
-      if (!res.ok) {
-        safeMessage(message, 'error', res.error || t('transport.evidenceDelete'))
-        return
-      }
-      // `superseded:<index>` refs shift after removal → re-fetch instead of filtering locally.
-      await refreshSlotEvidenceIfLoaded(factId)
-      const removed = res.removed || {}
-      const count = typeof removed.evidence_count === 'number' ? removed.evidence_count : null
-      if (count !== null) {
-        profileSlots.value = profileSlots.value.map(slot =>
-          (slot.fact_id === factId ? { ...slot, evidence_count: count } : slot))
-      }
-      safeMessage(message, 'success', t('runtime.userSettings.deleted'))
-      evidenceConfirmingId.value = ''
-    } finally {
-      if (evidenceDeletingId.value === token) evidenceDeletingId.value = ''
-    }
+    if (evidenceConfirmingId.value !== evidenceToken(factId, refKey)) return
+    const done = await writeSlot(factId, () => apiDeleteProfileSlotEvidence(factId, refKey), 'transport.evidenceDelete', refKey)
+    if (done) safeMessage(message, 'success', t('runtime.userSettings.deleted'))
   }
 
   // ── Memory chunks: two-step delete ───────────────────────────────────────
@@ -362,14 +306,18 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
   }
 
   // ── Load ─────────────────────────────────────────────────────────────────
+  let profileGeneration = 0
   async function loadProfile() {
+    const generation = ++profileGeneration
     profileLoading.value = true
     profileError.value = ''
-    resetSlotTransientState()
+    slotEvidence.value.clear()
+    cancelSlotEdit()
     resetConfirm()
     if (typeof onProfileReloaded === 'function') onProfileReloaded()
     try {
       const res = await apiGetProfile()
+      if (generation !== profileGeneration) return
       if (!res.ok) {
         profileError.value = res.error || t('transport.profileLoad')
         return
@@ -380,7 +328,7 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
       memoryChunks.value = Array.isArray(profile.memory_chunks) ? profile.memory_chunks : []
       memoryChunkCount.value = memoryChunks.value.length
     } finally {
-      profileLoading.value = false
+      if (generation === profileGeneration) profileLoading.value = false
     }
   }
 
@@ -394,7 +342,7 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
     activeSlotCount,
     pausedSlotCount,
     isActiveSlot,
-    slotBusyId,
+    slotWrites,
     slotEditingId,
     slotEditDraft,
     beginSlotEdit,
@@ -405,7 +353,6 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
     restoreSlotHistory,
     slotEvidence,
     evidenceConfirmingId,
-    evidenceDeletingId,
     loadSlotEvidence,
     requestDeleteEvidence,
     confirmDeleteEvidence,
