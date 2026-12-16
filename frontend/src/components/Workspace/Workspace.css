@@ -157,18 +157,23 @@
   background: var(--nw-primary);
 }
 .doc-translate-bubble.is-disabled { opacity: 0.6; }
-/* Pages are being translated: a ring turns around the button. */
-.doc-translate-bubble.is-busy::after {
-  content: '';
+/* Center the stroke 2px beyond the button's 1px border. Only the dash moves. */
+.doc-translate-progress {
   position: absolute;
-  inset: -4px;
-  border: 2px solid transparent;
-  border-top-color: var(--nw-primary);
-  border-radius: 999px;
-  animation: doc-translate-spin 900ms linear infinite;
+  width: calc(100% + 6px);
+  height: calc(100% + 6px);
+  overflow: visible;
   pointer-events: none;
 }
-@keyframes doc-translate-spin { to { transform: rotate(360deg); } }
+.doc-translate-progress rect {
+  rx: calc(var(--nw-radius) + 2px);
+  fill: none;
+  stroke: var(--nw-primary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  animation: doc-translate-progress 900ms linear infinite;
+}
+@keyframes doc-translate-progress { to { stroke-dashoffset: -100; } }
 
 /* 「翻译中…」 / failure mark at the top-left of a translated page. */
 .doc-translation-state {
@@ -274,7 +279,7 @@
 @media (prefers-reduced-motion: reduce) {
   .doc-explain-slot { animation: none; }
   .doc-focus-ring.is-moving { transition: none; }
-  .doc-translate-bubble.is-busy::after { animation-duration: 2400ms; }
+  .doc-translate-progress rect { animation-duration: 2400ms; }
 }
 
 /* ── Markdown（渲染器统一样式）────────────────────────────────────────────── */

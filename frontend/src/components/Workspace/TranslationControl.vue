@@ -9,7 +9,7 @@
 <template>
   <div
     class="doc-translate-bubble"
-    :class="{ 'is-active': enabled, 'is-busy': busy && enabled, 'is-disabled': available !== true }"
+    :class="{ 'is-active': enabled, 'is-disabled': available !== true }"
     data-preview-control
     data-testid="translate-control"
   >
@@ -82,6 +82,9 @@
         />
       </div>
     </n-popover>
+    <svg v-if="enabled && busy" class="doc-translate-progress" aria-hidden="true">
+      <rect width="100%" height="100%" pathLength="100" stroke-dasharray="25 75" />
+    </svg>
   </div>
 </template>
 

@@ -134,9 +134,35 @@ test('keeps validated text visible after a partial result and retries only unfin
 test('translates Markdown headings, lists, tables and inline labels without replacing protected nodes', async ({ page }) => {
   const source = "# Translation heading\n\nRead **important text** and [the reference](https://example.org/).\n\n- First item\n  - Nested item\n\n| Input | Output |\n| --- | --- |\n| Voltage | Current |\n\n> Quoted explanation\n\nUse `x += 1` with $x^2+y^2$.\n\n```js\nconst untouched = 1\n```";
   await uploadDocument(page, { name: 'translation.md', mimeType: 'text/markdown', buffer: Buffer.from(source) });
+  // Hold the request so even a fast reply leaves time to observe the moving outline.
+  const release = Promise.withResolvers<void>();
+  await page.route('**/sessions/*/translations', route => release.promise.then(() => route.continue()), { times: 1 });
   await page.getByTestId('translate-toggle').click();
+  const control = page.getByTestId('translate-control');
+  const stroke = control.locator('.doc-translate-progress rect');
+  try {
+    await expect(stroke).toBeVisible();
+    const { gap, edges, offset } = await control.evaluate(button => {
+      const line = button.querySelector('.doc-translate-progress rect')!;
+      const outer = line.getBoundingClientRect();
+      const inner = button.getBoundingClientRect();
+      const style = getComputedStyle(line);
+      return {
+        gap: parseFloat(style.getPropertyValue('rx')) - parseFloat(getComputedStyle(button).borderTopLeftRadius),
+        edges: [inner.left - outer.left, inner.top - outer.top, outer.right - inner.right, outer.bottom - inner.bottom],
+        offset: style.strokeDashoffset,
+      };
+    });
+    expect(gap).toBeGreaterThan(0);
+    expect(edges).toEqual([gap, gap, gap, gap]);
+    await expect(stroke).not.toHaveCSS('stroke-dashoffset', offset);
+    await page.screenshot({ path: 'test-results/translation-loading.png' });
+  } finally {
+    release.resolve();
+  }
   const copy = page.getByTestId('office-translation');
   await expect(copy.locator('h1')).toContainText('【译】Translation heading');
+  await expect(stroke).toBeHidden();
   await expect(copy.locator('strong')).toHaveText('【译】important text');
   await expect(copy.locator('a[href="https://example.org/"]')).toHaveText('【译】the reference');
   await expect(copy.locator('li').last()).toHaveText('【译】Nested item');
