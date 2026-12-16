@@ -15,6 +15,7 @@ export function shortcutGroups(mac: boolean) {
     ],
     reading: [
       ['jump', 'Mod+G', 'shortcuts.jump'],
+      ['pdfFind', 'Mod+F', 'pdfFind.open'],
       ['previousPage', 'PageUp', 'shortcuts.previousPage'],
       ['nextPage', 'PageDown', 'shortcuts.nextPage'],
       ['firstPage', 'Home', 'shortcuts.firstPage'],

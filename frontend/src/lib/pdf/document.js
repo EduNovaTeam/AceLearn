@@ -9,6 +9,7 @@ export const pdfOptions = {
   cMapPacked: true,
   standardFontDataUrl: '/pdfjs/standard_fonts/',
   wasmUrl: '/pdfjs/wasm/',
+  enableXfa: true,
 }
 
 export async function loadPdf(blob, requestPassword, fileName = blob.name) {

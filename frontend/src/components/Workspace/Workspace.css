@@ -120,7 +120,8 @@
   color: var(--nw-text-secondary);
 }
 .doc-zoom-bubble, .doc-page-bubble { left: 12px; padding: 0 12px; }
-.doc-zoom-bubble { top: 12px; }
+.doc-zoom-bubble { top: 12px; gap: 8px; }
+.doc-zoom-bubble .n-button:not(.doc-zoom-reset) { width: 22px; height: 22px; padding: 0; }
 .doc-page-bubble { bottom: 12px; gap: 4px; }
 .doc-zoom-reset { font-variant-numeric: tabular-nums; color: inherit; }
 .doc-zoom-bubble:has(:enabled:hover),
@@ -132,6 +133,7 @@
 .doc-page-input { --n-height: 22px !important; --n-padding-left: 0 !important; --n-padding-right: 0 !important; font-weight: 600; }
 .doc-page-input .n-input__input-el { text-align: center; }
 .doc-page-total { white-space: nowrap; }
+.doc-page-label { max-width: 8ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The translation button uses the same primary hover colours as quoting. */
 .doc-translate-bubble {
@@ -192,12 +194,23 @@
 ::highlight(deckrush-quote) { background-color: color-mix(in srgb, var(--nw-primary) 28%, transparent); }
 ::highlight(deckrush-flash) { background-color: color-mix(in srgb, var(--nw-warning, #f59e0b) 55%, transparent); }
 
-/* pdf.js v6 TextLayer（规则取自 pdfjs-dist/web/pdf_viewer.css 的 .textLayer）：
-   --total-scale-factor 由 PdfPage 按页面显示宽度写入；文字透明、可选中。 */
-.pdf-text-layer {
+/* Shared scale and rotation for the selectable text and PDF.js interactive layers. */
+.pdf-page {
   --total-scale-factor: 1;
   --scale-round-x: 1px;
   --scale-round-y: 1px;
+  isolation: isolate;
+}
+.pdf-interactions { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.pdf-interactions .annotationLayer .linkAnnotation > a:where(:hover, :focus-visible) {
+  background-color: color-mix(in srgb, var(--nw-primary) 22%, transparent);
+  opacity: 1;
+}
+.pdf-interactions .annotationLayer .linkAnnotation:not(:has(a[href])) { pointer-events: none; }
+.pdf-interactions .annotationLayer .popup { overflow-wrap: anywhere; max-height: 45vh; overflow: auto; }
+.pdf-interactions .annotationLayer .popup * { font-size: max(12px, calc(9px * var(--total-scale-factor))); }
+.pdf-layer-error { position: absolute; bottom: 4px; left: 4px; color: var(--nw-danger); background: var(--nw-bg-base); }
+.pdf-text-layer {
   --min-font-size: 1;
   --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
   --min-font-size-inv: calc(1 / var(--min-font-size));

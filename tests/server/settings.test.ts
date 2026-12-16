@@ -57,6 +57,13 @@ describe('app settings v2', () => {
     });
   });
 
+  it('keeps a previously reassigned find chord and rejects new conflicts', async () => {
+    const shortcuts = { search: 'Mod+F', translate: '' };
+    expect(normalizeSettings({ shortcuts }).shortcuts).toEqual({ ...shortcuts, pdfFind: '' });
+    expect((await put({ shortcuts })).status).toBe(400);
+    expect((await put({ shortcuts: { ...shortcuts, pdfFind: 'Mod+Shift+F' } })).status).toBe(200);
+  });
+
   it('stores only shortcut overrides, rejects collisions and invalid keys, and resets independently', async () => {
     const shortcuts = { open: 'Mod+Shift+P', translate: '', search: 'Mod+O' };
     expect((await put({ shortcuts })).status).toBe(200);

@@ -20,7 +20,7 @@
   >
     <canvas ref="canvas" class="pdf-page-canvas" :class="{ 'is-painting': painting }" data-testid="pdf-page-canvas" />
     <div
-      v-if="textLayer"
+      v-if="textLayer && !pdf.isPureXfa"
       ref="textLayerElement"
       class="pdf-text-layer"
       data-testid="pdf-text-layer"
@@ -48,7 +48,9 @@
         :style="item.style"
       ><div class="pdf-translation-text">{{ item.text }}</div></div>
     </div>
+    <div ref="interactions" class="pdf-interactions" />
     <p v-if="error" class="doc-page-state" role="alert">{{ error }}</p>
+    <small v-else-if="layerError" class="pdf-layer-error" role="alert">{{ t('pdf.interactionError') }}</small>
   </div>
 </template>
 
@@ -59,10 +61,12 @@ import { t } from '@/i18n/Index.js'
 import { shrinkToFit } from '@/lib/translation/fit.js'
 import { blockPaint } from '@/lib/translation/paint.js'
 import { themePdfCanvas } from '@/lib/pdf/theme.js'
+import { pageInteractions } from '@/lib/pdf/interactions.js'
 import { useCoursewarePalette } from '@/composables/useCoursewarePalette.js'
 
 const props = defineProps({
   pdf: { type: Object, required: true },
+  reader: { type: Object, required: true },
   pageNumber: { type: Number, required: true },
   box: { type: Object, required: true },
   density: { type: Number, required: true },
@@ -79,6 +83,9 @@ const root = ref(null)
 const canvas = ref(null)
 const textLayerElement = ref(null)
 const overlayElement = ref(null)
+const interactions = ref(null)
+const layerError = ref(false)
+let interactive = null
 const error = ref('')
 /** 「课件使用主题配色」：'themed' 已换色，'original' 深色页保持原样，'' 未开启。 */
 const themeState = ref('')
@@ -112,11 +119,14 @@ function release() {
     canvas.value.height = 0
   }
   textLayerElement.value?.replaceChildren()
+  interactive?.destroy()
+  interactive = null
+  layerError.value = false
 }
 
 async function render() {
   const theme = palette.value
-  const key = `${props.box.width}:${props.density}:${theme?.key ?? ''}`
+  const key = `${props.box.width}:${props.density}:${theme?.key ?? ''}:${props.reader.layerVersion}`
   if (disposed || !visible || key === renderedKey) return
   const current = ++token
   cancel()
@@ -129,7 +139,7 @@ async function render() {
   }
   if (current !== token) return
   const base = page.getViewport({ scale: 1 })
-  baseWidth = base.width
+  baseWidth = base.width / page.userUnit
   const fit = props.box.width / base.width
   const display = page.getViewport({ scale: fit })
   const viewport = page.getViewport({ scale: fit * props.density })
@@ -137,7 +147,14 @@ async function render() {
   element.width = Math.ceil(viewport.width)
   element.height = Math.ceil(viewport.height)
   painting.value = Boolean(theme)
-  const task = page.render({ canvas: element, viewport, recordImages: Boolean(theme) })
+  const original = props.textLayer
+  const layer = interactive ??= pageInteractions({ pdf: props.pdf, page, reader: props.reader, original })
+  const task = page.render({
+    canvas: element, viewport, recordImages: Boolean(theme),
+    optionalContentConfigPromise: props.reader.layerPromise,
+    annotationMode: original ? pdfjs.AnnotationMode.ENABLE_FORMS : pdfjs.AnnotationMode.ENABLE,
+    annotationCanvasMap: original ? layer.canvases : null,
+  })
   renderTask = task
   try {
     await task.promise
@@ -148,7 +165,7 @@ async function render() {
     }
     return
   } finally {
-    renderTask = null
+    if (renderTask === task) renderTask = null
   }
   if (current !== token) return
   error.value = ''
@@ -156,17 +173,24 @@ async function render() {
   painting.value = false
   renderedKey = key
   samplePaints()
-  const layer = textLayerElement.value
-  if (layer) {
-    layer.replaceChildren()
-    layer.style.setProperty('--total-scale-factor', String(fit))
+  root.value.style.setProperty('--total-scale-factor', String(fit * page.userUnit))
+  try {
+    await layer.render(interactions.value, display)
+  } catch {
+    if (current === token) layerError.value = true
+  }
+  if (current !== token) return
+  const text = textLayerElement.value
+  if (text && !page.isPureXfa) {
+    text.replaceChildren()
+    const task = new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: text, viewport: display })
+    textLayerTask = task
     try {
-      textLayerTask = new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: layer, viewport: display })
-      await textLayerTask.render()
+      await task.render()
     } catch {
       // A missing text layer must not hide the page bitmap.
     } finally {
-      textLayerTask = null
+      if (textLayerTask === task) textLayerTask = null
     }
   }
   if (current === token) emit('rendered', props.pageNumber)
@@ -267,13 +291,13 @@ onMounted(() => {
 // layer follows at once; the bitmap re-renders once the width settles.
 let resizeTimer = null
 watch(() => [props.density, props.box.width], () => {
-  if (baseWidth) textLayerElement.value?.style.setProperty('--total-scale-factor', String(props.box.width / baseWidth))
+  if (baseWidth) root.value.style.setProperty('--total-scale-factor', String(props.box.width / baseWidth))
   clearTimeout(resizeTimer)
   resizeTimer = setTimeout(() => { void render() }, 150)
 })
 
-// Switching the setting or the theme redraws the rendered page at once.
-watch(() => palette.value?.key, () => { void render() })
+// Redraw visible pages on palette or PDF layer changes, leaving hidden pages lazy.
+watch([() => palette.value?.key, () => props.reader.layerVersion], () => { void render() })
 
 onBeforeUnmount(() => {
   clearTimeout(resizeTimer)

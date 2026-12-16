@@ -44,6 +44,7 @@
             v-for="(box, index) in pages"
             :key="index"
             :pdf="document.pdf"
+            :reader="pdfReader"
             :page-number="index + 1"
             :box="box"
             :density="density"
@@ -57,6 +58,7 @@
               :key="`translation-${index}`"
               class="is-translation"
               :pdf="document.pdf"
+              :reader="pdfReader"
               :page-number="index + 1"
               :box="box"
               :density="density"
@@ -145,6 +147,10 @@
         :disabled="!ready"
         @click="fitToWidth"
       >{{ zoomLabel }}</n-button>
+      <template v-if="pdfReader && ready">
+        <PdfNavigation :reader="pdfReader" :pdf="document.pdf" :current="focusedPage" :file-name="workspace.fileName" />
+        <PdfFind ref="pdfFind" :pdf="document.pdf" :host="host" :current="focusedPage" :reveal-page="revealPage" />
+      </template>
     </div>
     <div
       v-if="ready && pages.length && !markdown"
@@ -162,7 +168,7 @@
         data-testid="page-indicator-input"
         :style="{ width: pageFieldWidth }"
         :aria-label="t('preview.pageInput')"
-        :allow-input="value => /^\d{0,5}$/.test(value)"
+        :allow-input="value => pageLabels.length ? true : /^\d{0,5}$/.test(value)"
         @keydown.enter.prevent="commitPageJump"
         @keydown.esc.prevent="pageEditing = false"
         @blur="pageEditing = false"
@@ -175,10 +181,12 @@
         data-testid="page-indicator-current"
         data-shortcut="jump"
         :style="{ width: pageFieldWidth }"
-        :data-tooltip="t('preview.pageJump')"
+        :data-tooltip="t(pageLabels.length ? 'pdf.jump' : 'preview.pageJump')"
         @click="startPageEdit"
       >{{ focusedPage || 1 }}</n-button>
       <span class="doc-page-total" data-testid="page-indicator-total">/ {{ pages.length }}</span>
+      <span v-if="printedLabel && printedLabel !== String(focusedPage)" class="doc-page-label" data-testid="pdf-page-label"
+        :data-tooltip="printedLabel">· {{ printedLabel }}</span>
     </div>
     <TranslationControl
       v-if="translator && translationState && translation"
@@ -204,6 +212,10 @@ import {
   pairColumn, pairedBase, placeColumn, revealTop, scaleColumn, SIDE_PADDING, stackPages, TOP_PADDING, zoomPercent,
 } from '@/lib/layout/preview.js'
 import { pdfPageRatios } from '@/lib/pdf/layout.js'
+import { destinationScroll, destinationView, pageFromInput } from '@/lib/pdf/navigation.js'
+import { usePdfReader } from '@/composables/usePdfReader.js'
+import PdfNavigation from './PdfNavigation.vue'
+import PdfFind from './PdfFind.vue'
 import { resolveQuote } from '@/lib/learning/quotes.js'
 import PdfPage from './PdfPage.vue'
 import OfficeFrame from './OfficeFrame.vue'
@@ -242,6 +254,10 @@ const revealing = ref(0)
 const restored = ref(false)
 const hoverPage = ref(0)
 const pageInput = ref(null)
+const pdfFind = ref(null)
+const pdfReader = props.document.kind === 'pdf' ? usePdfReader(props.document.pdf, {
+  position: pdfPosition, visit: visitPdf, jump: startPageEdit, find: () => pdfFind.value?.open(),
+}) : null
 const density = Math.min(window.devicePixelRatio || 1, 2)
 /** Page the session was left on (the component is remounted per session). */
 const initialPage = props.workspace.currentPage
@@ -307,7 +323,7 @@ const autoPage = computed(() => {
 const rawPage = computed(() => {
   if (!ready.value) return 0
   if (revealing.value) return revealing.value
-  return focus.value.mode === 'manual' ? focus.value.page : autoPage.value
+  return focus.value.mode === 'auto' ? autoPage.value : focus.value.page
 })
 const focusedPage = computed(() => unitOf(rawPage.value))
 watch(rawPage, (page) => { if (page) emit('locate', page) })
@@ -329,7 +345,9 @@ watch(focusedPage, (page) => {
 const pageEditing = ref(false)
 const pageDraft = ref('')
 /** 页码与输入框同宽（按总页数位数），点击切换成输入框时气泡宽度不变。 */
-const pageFieldWidth = computed(() => `calc(${String(pages.value.length).length}ch + 12px)`)
+const pageLabels = computed(() => pdfReader?.labels ?? [])
+const printedLabel = computed(() => pageLabels.value[focusedPage.value - 1])
+const pageFieldWidth = computed(() => `calc(${pageLabels.value.length ? 6 : String(pages.value.length).length}ch + 12px)`)
 async function startPageEdit() {
   pageDraft.value = String(focusedPage.value || 1)
   pageEditing.value = true
@@ -338,10 +356,11 @@ async function startPageEdit() {
   pageInput.value?.select()
 }
 function commitPageJump() {
-  const page = Number(pageDraft.value)
+  const page = pageFromInput(pageDraft.value, pageLabels.value, pages.value.length)
   pageEditing.value = false
-  if (!Number.isSafeInteger(page) || page < 1 || page > pages.value.length) return
-  void revealPage(page)
+  if (!page) return
+  if (pdfReader) void pdfReader.navigate({ page })
+  else void revealPage(page)
 }
 
 // ── 「讲解本页」 at the top-right corner of the hovered page ───────────────
@@ -404,6 +423,9 @@ function explain(page) {
 function onScroll() {
   const element = host.value
   if (!element) return
+  // An exact PDF coordinate near the foot of a page can leave the next page nearer the centre.
+  // Keep the destination focused until the reader scrolls again, without pinning it permanently.
+  if (focus.value.mode === 'destination' && element.scrollTop !== scroll.value.top) focus.value = { mode: 'auto', page: 0 }
   scroll.value = { left: element.scrollLeft, top: element.scrollTop }
   if (pointer) updateHover(pointer)
 }
@@ -472,11 +494,13 @@ watch(placed, (next, previous) => {
   const to = shift?.to ?? from
   const reuse = held && held.left === scroll.value.left && held.top === scroll.value.top
     && held.to.x === from.x && held.to.y === from.y
-  const anchor = reuse ? held.anchor : anchorAt(previous.pages, { x: scroll.value.left + from.x, y: scroll.value.top + from.y })
-  const point = anchorPoint(next.pages, anchor)
+  const pointX = scroll.value.left + from.x
+  const inTranslation = reuse ? held.inTranslation : previous.twins && pointX >= previous.twins[0]?.left
+  const anchor = reuse ? held.anchor : anchorAt(inTranslation ? previous.twins : previous.pages, { x: pointX, y: scroll.value.top + from.y })
+  const point = anchorPoint(inTranslation && next.twins ? next.twins : next.pages, anchor)
   if (!point) return
   setScroll(point.x - to.x, point.y - to.y)
-  held = { anchor, to, left: scroll.value.left, top: scroll.value.top }
+  held = { anchor, inTranslation, to, left: scroll.value.left, top: scroll.value.top }
 }, { flush: 'post' })
 
 function measure() {
@@ -524,6 +548,7 @@ function turnPage(step) {
 
 useShortcuts({
   jump: () => markdown.value ? emit('directory') : startPageEdit(),
+  pdfFind: () => pdfFind.value?.open(),
   previousPage: () => turnPage(-1),
   nextPage: () => turnPage(1),
   firstPage: () => revealPage(1),
@@ -544,6 +569,7 @@ function contentPoint(event) {
 }
 
 function onWheel(event) {
+  pdfReader?.cancel()
   stopTween()
   // A plain wheel scrolls natively; Ctrl/⌘ + wheel (and a trackpad pinch, which arrives as one) zooms.
   if (!(event.ctrlKey || event.metaKey)) return
@@ -583,6 +609,7 @@ function updateHover(client) {
 }
 
 function onPointerDown(event) {
+  pdfReader?.cancel()
   stopTween()
   if (!ready.value || (event.pointerType === 'mouse' && event.button !== 0)) return
   if (event.target.closest?.('[data-preview-control]')) return
@@ -610,15 +637,53 @@ function onWindowPointerUp(event) {
 }
 
 // ── Reveal (page jumps, chat page labels and quote chips) ───────────────
+function pdfPosition() {
+  if (!ready.value) return null
+  const centre = { x: scroll.value.left + size.value.width / 2, y: scroll.value.top + size.value.height / 2 }
+  return {
+    page: focusedPage.value, mode: focus.value.mode, anchor: anchorAt(rows.value, centre),
+    base: fixedBase.value, zoom: zoom.value,
+  }
+}
+
+async function visitPdf(entry) {
+  if (!ready.value || !host.value) return
+  const target = entry.resolved ? destinationView(entry.resolved, {
+    size: size.value, base: fixedBase.value, paired: paired.value, zoom: zoom.value,
+  }) : entry
+  if (!target) return
+  const sameZoom = target.zoom == null || target.zoom === zoom.value
+  stopTween()
+  if (target.base) fixedBase.value = target.base
+  if (!sameZoom) zoom.value = target.zoom
+  await nextTick()
+  if (!host.value) return
+  const box = pages.value[target.page - 1]
+  const point = anchorPoint(rows.value, target.anchor)
+  const { left, top } = point
+    ? { left: point.x - size.value.width / 2, top: point.y - size.value.height / 2 }
+    : destinationScroll(target, box, size.value, sameZoom ? scroll.value.left : 0)
+  await revealPosition(target.page, left, top, target.mode ?? 'destination')
+}
+
 /** Scroll a page to the middle of the preview (top-aligned when taller) and focus it. */
 async function revealPage(page) {
   const box = markdown.value ? groupBox(page) : pages.value[page - 1]
   if (!ready.value || !box) return false
+  pdfReader?.cancel()
+  return revealPosition(page, scroll.value.left, revealTop(box, size.value.height), 'auto')
+}
+
+let revealId = 0
+async function revealPosition(page, left, top, mode) {
+  const id = ++revealId
   focus.value = { mode: 'auto', page: 0 }
   revealing.value = page
-  await animateScroll(scroll.value.left, revealTop(box, size.value.height))
-  if (revealing.value === page) revealing.value = 0
-  return true
+  const reached = await animateScroll(left, top)
+  if (id !== revealId) return false
+  revealing.value = 0
+  if (reached && (mode === 'manual' || (mode === 'destination' && autoPage.value !== page))) focus.value = { mode, page }
+  return reached
 }
 
 /** Markdown `#anchor` links (MarkdownDocument dispatches their target): bring it near the top of the preview. */
@@ -659,7 +724,14 @@ defineExpose({ revealPage, revealQuote })
 // ── Lifecycle ────────────────────────────────────────────────────────────
 async function loadPdfLayout() {
   try {
-    natural.value = { ratios: await pdfPageRatios(props.document.pdf) }
+    const { pdf, initialOpen } = props.document
+    const [ratios, action] = await Promise.all([
+      pdfPageRatios(pdf), initialOpen && pdf.getOpenAction().catch(() => null),
+    ])
+    natural.value = { ratios }
+    await nextTick()
+    // Never reopen a web link, launch a file or override the position of a restored session.
+    if (host.value && action && action.has('dest')) await pdfReader.navigate({ dest: action.get('dest') }, true)
   } catch {
     loadError.value = t('preview.documentError')
   }

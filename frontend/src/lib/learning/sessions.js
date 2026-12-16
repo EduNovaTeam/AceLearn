@@ -434,6 +434,7 @@ export class SessionCoordinator {
         }
         // Desktop: only the file's location is stored; the browser has no path and uploads a copy.
         await this.database.create(session, workspace, document)
+        if (kind === 'pdf') loaded.materials.view.initialOpen = true
         loaded.materials.attach?.(session.id)
         // The server opens every new session with one conversation that shares the session id.
         const conversations = [{ id: session.id, createdAt: session.createdAt }]

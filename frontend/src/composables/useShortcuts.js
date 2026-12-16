@@ -29,7 +29,7 @@ export function useShortcuts(handlers, enabled) {
   function keydown(event) {
     const action = shortcutAction(event, bindings.value)
     if (!action || !handlers[action]) return
-    if (document.querySelector('[aria-modal="true"], .region-shot, .page-menu-trigger.open, .n-base-selection--active, .doc-page-input, .nw-tab-strip.sorting, .side-slot.resizing')) return
+    if (document.querySelector('[aria-modal="true"], .region-shot, .page-menu-trigger.open, .pdf-navigation, .n-base-selection--active, .doc-page-input, .nw-tab-strip.sorting, .side-slot.resizing')) return
     // Switching the active conversation or session would discard the edit draft. Attachments still target it.
     if (action !== 'capture' && action !== 'quote' && document.querySelector('.question-editor')) return
     event.preventDefault()

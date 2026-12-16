@@ -364,6 +364,12 @@ export function normalizeSettings(value: unknown): AppSettings {
   const theme = typeof raw['theme'] === 'string' && raw['theme'].trim() ? raw['theme'].trim().slice(0, 100) : DEFAULT_THEME;
   const language = (LANGUAGES as readonly string[]).includes(String(raw['language'])) ? raw['language'] as AppLanguage : 'auto';
 
+  // An older installation may have assigned Ctrl/⌘+F before PDF find existed.
+  let shortcuts = raw['shortcuts'];
+  if (shortcuts && typeof shortcuts === 'object' && !Array.isArray(shortcuts)
+    && !Object.hasOwn(shortcuts, 'pdfFind') && Object.values(shortcuts).includes(shortcutDefaults.pdfFind)) {
+    shortcuts = { ...shortcuts, pdfFind: '' };
+  }
   const rawModels = Array.isArray(raw['models']) ? raw['models'] : [];
   const seen = new Set<string>();
   const models = rawModels
@@ -393,7 +399,7 @@ export function normalizeSettings(value: unknown): AppSettings {
     language,
     hoverHints: raw['hoverHints'] !== false,
     uiFontSize: isUiFontSize(raw['uiFontSize']) ? raw['uiFontSize'] : UI_FONT_SIZE.default,
-    shortcuts: validOverrides(raw['shortcuts'], shortcutDefaults, mac) ? raw['shortcuts'] : {},
+    shortcuts: validOverrides(shortcuts, shortcutDefaults, mac) ? shortcuts : {},
     models,
     features: {
       explain: pick('explain'), question: pick('question'), compaction: pick('compaction'),

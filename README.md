@@ -62,6 +62,8 @@ There is no account and no cloud storage: courseware, sessions and learning memo
 - PDF, PPTX, DOCX and Markdown (`.md`) of any size, one file per session; PowerPoint, Word and Markdown files are rendered locally
 - The desktop app opens the file where it is and only remembers its location: nothing is copied into the data directory. If the file is moved, renamed or deleted, the session still opens with its explanations and chats, and the preview offers **Choose the file again**. Opening the same file again starts a new session
 - The whole document is laid out vertically; the page nearest the centre of the preview is the focused page, and clicking a page pins the focus
+- In a PDF, use the outline beside the zoom control or click a link on the page. Back and forward restore the reading position and zoom. The page picker accepts physical page numbers and printed labels such as `iv` (a physical number takes precedence). **Ctrl/⌘ + F** searches the original text; Enter and Shift + Enter cycle through matches. Scans without text are not OCRed.
+- Read PDF notes, switch layers and save embedded attachments from the document menu. Fill in forms and save a separate copy before leaving the document. Passwords are requested locally on each open and are not stored. PDF scripts, automatic external actions and links to other local files are not run.
 - Markdown files have no pages: focus and explanations follow headings (down to level 3 by default, see **Settings → Reading**). The file is read-only and renders with:
   - formulas (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`, `\ce{…}` chemistry), tables, task lists, footnotes and raw HTML
   - code highlighting in every language highlight.js knows, and Mermaid diagrams drawn in the theme colours
