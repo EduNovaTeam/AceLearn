@@ -7,7 +7,7 @@ import {
   type ModelMessage, type UIMessageChunk,
 } from 'ai';
 import type { Hono } from 'hono';
-import type { PromptLanguage } from '@/lib/ai/context';
+import { teachingRules, type PromptLanguage } from '@/lib/ai/context';
 import { modelConfiguration } from '@/lib/ai/provider';
 import { readRequest } from '@/lib/ai/request';
 import type { ChatRequest } from '@/lib/learning/types';
@@ -56,17 +56,21 @@ function outputContinuations(): number {
   return envInt('CHAT_OUTPUT_CONTINUATIONS', 2, 0, 5);
 }
 
-/** A continuation has no tools. Reserve space for both extra messages before choosing
- * optional history/pages, otherwise even a freshly compressed prompt can overrun the window. */
-async function continuationPrompt(options: PrepareChatContextOptions, partial: string, outputTokens: number) {
+/** 续写保留本轮已取得的工具结果和页图，先预留它们与未完正文的空间，再决定保留多少历史。 */
+async function continuationPrompt(options: PrepareChatContextOptions, partial: string, outputTokens: number,
+  exchange: readonly ModelMessage[]) {
   const prefix: ModelMessage = { role: 'assistant', content: partial };
   const instruction: ModelMessage = { role: 'user', content: CONTINUE_PROMPT };
-  const reserved = outputTokens + estimateMessage(prefix) + estimateMessage(instruction);
+  let reserved = outputTokens + estimateMessage(prefix) + estimateMessage(instruction);
+  for (const message of exchange) reserved += estimateMessage(message);
   if (reserved >= options.contextWindowTokens) return null;
   try {
-    const prepared = await prepareChatContext(options.db, { ...options, forceCompaction: true, outputTokens: reserved });
+    const prepared = await prepareChatContext(options.db, {
+      ...options, forceCompaction: true, outputTokens: reserved,
+      capabilities: { ...options.capabilities, toolCalls: options.capabilities.toolCalls ? 'results' : false },
+    });
     const next = toModelMessages(prepared);
-    next.messages.push(prefix, instruction);
+    next.messages.push(...exchange, prefix, instruction);
     return next;
   } catch (cause) {
     if (cause instanceof ChatContextBudgetError || cause instanceof ChatContextCompactionError) return null;
@@ -252,9 +256,11 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
           budgets.initial(prepared.estimatedTokens);
           const limit = outputContinuations();
           let prompt = toModelMessages(prepared);
+          let exchange: ModelMessage[] = [];
           for (let attempt = 0; ; attempt++) {
             signal.throwIfAborted();
             const { system, messages } = prompt;
+            let lastInput = messages;
             const result = streamText({
               model: activeModel, system, messages, maxOutputTokens: outputTokens, maxRetries: 0, abortSignal: signal,
               // The SDK omits the wire body by default. Only its estimate and fingerprint are persisted.
@@ -262,8 +268,14 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
               ...(attempt === 0 && tools ? { tools, stopWhen: isStepCount(maxAgentRounds) } : {}),
               prepareStep: ({ messages: stepMessages, stepNumber }) => {
                 const next = stepNumber > 0 && pageImages ? pageImages.withImages(stepMessages) : stepMessages;
+                lastInput = next;
+                if (attempt === 0 && tools && stepNumber + 1 >= maxAgentRounds) {
+                  const answerRules = teachingRules('question', language, 'results', { search: searchOffered });
+                  budgets.prompt(answerRules, next);
+                  return { activeTools: [], system: answerRules, messages: next };
+                }
                 budgets.prompt(system, next);
-                return stepNumber + 1 >= maxAgentRounds ? { activeTools: [], messages: next } : { messages: next };
+                return { messages: next };
               },
               onStepEnd: step => {
                 lastStep = { usage: step.usage, body: step.request.body };
@@ -281,7 +293,9 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
             }
             if (!finish) throw new Error(MODEL_FAILURE);
             if (finish.finishReason === 'length' && attempt < limit) {
-              const next = await continuationPrompt(contextOptions, text, outputTokens);
+              // AI SDK 在每步附加前一轮的 assistant/tool 消息；只截取一次，避免二次续写重复追加。
+              if (attempt === 0) exchange = lastInput.slice(messages.length);
+              const next = await continuationPrompt(contextOptions, text, outputTokens, exchange);
               if (next) { prompt = next; continue; }
             }
             status = finish.finishReason === 'stop' ? 'done' : finish.finishReason === 'length' ? 'stopped' : 'failed';

@@ -311,20 +311,26 @@ describe('POST /api/chat', () => {
     expect(budgets.at(-1)!.data.usedTokens).toBeGreaterThan(budgets[0]!.data.usedTokens);
   });
 
-  it('estimates the second tool step from its own prompt instead of the initial preparation', async () => {
+  it('estimates the second tool step from the actual pages returned, not the initial preparation', async () => {
     stub = await startModelStub((_body, index, res) => {
-      if (index === 0) {
+      if (index % 2 === 0) {
         writeSse(res, [toolCallChunk('read_pages', { pages: [1] }), chunk({}, 'tool_calls'), DONE]);
         return;
       }
       writeSse(res, [textChunk('答案正文'), chunk({}, 'stop'), DONE]);
     });
     await configure(stub.url);
-    const streamed = await (await chat(payload())).text();
-    const budgets = emittedBudgets(streamed).map(part => part.data);
-    expect(budgets.every(item => item.estimated === true)).toBe(true);
-    expect(budgets.at(-1)!.usedTokens).toBeGreaterThan(budgets[0]!.usedTokens);
-    expect(stub.requests).toHaveLength(2);
+    // The last system message is shorter and the tool schema is gone. Vary only returned material.
+    const costs: number[] = [];
+    for (const text of ['页', '页'.repeat(1001)]) {
+      const conversationId = createConversation(server.db, sessionId, randomUUID()).id;
+      const streamed = await (await chat(payload({ conversationId, nearbyPages: [{ pageNumber: 1, text }] }))).text();
+      const budgets = emittedBudgets(streamed).map(part => part.data);
+      expect(budgets.every(item => item.estimated === true)).toBe(true);
+      costs.push(budgets.at(-1)!.usedTokens);
+    }
+    expect(stub.requests).toHaveLength(4);
+    expect(costs[1] - costs[0]).toBe(1000);
   });
 
   it('reports the last model request, not the sum, across tool steps', async () => {
@@ -393,6 +399,49 @@ describe('POST /api/chat', () => {
     abort.abort();
     await reader.cancel().catch(() => undefined);
     await vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({ role: 'assistant', status: 'stopped' }));
+  });
+
+  it('counts reasoning returned with a tool call when the next request has no usage', async () => {
+    const thoughts = ['想', '想'.repeat(1001)];
+    stub = await startModelStub((_body, index, res) => {
+      if (index % 2 === 0) writeSse(res, [chunk({ reasoning_content: thoughts[index / 2] }),
+        toolCallChunk('read_pages', { pages: [1] }), chunk({}, 'tool_calls'), DONE]);
+      else writeSse(res, [textChunk('答案'), chunk({}, 'stop'), DONE]);
+    });
+    await configure(stub.url);
+    const costs: number[] = [];
+    for (const [index, thought] of thoughts.entries()) {
+      const conversationId = createConversation(server.db, sessionId, randomUUID()).id;
+      const streamed = await (await chat(payload({ conversationId }))).text();
+      expect(requestBody(index * 2 + 1).messages).toContainEqual(expect.objectContaining({ reasoning_content: thought }));
+      const last = emittedBudgets(streamed).at(-1)!.data;
+      expect(last.estimated).toBe(true);
+      costs.push(last.usedTokens);
+    }
+    expect(costs[1] - costs[0]).toBe(1000);
+  });
+
+  it.each(['zh', 'en'])('keeps results but not tool instructions in the final round and both continuations (%s)', async language => {
+    stub = await startModelStub((_body, index, res) => {
+      if (index === 0) writeSse(res, [toolCallChunk('read_pages', { pages: [1] }), chunk({}, 'tool_calls'), DONE]);
+      else writeSse(res, [textChunk(`段${index}`), chunk({}, index === 3 ? 'stop' : 'length'), DONE]);
+    });
+    await configure(stub.url);
+    server.settings.patch({ capabilities: { memory: true, personalization: true } });
+    const streamed = await (await chat(payload(), { headers: { 'content-type': 'application/json', 'accept-language': language } })).text();
+    expect(streamed).toContain('段3');
+    expect(stub.requests).toHaveLength(4);
+    const rules = (index: number) => requestBody(index).messages?.find(message => message.role === 'system')?.content;
+    expect(rules(0)).toContain('memory_save');
+    for (const index of [1, 2, 3]) {
+      expect(requestBody(index).tools).toBeUndefined();
+      expect(rules(index)).not.toMatch(/memory_|profile_|read_pages|web_search/);
+      expect(rules(index)).toContain(language === 'zh' ? '使用中文回答' : 'Answer in English');
+      const results = requestBody(index).messages?.filter(message => message.role === 'tool');
+      expect(results).toHaveLength(1);
+      expect(JSON.stringify(results)).toContain('第一页');
+    }
+    expect(requestBody(3).messages?.at(-2)).toMatchObject({ role: 'assistant', content: '段1段2' });
   });
 
   it('defaults to two model rounds and offers no tools in the last one', async () => {
@@ -618,6 +667,9 @@ describe('POST /api/chat', () => {
     expect(result).toContain('搜索结果标题');
     expect(result).toContain('https://example.com/a');
     expect(requestBody(3).tools).toBeUndefined();
+    const rules = requestBody(3).messages?.find(message => message.role === 'system')?.content;
+    expect(rules).not.toContain('web_search');
+    expect(rules).toContain('[标题](链接)');
 
     const calls = stub.requests.length;
     await configure(stub.url, { toolCalls: false });

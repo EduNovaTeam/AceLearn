@@ -219,6 +219,33 @@ describe('checkpoint visibility and write conflicts', () => {
     expect(JSON.stringify(after.history)).not.toContain('本轮正在回答');
   });
 
+  it('keeps the formal explanation but retires the stopped draft as soon as a newer attempt is running', async () => {
+    addTurn(1, '初次讲解', '正式讲解 A', null, 'explain');
+    const draft = addTurn(1, '第二次讲解', '', null, 'explain');
+    finishChatMessage(server.db, draft.answer, { text: '停止的草稿 B', status: 'stopped' });
+    for (let round = 1; round <= 3; round += 1) addTurn(2, `近期 ${round}`, '近期回答');
+    runner.mockResolvedValueOnce({ text: '含 B 的旧摘要', finishReason: 'stop', reportedInputTokens: 100 });
+    const before = await prepareChatContext(server.db, { ...contextOptions(3), forceCompaction: true });
+    expect(before.coveredThroughMessageId).toBe(draft.answer);
+    expect(JSON.stringify(runner.mock.calls[0])).toContain('停止的草稿 B');
+
+    const active = addTurn(1, '第三次讲解', '', null, 'explain');
+    finishChatMessage(server.db, active.answer, { text: '在途草稿 C', status: 'streaming' });
+    const options = contextOptions(3);
+    const raw = await prepareChatContext(server.db, {
+      ...options, capabilities: { ...options.capabilities, contextCompaction: false },
+    });
+    expect(JSON.stringify(raw.history)).toContain('正式讲解 A');
+    expect(JSON.stringify(raw.history)).not.toMatch(/第二次讲解|停止的草稿 B|第三次讲解|在途草稿 C/);
+
+    const after = await prepareChatContext(server.db, { ...options, forceCompaction: true });
+    const prompt = JSON.stringify(runner.mock.calls[1]);
+    expect(prompt).toContain('正式讲解 A');
+    expect(prompt).not.toMatch(/含 B 的旧摘要|第二次讲解|停止的草稿 B|第三次讲解|在途草稿 C/);
+    expect(after.history[0].text).toBe(checkpointPrefix(CHECKPOINT));
+    expect(after.coveredThroughMessageId).toBeLessThan(active.user);
+  });
+
   it('projects the whole visible history before picking the cutoff, and rebuilds when more pages become visible', async () => {
     addTurn(1, '第一次讲解', '已替换内容', null, 'explain');
     addTurn(8, '后页提问', '只在后页可用');

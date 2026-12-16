@@ -71,12 +71,13 @@ function wirePrompt(requestBody: unknown) {
     try { body = JSON.parse(body); } catch { return undefined; }
   }
   if (!body || typeof body !== 'object' || !('messages' in body) || !Array.isArray(body.messages)) return undefined;
-  const messages = body.messages.map((message: EstimableMessage & { tool_calls?: unknown }) => {
-    if (!message.tool_calls) return message;
-    return { ...message, content: [
-      ...(Array.isArray(message.content) ? message.content : [{ type: 'text', text: message.content ?? '' }]),
-      { type: 'tool-calls', calls: message.tool_calls },
-    ] };
+  const messages = body.messages.map((message: EstimableMessage & { tool_calls?: unknown; reasoning_content?: string }) => {
+    const { tool_calls: calls, reasoning_content: reasoning } = message;
+    if (!calls && !reasoning) return message;
+    const content = Array.isArray(message.content) ? [...message.content] : [{ type: 'text', text: message.content ?? '' }];
+    if (reasoning) content.push({ type: 'reasoning', text: reasoning });
+    if (calls) content.push({ type: 'tool-calls', calls });
+    return { role: message.role, content };
   });
   const tools = 'tools' in body && Array.isArray(body.tools) && body.tools.length ? body.tools : undefined;
   return { messages, tools };

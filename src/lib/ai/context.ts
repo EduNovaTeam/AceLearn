@@ -18,6 +18,7 @@ const KIND_RULES_ZH = {
   questionWithTools: `问题涉及其他页的内容，或当前页材料不足以回答时，先调用 read_pages 读取相关页（只能读引用页附近的页面，范围见工具说明，一次最多 10 页）再回答；不要不读就回答“看不到该页”。当前页足以回答时直接回答。
 只读回答需要的页，不要整篇通读；不要把工具调用本身展示给用户，不要声称了解没有读过的页面；绝不编造课件内容。
 结合当前页和相关对话直接回答本次问题，不强制套用整页讲解模板。`,
+  questionResults: '仅根据已经提供的材料、对话和工具结果直接回答。缺少依据时明确说明，不要声称读过未提供的页面。',
   questionInline: `材料中附有引用页前后页面的文字（可能只有节选）；问题涉及其他页时据此回答，材料里没有的页面内容不要编造。
 结合当前页和相关对话直接回答本次问题，不强制套用整页讲解模板。`,
 };
@@ -34,6 +35,7 @@ const KIND_RULES_EN = {
   questionWithTools: `When the question is about another page, or the current page material is not enough, first call read_pages to read the relevant pages (only pages near the referenced page, see the tool description for the range; at most 10 per call), then answer; never reply that you cannot see a page without trying to read it. Answer directly when the current page is enough.
 Read only the pages the answer needs, not the whole deck; do not show tool calls to the user, do not claim to know pages you did not read, and never invent courseware content.
 Answer the question using the current page and the relevant conversation directly; do not force the full-page explanation template.`,
+  questionResults: 'Answer directly using only the supplied material, conversation and tool results. State what is missing; do not claim to have read pages that were not supplied.',
   questionInline: `The material includes the text of pages around the referenced page (possibly excerpts); use it when the question is about another page, and do not invent content of pages that are not in the material.
 Answer the question using the current page and the relevant conversation directly; do not force the full-page explanation template.`,
 };
@@ -55,25 +57,27 @@ Do not store small talk, model inferences or sensitive private data; do not retr
   },
 };
 
-const SEARCH_RULES_ZH = `需要课件之外的资料、最新信息或要核实事实时，调用 web_search 联网搜索（可与 read_pages 在同一轮一并调用，搜索结果只在这一轮可用）；课件和对话足以回答时不要搜索。搜索词要短而具体，不要带用户的个人信息，也不要整段复制课件原文。
-回答里用到搜索结果时，在对应句末用 Markdown 链接标明来源，例如 [标题](链接)；不要编造搜索结果里没有的链接或内容；搜索返回错误时如实告诉用户搜索失败，并仅凭已有内容作答。`;
-const SEARCH_RULES_EN = `Use web_search for material outside the courseware, recent information, or to check a fact (it may be called in the same round as read_pages, and its results are only available in this round); do not search when the courseware and the conversation are enough. Keep queries short and specific, without personal information and without pasting long passages of the courseware.
-When an answer uses search results, cite the source at the end of the sentence as a Markdown link, for example [title](link); never invent links or content that the results do not contain. If the search returns an error, tell the user the search failed and answer from what you already have.`;
+const SEARCH_RULES_ZH = `需要课件之外的资料、最新信息或要核实事实时，调用 web_search 联网搜索（可与 read_pages 在同一轮一并调用，搜索结果只在这一轮可用）；课件和对话足以回答时不要搜索。搜索词要短而具体，不要带用户的个人信息，也不要整段复制课件原文。`;
+const SEARCH_RESULTS_ZH = `回答里用到搜索结果时，在对应句末用 Markdown 链接标明来源，例如 [标题](链接)；不要编造搜索结果里没有的链接或内容；搜索返回错误时如实告诉用户搜索失败，并仅凭已有内容作答。`;
+const SEARCH_RULES_EN = `Use web_search for material outside the courseware, recent information, or to check a fact (it may be called in the same round as read_pages, and its results are only available in this round); do not search when the courseware and the conversation are enough. Keep queries short and specific, without personal information and without pasting long passages of the courseware.`;
+const SEARCH_RESULTS_EN = `When an answer uses search results, cite the source at the end of the sentence as a Markdown link, for example [title](link); never invent links or content that the results do not contain. If the search returns an error, tell the user the search failed and answer from what you already have.`;
 
 export function teachingRules(
   kind: RequestKind,
   language: PromptLanguage = 'zh',
-  tools = true,
+  tools: boolean | 'results' = true,
   extras?: { write?: boolean; recall?: boolean; search?: boolean },
 ): string {
   const rules = language === 'en' ? KIND_RULES_EN : KIND_RULES_ZH;
-  const kindRules = kind === 'explain' ? rules.explain : tools ? rules.questionWithTools : rules.questionInline;
+  const kindRules = kind === 'explain' ? rules.explain : tools === 'results' ? rules.questionResults
+    : tools ? rules.questionWithTools : rules.questionInline;
   const parts = [language === 'en' ? SHARED_RULES_EN : SHARED_RULES_ZH, kindRules];
-  if (kind === 'question' && tools && extras) {
+  if (kind === 'question' && tools === true && extras) {
     const memory = MEMORY_RULES[language];
     if (extras.write) parts.push(memory.write, extras.recall ? memory.edit : memory.noRecall);
     if (extras.recall) parts.push(memory.recall);
     if (extras.search) parts.push(language === 'en' ? SEARCH_RULES_EN : SEARCH_RULES_ZH);
   }
+  if (kind === 'question' && tools && extras?.search) parts.push(language === 'en' ? SEARCH_RESULTS_EN : SEARCH_RESULTS_ZH);
   return parts.join('\n');
 }

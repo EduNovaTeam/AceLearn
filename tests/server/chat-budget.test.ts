@@ -11,10 +11,12 @@ describe('context occupancy estimation', () => {
     reporter.prompt('system', [{ role: 'user', content: 'question' }]);
     const tools = [{ type: 'function', function: { name: 'read_pages', parameters: { type: 'object', properties: { pages: { type: 'array' } } } } }];
     const calls = [{ id: 'c', type: 'function', function: { name: 'read_pages', arguments: '{"pages":[1]}' } }];
-    const messages = [{ role: 'system', content: 'rules' }, { role: 'assistant', content: '', tool_calls: calls }];
+    const messages = [{ role: 'system', content: 'rules' }, { role: 'assistant', content: '', reasoning_content: 'prior reasoning', tool_calls: calls }];
     const output = [{ type: 'reasoning', text: 'thinking through the formula' }, { type: 'tool-call', toolName: 'read_pages', input: { pages: [1] } }];
     reporter.step(undefined, output, JSON.stringify({ messages, tools }));
-    const prompt = estimateMessages([messages[0], { role: 'assistant', content: [{ type: 'text', text: '' }, { type: 'tool-calls', calls }] }])
+    const prompt = estimateMessages([messages[0], { role: 'assistant', content: [
+      { type: 'text', text: '' }, { type: 'reasoning', text: 'prior reasoning' }, { type: 'tool-calls', calls },
+    ] }])
       + estimateText(JSON.stringify(tools));
     expect(seen.at(-1)).toEqual({ usedTokens: prompt + estimateMessages([{ role: 'assistant', content: output }]), contextWindow: 131072, estimated: true });
   });

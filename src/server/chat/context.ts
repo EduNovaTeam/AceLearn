@@ -44,7 +44,8 @@ export const PAGE_TEXT_LIMIT = 8000;
 
 export interface ChatCapabilities {
   imageInput: boolean;
-  toolCalls: boolean;
+  /** results：保留已经读取的材料，但这一轮不能再发起调用。 */
+  toolCalls: boolean | 'results';
   contextCompaction: boolean;
   memory?: boolean;
   personalization?: boolean;

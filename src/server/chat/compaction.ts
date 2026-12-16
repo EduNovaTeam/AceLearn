@@ -142,7 +142,7 @@ interface VisibleHistory {
   pendingFrom: number | null;
 }
 
-/** 先在完整分支上选正式讲解及其后最新的已结束草稿，再划分摘要和原文。 */
+/** 先在完整分支上选正式讲解和最新尝试，再排除在途轮次、划分摘要和原文。 */
 function visibleHistory(db: Db, sessionId: string, conversationId: string, before: number, page: number, completeOnly = false): VisibleHistory {
   const thread = threadRows(db, sessionId, conversationId);
   const raw = db.all<{ id: number; role: string; content: string; status: string }>(
@@ -168,6 +168,8 @@ function visibleHistory(db: Db, sessionId: string, conversationId: string, befor
     }
     const turnStartId = (key ? users.get(key) : lastUser) ?? id;
     if (status === 'streaming' || status === 'pending') {
+      // 最新尝试已经替代旧草稿，但尚未取代这页的正式讲解。
+      if (role === 'assistant' && parsed.kind === 'explain' && parsed.page) draft.delete(parsed.page);
       pending.add(turnStartId);
       pendingFrom = Math.min(pendingFrom ?? turnStartId, turnStartId);
       continue;
