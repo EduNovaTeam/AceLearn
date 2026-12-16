@@ -770,6 +770,59 @@ describe('SettingsPage · 学习记忆 tab', () => {
     expect(wrapper.text()).toContain('2 条有效')
   })
 
+  it.each(['loading', 'open', 'collapsed'])('refreshes a superseded sibling with %s evidence and rejects stale state', async (state) => {
+    const sibling = { ...SLOTS[0], fact_id: 'f3', value: '复习期中', status: 'outdated' }
+    mocks.profile.mockResolvedValueOnce(profilePayload([SLOTS[0], sibling, SLOTS[1]]))
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const [first, restored, other] = wrapper.findAll('[data-testid="memory-fact-row"]')
+    const stale = Promise.withResolvers()
+    const old = historyPayload('停用前的证据')
+    Object.assign(old.evidence, { fact_id: 'f1', status: 'active', evidence_version: 'old' })
+    mocks.slotEvidence.mockReturnValueOnce(stale.promise)
+    await first.get('.slot-toggle').trigger('click')
+    if (state !== 'loading') {
+      stale.resolve(old)
+      await flushPromises()
+      expect(first.get('.ev-content').text()).toBe('停用前的证据')
+      await first.get('.ev-trash').trigger('click')
+      expect(first.get('.ev-confirm').text()).toBe('确认删除')
+    }
+    if (state === 'collapsed') {
+      await other.get('.slot-toggle').trigger('click')
+      await flushPromises()
+      await other.get('.slot-manage-actions > .slot-action').trigger('click')
+      await other.get('.slot-edit-input').setValue('另一条的草稿')
+      await other.get('.ev-trash').trigger('click')
+    }
+    const fresh = historyPayload('停用后的证据')
+    Object.assign(fresh.evidence, { fact_id: 'f1', status: 'outdated' })
+    mocks.slotEvidence.mockResolvedValueOnce(fresh)
+    mocks.updateSlot.mockResolvedValueOnce({
+      ok: true, slot: { id: 'f3', status: 'active', cross_slot_superseded_ids: ['f1'] },
+    })
+    await restored.get('.slot-restore-btn').trigger('click')
+    await flushPromises()
+    if (state === 'loading') {
+      stale.resolve(old)
+      await flushPromises()
+    }
+    expect(first.get('.slot-restore-btn').text()).toBe('恢复')
+    expect(restored.find('.slot-restore-btn').exists()).toBe(false)
+    expect(wrapper.text()).toContain('1 条有效 · 2 条已停用')
+    if (state === 'collapsed') {
+      expect(other.get('.slot-edit-input').element.value).toBe('另一条的草稿')
+      expect(other.get('.ev-confirm').text()).toBe('确认删除')
+      await first.get('.slot-toggle').trigger('click')
+    }
+    expect(first.get('.ev-content').text()).toBe('停用后的证据')
+    expect(first.find('.ev-confirm').exists()).toBe(false)
+    await first.get('.ev-trash').trigger('click')
+    await first.get('.ev-confirm').trigger('click')
+    await flushPromises()
+    expect(mocks.deleteEvidence).toHaveBeenCalledWith('f1', 'superseded:0', 'revised')
+  })
+
   it('expands evidence, rolls back a historical value and unlinks an evidence ref', async () => {
     const wrapper = mountSettings()
     await openMemoryTab(wrapper)

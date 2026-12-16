@@ -146,11 +146,22 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
     })
   }
 
+  function refreshCachedEvidence(factId) {
+    // Evict synchronously: a pre-write GET must no longer own this slot, even while
+    // the replacement request is in flight. Never fetch an unopened slot.
+    if (!slotEvidence.value.delete(String(factId))) return
+    return loadSlotEvidence(factId)
+  }
+
   function mergeCrossSlotSuperseded(ids) {
     if (!Array.isArray(ids) || ids.length === 0) return
     const superseded = new Set(ids.map(id => String(id)))
     profileSlots.value = profileSlots.value.map(slot =>
       (superseded.has(String(slot.fact_id)) && isActiveSlot(slot) ? { ...slot, status: 'outdated' } : slot))
+    for (const id of superseded) {
+      resetConfirm(id)
+      void refreshCachedEvidence(id)
+    }
   }
 
   async function writeSlot(factId, send, errorKey, deletingRef = '') {
@@ -170,7 +181,7 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
       }
       // A conflict means another writer changed the displayed history. Show the new
       // value and evidence together, but never replay the action on the new version.
-      if (slotEvidence.value.delete(String(factId))) await loadSlotEvidence(factId)
+      await refreshCachedEvidence(factId)
       return res.ok
     } finally {
       slotWrites.delete(factId)
@@ -189,7 +200,7 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
   async function confirmSlotStatus(factId, status) {
     const done = await applySlotPatch(factId, { status })
     if (done) {
-      if (confirmingId.value === `slot:${factId}`) resetConfirm()
+      resetConfirm(factId)
       safeMessage(message, 'success', status === 'active'
         ? t('runtime.userSettings.restored') : t('runtime.userSettings.disabled'))
     }
@@ -276,9 +287,10 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
   }
 
   // ── Memory chunks: two-step delete ───────────────────────────────────────
-  function resetConfirm() {
+  function resetConfirm(factId) {
+    resetEvidenceConfirm(factId)
+    if (factId && confirmingId.value !== `slot:${factId}`) return
     confirmingId.value = ''
-    resetEvidenceConfirm()
     if (confirmResetTimer) {
       clearTimeout(confirmResetTimer)
       confirmResetTimer = null
