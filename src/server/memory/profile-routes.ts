@@ -62,7 +62,9 @@ export function registerProfileRoutes(app: Hono<AppBindings>, context: AppContex
       : typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw) : Number.NaN;
     if (!Number.isInteger(index)) return fail('invalid_history_index', 400);
     const factId = String(c.req.param('factId'));
-    return guarded(() => ok({ data: db.transaction(() => restoreProfileSlotValue(db, root, factId, index)) }));
+    return guarded(() => ok({
+      data: db.transaction(() => restoreProfileSlotValue(db, root, factId, index, body['evidence_version'])),
+    }));
   });
 
   app.get('/api/profile/profile-slots/:factId/evidence', (c) => guarded(() => ok({
@@ -73,6 +75,8 @@ export function registerProfileRoutes(app: Hono<AppBindings>, context: AppContex
     const body = (await readJsonObject(c.req.raw)) ?? {};
     const ref = typeof body['ref'] === 'string' ? body['ref'] : '';
     const factId = String(c.req.param('factId'));
-    return guarded(() => ok({ data: db.transaction(() => deleteProfileFactEvidence(db, root, factId, ref)) }));
+    return guarded(() => ok({
+      data: db.transaction(() => deleteProfileFactEvidence(db, root, factId, ref, body['evidence_version'])),
+    }));
   });
 }

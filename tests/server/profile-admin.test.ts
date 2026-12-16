@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSession, newSessionInput } from '@/server/learning/store';
 import { profileUserId } from '@/server/memory/namespaces';
-import { renderMemorySection } from '@/server/memory/inject';
+import { recordSectionUsage, renderMemorySection } from '@/server/memory/inject';
 import {
   getProfileFactRow, insertAudit, listMemoryChunks, listProfileFacts, rememberProfileFact,
   saveMemoryChunk, upsertProfileFact,
@@ -19,6 +19,20 @@ const ROOT = profileUserId(1);
 async function patch(factId: string, body: unknown): Promise<Response> {
   return server.app.request(`/api/profile/profile-slots/${factId}`, {
     method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+}
+
+async function evidenceVersion(factId: string): Promise<string> {
+  const response = await server.app.request(`/api/profile/profile-slots/${factId}/evidence`);
+  expect(response.status).toBe(200);
+  const { data } = await response.json() as { data: { evidence_version: string } };
+  return data.evidence_version;
+}
+
+async function unlink(factId: string, ref: string, version?: string): Promise<Response> {
+  return server.app.request(`/api/profile/profile-slots/${factId}/evidence`, {
+    method: 'DELETE', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ref, evidence_version: version }),
   });
 }
 
@@ -193,7 +207,7 @@ describe('profile slot management', () => {
     for (const value of ['中间目标', '期末考试（数学）', '期末考试（物理）']) {
       expect((await patch(id, { value })).status).toBe(200);
     }
-    expect((await restore(id, { index: 0 })).status).toBe(200);
+    expect((await restore(id, { index: 0, evidence_version: await evidenceVersion(id) })).status).toBe(200);
     const current = getProfileFactRow(server.db, ROOT, id);
     expect(current.content).toBe('期末考试（数学）');
     expect(current.structured_payload.superseded).toEqual([
@@ -201,7 +215,7 @@ describe('profile slot management', () => {
       expect.objectContaining({ content: '中间目标' }),
       expect.objectContaining({ content: '最早目标' }),
     ]);
-    expect((await restore(id, { index: 2 })).status).toBe(200);
+    expect((await restore(id, { index: 2, evidence_version: await evidenceVersion(id) })).status).toBe(200);
     expect(getProfileFactRow(server.db, ROOT, id).content).toBe('最早目标');
   });
 
@@ -213,7 +227,7 @@ describe('profile slot management', () => {
         { content: '中间目标', at: '2026-11-10T00:00:00Z' },
       ] }), factId,
     ]);
-    const response = await restore(factId, { index: 1 });
+    const response = await restore(factId, { index: 1, evidence_version: await evidenceVersion(factId) });
     const { data } = await response.json() as { data: Record<string, unknown> };
     expect(data['content']).toBe('中间目标');
     expect(data['status']).toBe('outdated');
@@ -222,11 +236,75 @@ describe('profile slot management', () => {
       expect.objectContaining({ content: '最早目标' }),
     ]);
     expect(await (await restore(factId, { index: 'x' })).json()).toEqual({ ok: false, error: 'invalid_history_index' });
-    expect((await restore(factId, { index: 99 })).status).toBe(404);
+    expect((await restore(factId, { index: 99, evidence_version: await evidenceVersion(factId) })).status).toBe(404);
   });
 });
 
 describe('evidence and chunks', () => {
+  it('rejects stale and unversioned deletion and rollback when another writer shifts a history index in the same second', async () => {
+    const now = new Date().toISOString();
+    const save = (content: string) => upsertProfileFact(server.db, {
+      userId: ROOT, factType: 'learning_goal', content, now, confidence: 0.9,
+    });
+    const { id } = save('通过英语考试');
+    save('准备通信原理期末');
+    const stale = await evidenceVersion(id);
+    save('完成物理实验');
+    const current = await evidenceVersion(id);
+    expect(current).not.toBe(stale);
+    const before = getProfileFactRow(server.db, ROOT, id);
+    for (const version of [stale, undefined]) {
+      const deleted = await unlink(id, 'superseded:0', version);
+      expect(deleted.status).toBe(409);
+      expect(await deleted.json()).toEqual({ ok: false, error: '画像证据已更新，请核对后重试。' });
+      const rolledBack = await restore(id, { index: 0, evidence_version: version });
+      expect(rolledBack.status).toBe(409);
+      expect(getProfileFactRow(server.db, ROOT, id)).toEqual(before);
+    }
+    expect((await unlink(id, 'superseded:0', current)).status).toBe(200);
+    expect(getProfileFactRow(server.db, ROOT, id).structured_payload.superseded)
+      .toEqual([expect.objectContaining({ content: '通过英语考试' })]);
+    expect((await restore(id, { index: 0, evidence_version: current })).status).toBe(409);
+    expect((await restore(id, { index: 0, evidence_version: await evidenceVersion(id) })).status).toBe(200);
+    expect(getProfileFactRow(server.db, ROOT, id).content).toBe('通过英语考试');
+  });
+
+  it('keeps the decayed confidence on the current slot when a conflict reloads its evidence', async () => {
+    const id = insertSlotRow('goal.learning', 'learning_goal', '准备期末');
+    const prior = new Date(Date.now() - 200 * 86_400_000).toISOString();
+    server.db.run('UPDATE profile_facts SET updated_at = ? WHERE id = ?', [prior, id]);
+    const response = await server.app.request(`/api/profile/profile-slots/${id}/evidence`);
+    const { data } = await response.json() as { data: { effective_confidence: number } };
+    expect(data).toMatchObject({ fact_id: id, value: '准备期末', status: 'active', confidence: 0.7, updated_at: prior });
+    expect(data.effective_confidence).toBeGreaterThan(0);
+    expect(data.effective_confidence).toBeLessThan(0.7);
+  });
+
+  it('ignores usage rewards but catches a changed backing output with an unchanged ID and summary', async () => {
+    const now = new Date().toISOString();
+    server.db.run(
+      `INSERT INTO session_memory_outputs
+        (id, user_id, source_session_id, source_fingerprint, source_updated_at, outcome, generated_at)
+       VALUES ('output', ?, 'course', 'old', ?, 'succeeded', ?)`, [ROOT, now, now],
+    );
+    const { id } = upsertProfileFact(server.db, {
+      userId: ROOT, factType: 'language_preference', content: '请用中文讲解', confidence: 0.9, sourceMemoryOutputIds: ['output'],
+    });
+    const initial = await evidenceVersion(id);
+    const section = renderMemorySection(server.db, { query: '讲解', personalizationEnabled: true });
+    expect(section.text).toContain('请用中文讲解');
+    recordSectionUsage(server.db, section);
+    expect(getProfileFactRow(server.db, ROOT, id).usage_count).toBe(1);
+    expect(await evidenceVersion(id)).toBe(initial);
+    server.db.run("UPDATE session_memory_outputs SET source_fingerprint = 'new' WHERE id = 'output'");
+    expect((await unlink(id, 'memory_output:output', initial)).status).toBe(409);
+    expect(getProfileFactRow(server.db, ROOT, id)).toMatchObject({ status: 'active', active_source_memory_output_ids: ['output'] });
+    const refreshed = await evidenceVersion(id);
+    expect((await patch(id, { status: 'outdated' })).status).toBe(200);
+    expect((await unlink(id, 'memory_output:output', refreshed)).status).toBe(409);
+    expect(getProfileFactRow(server.db, ROOT, id)).toMatchObject({ status: 'outdated', active_source_memory_output_ids: ['output'] });
+  });
+
   it('returns evidence items and unlinks an event reference', async () => {
     const sessionId = randomUUID();
     createSession(server.db, server.dataDir, newSessionInput({
@@ -250,9 +328,7 @@ describe('evidence and chunks', () => {
     expect((data['evidence'] as Array<Record<string, unknown>>).some(item => item['kind'] === 'audit')).toBe(true);
     expect((data['evidence'] as Array<Record<string, unknown>>).some(item => item['kind'] === 'event')).toBe(true);
 
-    const deleted = await server.app.request(`/api/profile/profile-slots/${fact.id}/evidence`, {
-      method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ref: `event:chat_message:${messageId}` }),
-    });
+    const deleted = await unlink(fact.id, `event:chat_message:${messageId}`, String(data['evidence_version']));
     expect(deleted.status).toBe(200);
     expect(((await deleted.json() as { data: Record<string, unknown> }).data)).toMatchObject({
       removed: `event:chat_message:${messageId}`, evidence_count: 0,
@@ -266,9 +342,7 @@ describe('evidence and chunks', () => {
     upsertProfileFact(server.db, {
       userId: ROOT, factType: 'language_preference', content: '请用英文讲解', sourceMemoryOutputIds: ['b'],
     });
-    const response = await server.app.request(`/api/profile/profile-slots/${id}/evidence`, {
-      method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ref: 'memory_output:b' }),
-    });
+    const response = await unlink(id, 'memory_output:b', await evidenceVersion(id));
     expect(await response.json()).toMatchObject({ ok: true, data: { status: 'outdated' } });
     expect(getProfileFactRow(server.db, ROOT, id)).toMatchObject({
       source_memory_output_ids: ['a'], active_source_memory_output_ids: [], injectable: 0,

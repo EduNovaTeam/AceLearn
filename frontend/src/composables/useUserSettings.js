@@ -131,12 +131,13 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
     profileSlots.value = profileSlots.value.map((slot) => {
       if (String(slot.fact_id) !== String(factId)) return slot
       const next = { ...slot }
-      if (typeof saved.content === 'string' && saved.content) next.value = saved.content
+      const content = saved.content ?? saved.value
+      if (typeof content === 'string') next.value = content
       if (saved.status) next.status = saved.status
       if (typeof saved.memory_pipeline_managed === 'number') next.managed_by = saved.memory_pipeline_managed ? 'pipeline' : 'agent'
       if (typeof saved.confidence === 'number') {
         next.confidence = saved.confidence
-        next.effective_confidence = saved.confidence
+        next.effective_confidence = saved.effective_confidence ?? saved.confidence
       }
       if (saved.updated_at) next.updated_at = saved.updated_at
       const evidenceCount = evidenceCountOf(saved)
@@ -160,14 +161,17 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
     slotWrites.set(factId, deletingRef)
     try {
       const res = await send()
-      if (!res.ok) {
+      if (res.ok) {
+        mergeSavedSlot(factId, res.slot ?? res.removed)
+        mergeCrossSlotSuperseded(res.slot?.cross_slot_superseded_ids)
+      } else {
         safeMessage(message, 'error', res.error || t(errorKey))
-        return false
+        if (res.status !== 409) return false
       }
-      mergeSavedSlot(factId, res.slot ?? res.removed)
-      mergeCrossSlotSuperseded(res.slot?.cross_slot_superseded_ids)
+      // A conflict means another writer changed the displayed history. Show the new
+      // value and evidence together, but never replay the action on the new version.
       if (slotEvidence.value.delete(String(factId))) await loadSlotEvidence(factId)
-      return true
+      return res.ok
     } finally {
       slotWrites.delete(factId)
     }
@@ -215,7 +219,9 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
   }
 
   async function restoreSlotHistory(factId, index) {
-    const done = await writeSlot(factId, () => apiRestoreProfileSlotValue(factId, index), 'transport.historyRestore')
+    const version = slotEvidence.value.get(String(factId))?.version
+    if (!version) return false
+    const done = await writeSlot(factId, () => apiRestoreProfileSlotValue(factId, index, version), 'transport.historyRestore')
     if (done) safeMessage(message, 'success', t('runtime.userSettings.restoreHistory'))
     return done
   }
@@ -227,12 +233,17 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
     if (current && !current.error) return
     resetEvidenceConfirm(factId)
     // Each request owns its cache entry. A refresh only evicts this slot; a full reload clears all.
-    const entry = reactive({ loading: true, items: [], error: '' })
+    const entry = reactive({ loading: true, items: [], version: '', error: '' })
     slotEvidence.value.set(key, entry)
-    const res = await apiGetProfileSlotEvidence(factId)
+    const { ok, evidence, error } = await apiGetProfileSlotEvidence(factId)
     if (slotEvidence.value.get(key) !== entry) return
-    if (res.ok && Array.isArray(res.evidence?.evidence)) entry.items = res.evidence.evidence
-    else entry.error = res.error || t('runtime.userSettings.evidenceLoad')
+    if (ok && Array.isArray(evidence?.evidence) && evidence.evidence_version) {
+      mergeSavedSlot(factId, evidence)
+      entry.items = evidence.evidence
+      entry.version = evidence.evidence_version
+    } else {
+      entry.error = error || t('runtime.userSettings.evidenceLoad')
+    }
     entry.loading = false
   }
 
@@ -258,7 +269,9 @@ export function useUserSettings({ message, onProfileReloaded } = {}) {
 
   async function confirmDeleteEvidence(factId, refKey) {
     if (evidenceConfirmingId.value !== evidenceToken(factId, refKey)) return
-    const done = await writeSlot(factId, () => apiDeleteProfileSlotEvidence(factId, refKey), 'transport.evidenceDelete', refKey)
+    const version = slotEvidence.value.get(String(factId))?.version
+    if (!version) return
+    const done = await writeSlot(factId, () => apiDeleteProfileSlotEvidence(factId, refKey, version), 'transport.evidenceDelete', refKey)
     if (done) safeMessage(message, 'success', t('runtime.userSettings.deleted'))
   }
 

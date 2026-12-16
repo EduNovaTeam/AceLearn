@@ -43,10 +43,10 @@ export async function apiUpdateProfileSlot(factId, changes = {}) {
   }
 }
 
-/** `POST /api/profile/profile-slots/:factId/restore` — rolls back `superseded[index]`. */
-export async function apiRestoreProfileSlotValue(factId, index) {
+/** `POST /api/profile/profile-slots/:factId/restore` — rolls back the displayed version of `superseded[index]`. */
+export async function apiRestoreProfileSlotValue(factId, index, evidenceVersion) {
   try {
-    const resp = await http.post(`${slotPath(factId)}/restore`, { index }, { validateStatus: () => true })
+    const resp = await http.post(`${slotPath(factId)}/restore`, { index, evidence_version: evidenceVersion }, { validateStatus: () => true })
     const data = resp.data || {}
     if (resp.status === 200 && data.ok) return { ok: true, slot: data.data || {} }
     return { ok: false, status: resp.status, error: errorText(data, t('transport.historyRestore')) }
@@ -55,7 +55,7 @@ export async function apiRestoreProfileSlotValue(factId, index) {
   }
 }
 
-/** `GET /api/profile/profile-slots/:factId/evidence` — flattened evidence (`{ evidence: [...] }`). */
+/** `GET /api/profile/profile-slots/:factId/evidence` — current value, evidence and their shared version. */
 export async function apiGetProfileSlotEvidence(factId) {
   try {
     const resp = await http.get(`${slotPath(factId)}/evidence`, { validateStatus: () => true })
@@ -67,10 +67,12 @@ export async function apiGetProfileSlotEvidence(factId) {
   }
 }
 
-/** `DELETE /api/profile/profile-slots/:factId/evidence` with body `{ref}`. */
-export async function apiDeleteProfileSlotEvidence(factId, ref) {
+/** `DELETE /api/profile/profile-slots/:factId/evidence` with body `{ref, evidence_version}`. */
+export async function apiDeleteProfileSlotEvidence(factId, ref, evidenceVersion) {
   try {
-    const resp = await http.delete(`${slotPath(factId)}/evidence`, { data: { ref }, validateStatus: () => true })
+    const resp = await http.delete(`${slotPath(factId)}/evidence`, {
+      data: { ref, evidence_version: evidenceVersion }, validateStatus: () => true,
+    })
     const data = resp.data || {}
     if (resp.status === 200 && data.ok) return { ok: true, removed: data.data || {} }
     return { ok: false, status: resp.status, error: errorText(data, t('transport.evidenceDelete')) }

@@ -1206,15 +1206,15 @@ async function saveLanguage(value) {
   await patch({ language: value })
 }
 
-let saveAfterRemoval = false
+let modelsAfterRemoval = null
 function saveModels() {
-  // An intervening blur must serialize the surviving rows, not replay a failed deletion
-  // or resurrect a row whose removal is about to succeed.
+  // Snapshot on blur/change. Keystrokes after this event are still uncommitted drafts.
+  const models = serializeRows()
   if (removingModelId.value) {
-    saveAfterRemoval = true
+    modelsAfterRemoval = models
     return
   }
-  return patch({ models: serializeRows() })
+  return patch({ models })
 }
 
 function saveContextWindow(row) {
@@ -1251,12 +1251,13 @@ async function removeModel(row) {
     if (result.ok) {
       rows.value = remaining
       revealedKeys.value.delete(row.id)
+      if (modelsAfterRemoval) modelsAfterRemoval = modelsAfterRemoval.filter(item => item.id !== row.id)
     }
   } finally {
     removingModelId.value = ''
-    if (saveAfterRemoval) {
-      saveAfterRemoval = false
-      void saveModels()
+    if (modelsAfterRemoval) {
+      void patch({ models: modelsAfterRemoval })
+      modelsAfterRemoval = null
     }
   }
 }

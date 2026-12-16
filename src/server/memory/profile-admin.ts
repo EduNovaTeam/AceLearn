@@ -10,7 +10,7 @@ import {
   listProfileFacts, upsertProfileFact, type FactRow, type MemoryChunkRow,
 } from './repository';
 import {
-  clamp, isoSeconds, jsonDecode, jsonText, normalizeList, utcNowSeconds,
+  canonicalJson, clamp, isoSeconds, jsonDecode, jsonText, normalizeList, sha256Hex, utcNowSeconds,
 } from './text';
 
 export class ProfileAdminError extends Error {
@@ -43,6 +43,13 @@ export interface LearnerProfilePayload {
 
 const SLOT_KEYS = Object.keys(PROFILE_SLOT_CATALOG);
 
+function displayedConfidence(fact: FactRow): { confidence: number; effective_confidence: number } {
+  return {
+    confidence: Math.round(fact.confidence * 10_000) / 10_000,
+    effective_confidence: Math.round(effectiveConfidence(fact.confidence, fact.slot_key, fact.updated_at) * 10_000) / 10_000,
+  };
+}
+
 export function buildProfileSlotPayloads(facts: FactRow[] | null | undefined): ProfileSlotPayload[] {
   const grouped: Record<string, ProfileSlotPayload[]> = {};
   for (const key of SLOT_KEYS) grouped[key] = [];
@@ -58,8 +65,7 @@ export function buildProfileSlotPayloads(facts: FactRow[] | null | undefined): P
       family_label: Object.hasOwn(PROFILE_SLOT_FAMILIES, family) ? PROFILE_SLOT_FAMILIES[family].label : family,
       label: slotLabel(slotKey), fact_id: String(fact.id ?? ''), value: String(fact.content ?? ''),
       fact_type: String(fact.fact_type ?? ''), status: String(fact.status ?? 'active'),
-      confidence: Math.round((Number(fact.confidence ?? 0) || 0) * 10_000) / 10_000,
-      effective_confidence: Math.round(effectiveConfidence(fact.confidence, slotKey, fact.updated_at) * 10_000) / 10_000,
+      ...displayedConfidence(fact),
       evidence_count: normalizeList(fact.source_event_ids).length,
       managed_by: fact.memory_pipeline_managed ? 'pipeline' : 'agent',
       updated_at: String(fact.updated_at ?? ''),
@@ -184,8 +190,8 @@ export function updateProfileSlot(db: Db, namespace: string, factId: string, cha
   return { ...result, cross_slot_superseded_ids: [...crossSlotSupersededIds] };
 }
 
-export function restoreProfileSlotValue(db: Db, namespace: string, factId: string, index: number): FactRow {
-  const fact = requireFact(db, namespace, factId);
+export function restoreProfileSlotValue(db: Db, namespace: string, factId: string, index: number, evidenceVersion: unknown): FactRow {
+  const fact = requireEvidenceVersion(db, namespace, factId, evidenceVersion);
   const history = fact.structured_payload.superseded;
   const chain = Array.isArray(history) ? [...history] : [];
   const position = index;
@@ -209,7 +215,8 @@ export interface ProfileEvidenceItem {
 }
 
 export interface ProfileSlotEvidencePayload {
-  fact_id: string; slot_key: string; value: string; evidence_count: number;
+  fact_id: string; slot_key: string; value: string; evidence_count: number; evidence_version: string;
+  status: string; confidence: number; effective_confidence: number; memory_pipeline_managed: number; updated_at: string;
   deletable_kinds: string[]; evidence: ProfileEvidenceItem[];
 }
 
@@ -226,11 +233,10 @@ function learningEventEvidenceText(row: Record<string, unknown>): { title: strin
   return { title, content };
 }
 
-export function getProfileSlotEvidence(db: Db, namespace: string, factId: string): ProfileSlotEvidencePayload {
-  const fact = requireFact(db, namespace, factId);
+function evidenceSnapshot(db: Db, fact: FactRow): { evidence: ProfileEvidenceItem[]; version: string } {
   const evidence: ProfileEvidenceItem[] = [];
-  const root = canonicalProfileUserId(namespace);
-  const eventIds = normalizeList(fact.source_event_ids);
+  const root = canonicalProfileUserId(fact.user_id);
+  const eventIds = fact.source_event_ids;
   const aliases = new Map<string, string>();
   const lookupIds: string[] = [];
   for (const eventId of eventIds) {
@@ -272,15 +278,18 @@ export function getProfileSlotEvidence(db: Db, namespace: string, factId: string
   }
 
   const outputIds = [...new Set(fact.active_source_memory_output_ids)];
+  const outputFingerprints: Array<string | null> = [];
   if (outputIds.length) {
     const placeholders = outputIds.map(() => '?').join(',');
     const rows = db.all<Record<string, unknown>>(
-      `SELECT * FROM session_memory_outputs WHERE id IN (${placeholders}) AND (user_id = ? OR user_id LIKE ?)`,
+      `SELECT id, source_session_id, session_summary, generated_at, source_fingerprint FROM session_memory_outputs
+       WHERE id IN (${placeholders}) AND (user_id = ? OR user_id LIKE ?)`,
       [...outputIds, root, `${root}-sess-%`],
     );
     const byId = new Map(rows.map(row => [String(row['id']), row]));
     for (const outputId of outputIds) {
       const source = byId.get(outputId);
+      outputFingerprints.push(source ? String(source['source_fingerprint']) : null);
       evidence.push({
         ref: `memory_output:${outputId}`, kind: 'memory_output', kind_label: '会话记忆摘要',
         title: source ? `会话 ${String(source['source_session_id'] ?? '')}` : outputId,
@@ -301,6 +310,28 @@ export function getProfileSlotEvidence(db: Db, namespace: string, factId: string
     });
   });
 
+  backfillChatMessageEvidence(db, evidence);
+  // 同一秒内也可能替换历史索引或复用输出 ID。使用奖励、审计日志不改变用户确认的证据。
+  const version = sha256Hex(canonicalJson({
+    fact: { ...fact, usage_count: undefined, last_usage: undefined }, evidence, outputFingerprints,
+  }));
+  return { evidence, version };
+}
+
+/** 由写路由在同一个 BEGIN IMMEDIATE 事务中校验并执行修改。 */
+function requireEvidenceVersion(db: Db, namespace: string, factId: string, expected: unknown): FactRow {
+  const fact = requireFact(db, namespace, factId);
+  if (typeof expected !== 'string' || evidenceSnapshot(db, fact).version !== expected) {
+    throw new ProfileAdminError('画像证据已更新，请核对后重试。', 409);
+  }
+  if (fact.status === 'deleted') throw new ProfileAdminError('画像条目不存在。', 404);
+  return fact;
+}
+
+export function getProfileSlotEvidence(db: Db, namespace: string, factId: string): ProfileSlotEvidencePayload {
+  const fact = requireFact(db, namespace, factId);
+  if (fact.status === 'deleted') throw new ProfileAdminError('画像条目不存在。', 404);
+  const { evidence, version } = evidenceSnapshot(db, fact);
   const audits = db.all<Record<string, unknown>>(
     'SELECT * FROM memory_audit_logs WHERE user_id = ? AND object_id = ? ORDER BY created_at DESC LIMIT 20',
     [namespace, factId],
@@ -311,11 +342,12 @@ export function getProfileSlotEvidence(db: Db, namespace: string, factId: string
       title: String(row['action'] ?? ''), content: '', occurred_at: String(row['created_at'] ?? ''), synthetic: false,
     });
   }
-  backfillChatMessageEvidence(db, evidence);
 
   return {
-    fact_id: factId, slot_key: String(fact.slot_key ?? ''), value: String(fact.content ?? ''),
-    evidence_count: eventIds.length, deletable_kinds: [...EVIDENCE_DELETABLE_KINDS], evidence,
+    fact_id: factId, slot_key: fact.slot_key ?? '', value: fact.content, evidence_version: version,
+    status: fact.status, ...displayedConfidence(fact), memory_pipeline_managed: fact.memory_pipeline_managed,
+    updated_at: fact.updated_at, evidence_count: fact.source_event_ids.length,
+    deletable_kinds: [...EVIDENCE_DELETABLE_KINDS], evidence,
   };
 }
 
@@ -350,7 +382,7 @@ function backfillChatMessageEvidence(db: Db, evidence: ProfileEvidenceItem[]): v
   }
 }
 
-export function deleteProfileFactEvidence(db: Db, namespace: string, factId: string, ref: string): {
+export function deleteProfileFactEvidence(db: Db, namespace: string, factId: string, ref: string, evidenceVersion: unknown): {
   fact_id: string; removed: string; evidence_count: number; status: string;
 } {
   const text = String(ref ?? '');
@@ -360,7 +392,7 @@ export function deleteProfileFactEvidence(db: Db, namespace: string, factId: str
   if (!factId || !target || !EVIDENCE_DELETABLE_KINDS.includes(kind) || (kind === 'superseded' && !/^\d+$/.test(target))) {
     throw new ProfileAdminError('请选择可以删除的证据引用。', 400);
   }
-  const fact = requireFact(db, namespace, factId);
+  const fact = requireEvidenceVersion(db, namespace, factId, evidenceVersion);
   const before = fact;
   const payload = fact.structured_payload && typeof fact.structured_payload === 'object' ? { ...fact.structured_payload } : {};
   let events = normalizeList(fact.source_event_ids);

@@ -143,7 +143,7 @@ const HISTORY_ITEM = {
 }
 
 function historyPayload(content) {
-  return { ok: true, evidence: { evidence: [{ ...HISTORY_ITEM, content }] } }
+  return { ok: true, evidence: { evidence_version: 'revised', evidence: [{ ...HISTORY_ITEM, content }] } }
 }
 
 function profilePayload(slots = SLOTS, chunks = CHUNKS) {
@@ -205,6 +205,7 @@ beforeEach(() => {
   mocks.slotEvidence.mockResolvedValue({
     ok: true,
     evidence: {
+      evidence_version: 'original',
       evidence: [
         HISTORY_ITEM,
         {
@@ -261,6 +262,12 @@ describe('SettingsPage', () => {
     await wrapper.find('[data-testid="settings-tab-chat"]').trigger('click')
     await nextTick()
     expect(wrapper.text()).toContain('课件上下文范围')
+    expect(wrapper.text()).toContain('最多使用前后各 5 页，实际范围受剩余输入预算限制')
+    locale.value = 'en'
+    await nextTick()
+    expect(wrapper.text()).toContain('up to 5 pages on each side, depending on the remaining input budget')
+    locale.value = 'zh-CN'
+    await nextTick()
     const numbers = Object.fromEntries(wrapper.findAllComponents(NInputNumber)
       .map(input => [input.attributes('data-testid'), input]))
     expect(Object.keys(numbers)).toEqual([
@@ -541,12 +548,18 @@ describe('SettingsPage', () => {
     await remove.trigger('click')
     await remove.trigger('click')
     expect(modelPayload().map(row => row.id)).toEqual(['default'])
-    // Another field blurs before the server has accepted or rejected the removal.
+    // Only the latest completed edit can follow the removal. Unfinished input stays local.
+    await url.setValue('https://first.example.com/v1')
+    await url.trigger('blur')
     await url.setValue('https://changed.example.com/v1')
     await url.trigger('blur')
+    const model = wrapper.get('[data-testid="settings-model-id-default"] input')
+    await model.setValue('unfinished')
     gate.resolve()
     await flushPromises()
-    expect(modelPayload()[0].baseUrl).toBe('https://changed.example.com/v1')
+    expect(mocks.save).toHaveBeenCalledTimes(2)
+    expect(modelPayload()[0]).toMatchObject({ baseUrl: 'https://changed.example.com/v1', model: DEFAULT_ROW.model })
+    expect(model.element.value).toBe('unfinished')
     expect(modelPayload().map(row => row.id)).toEqual(success ? ['default'] : ['default', 'm2'])
     expect(wrapper.find('[data-testid="settings-model-m2"]').exists()).toBe(!success)
     expect(wrapper.get('[data-testid="settings-feature-question"]').text()).toContain(success ? '默认模型' : '快速模型')
@@ -554,6 +567,9 @@ describe('SettingsPage', () => {
       expect(mocks.message.error).toHaveBeenCalledWith('接口地址无效')
       expect(modelPayload()[1]).toEqual(FAST_ROW)
     }
+    await model.trigger('blur')
+    await flushPromises()
+    expect(modelPayload()[0].model).toBe('unfinished')
   })
 
   it.each([false, true])('keeps a fast switch back to the original selection through queued writes (last save succeeds: %s)', async (success) => {
@@ -769,7 +785,7 @@ describe('SettingsPage · 学习记忆 tab', () => {
 
     await items[0].find('.slot-rollback').trigger('click')
     await flushPromises()
-    expect(mocks.restoreSlot).toHaveBeenCalledWith('f1', 0)
+    expect(mocks.restoreSlot).toHaveBeenCalledWith('f1', 0, 'original')
 
     mocks.slotEvidence.mockClear()
     const again = wrapper.findAll('[data-testid="memory-fact-row"]')[0]
@@ -780,7 +796,7 @@ describe('SettingsPage · 学习记忆 tab', () => {
     expect(confirm.text()).toBe('确认删除')
     await confirm.trigger('click')
     await flushPromises()
-    expect(mocks.deleteEvidence).toHaveBeenCalledWith('f1', 'memory_output:o1')
+    expect(mocks.deleteEvidence).toHaveBeenCalledWith('f1', 'memory_output:o1', 'original')
     expect(mocks.slotEvidence).toHaveBeenCalledWith('f1')
   })
 
@@ -816,11 +832,66 @@ describe('SettingsPage · 学习记忆 tab', () => {
     await first.get('.ev-confirm').trigger('click')
     expect(first.get('.slot-rollback').element.disabled).toBe(true)
     expect(first.get('.ev-confirm').element.disabled).toBe(true)
-    mocks.slotEvidence.mockResolvedValueOnce({ ok: true, evidence: { evidence: [] } })
+    mocks.slotEvidence.mockResolvedValueOnce({ ok: true, evidence: { evidence_version: 'after-delete', evidence: [] } })
     deletion.resolve({ ok: true, removed: { fact_id: 'f1', evidence_count: 0 } })
     await flushPromises()
-    expect(mocks.deleteEvidence).toHaveBeenCalledWith('f1', 'superseded:0')
+    expect(mocks.deleteEvidence).toHaveBeenCalledWith('f1', 'superseded:0', 'revised')
     expect(first.find('.slot-evidence-item').exists()).toBe(false)
+  })
+
+  it.each(['delete', 'rollback'])('refreshes only the conflicting slot after an external change during %s', async (operation) => {
+    const wrapper = mountSettings()
+    await openMemoryTab(wrapper)
+    const [first, second] = wrapper.findAll('[data-testid="memory-fact-row"]')
+    await first.get('.slot-toggle').trigger('click')
+    await flushPromises()
+    const write = Promise.withResolvers()
+    const action = operation === 'delete' ? mocks.deleteEvidence : mocks.restoreSlot
+    const target = operation === 'delete' ? 'superseded:0' : 0
+    action.mockReturnValueOnce(write.promise)
+    if (operation === 'delete') {
+      await first.get('.ev-trash').trigger('click')
+      await first.get('.ev-confirm').trigger('click')
+    } else {
+      await first.get('.slot-rollback').trigger('click')
+    }
+    expect(action).toHaveBeenCalledWith('f1', target, 'original')
+    await second.get('.slot-toggle').trigger('click')
+    await flushPromises()
+    await second.get('.slot-manage-actions > .slot-action').trigger('click')
+    await second.get('.slot-edit-input').setValue('保留我的草稿')
+    await second.get('.ev-trash').trigger('click')
+    const fresh = historyPayload('准备期末')
+    Object.assign(fresh.evidence, {
+      fact_id: 'f1', value: '阅读器刚写入的新目标', status: 'outdated', evidence_count: 1,
+      confidence: 0.68, effective_confidence: 0.64, memory_pipeline_managed: 1,
+    })
+    mocks.slotEvidence.mockResolvedValueOnce(fresh)
+    const error = '画像证据已更新，请核对后重试。'
+    write.resolve({ ok: false, status: 409, error })
+    await flushPromises()
+    expect(mocks.message.error).toHaveBeenCalledWith(error)
+    expect(mocks.message.success).not.toHaveBeenCalled()
+    expect(action).toHaveBeenCalledTimes(1)
+    expect(mocks.profile).toHaveBeenCalledTimes(1)
+    expect(second.get('.slot-edit-input').element.value).toBe('保留我的草稿')
+    expect(second.get('.ev-confirm').text()).toBe('确认删除')
+    expect(first.get('.profile-slot-value').text()).toBe('阅读器刚写入的新目标')
+    expect(first.get('.slot-conf-text').text()).toBe('64%')
+    expect(first.get('.slot-restore-btn').text()).toBe('恢复')
+    await first.get('.slot-toggle').trigger('click')
+    expect(first.get('.ev-content').text()).toBe('准备期末')
+    if (operation === 'delete') {
+      await first.get('.ev-trash').trigger('click')
+      expect(action).toHaveBeenCalledTimes(1)
+      await first.get('.ev-confirm').trigger('click')
+    } else {
+      await first.get('.slot-rollback').trigger('click')
+    }
+    await flushPromises()
+    expect(action).toHaveBeenLastCalledWith('f1', target, 'revised')
+    await wrapper.get('[data-testid="settings-tab-general"]').trigger('click')
+    await openMemoryTab(wrapper)
   })
 
   it('does not strand a second slot loading when the first slot refreshes after a write', async () => {
@@ -920,7 +991,7 @@ describe('SettingsPage · 学习记忆 tab', () => {
         ref: `audit:${action}`, kind: 'audit', kind_label: '变更记录', title: `memory_${action}`, content: '',
       })),
     ]
-    mocks.slotEvidence.mockResolvedValueOnce({ ok: true, evidence: { evidence } })
+    mocks.slotEvidence.mockResolvedValueOnce({ ok: true, evidence: { evidence_version: 'localized', evidence } })
     const wrapper = mountSettings()
     await openMemoryTab(wrapper)
     await wrapper.get('.slot-toggle').trigger('click')

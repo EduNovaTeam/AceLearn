@@ -95,6 +95,7 @@ export const EXACT = {
   '历史记录不存在。': 'History entry not found.',
   '请选择可以删除的证据引用。': 'Choose an evidence reference that can be deleted.',
   '证据不存在。': 'Evidence not found.',
+  '画像证据已更新，请核对后重试。': 'The profile evidence has changed. Review it before trying again.',
   '记忆片段不存在。': 'Memory chunk not found.',
   '对话检查点反复变化，无法组装上下文。': 'The conversation checkpoint kept changing; the context could not be assembled.',
   '当前用户消息不属于该对话会话。': 'The current user message does not belong to this conversation.',
