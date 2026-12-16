@@ -26,6 +26,24 @@ describe('local-only security', () => {
     expect((await server.app.request('/api/settings', { headers: { host: '127.0.0.1:4000' } })).status).toBe(403);
   });
 
+  it('accepts both forms of the default HTTP port only when listening on port 80', async () => {
+    const local = createTestServer();
+    server = local;
+    const write = (host: string, origin = 'http://127.0.0.1') => local.app.request('http://127.0.0.1:80/api/settings', {
+      method: 'PUT', headers: { 'content-type': 'application/json', host, origin },
+      body: JSON.stringify({ theme: 'nord' }),
+    });
+    local.context.port = 80;
+    expect((await write('127.0.0.1')).status).toBe(200);
+    expect((await write('127.0.0.1:80')).status).toBe(200);
+    expect((await write('127.0.0.1', 'http://127.0.0.1:80')).status).toBe(200);
+    expect((await write('127.0.0.1', 'http://127.0.0.1:81')).status).toBe(403);
+    expect((await write('127.0.0.1', 'http://other.example:80')).status).toBe(403);
+    expect((await write('127.0.0.1:81')).status).toBe(403);
+    local.context.port = 3999;
+    expect((await write('127.0.0.1')).status).toBe(403);
+  });
+
   it('rejects cross-site and unauthorized Origins on mutating requests', async () => {
     server = createTestServer();
     expect((await settingsPut(server, { origin: 'https://evil.example' })).status).toBe(403);

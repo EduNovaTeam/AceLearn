@@ -1,10 +1,10 @@
 /**
- * POST /api/chat：讲解（单次直连）与提问（AI SDK 工具循环，最后一轮只回答）。
+ * POST /api/chat：讲解与提问共用单一回答流；只有提问的首次请求提供可选工具。
  * 客户端断开时通过 request.signal / 响应 close 中止上游请求。
  */
 import {
   consumeStream, createUIMessageStream, createUIMessageStreamResponse, isStepCount, streamText,
-  type ModelMessage,
+  type ModelMessage, type UIMessageChunk,
 } from 'ai';
 import type { Hono } from 'hono';
 import type { PromptLanguage } from '@/lib/ai/context';
@@ -17,13 +17,14 @@ import type { AppBindings, AppContext } from '@/server/app';
 import { envInt } from '@/server/config';
 import { fail } from '@/server/http/respond';
 import { ATTACHMENT_MISSING, attachmentImages } from '@/server/learning/attachments';
-import { ensureChatRequestInBranch, readBranchPath, requestExists } from '@/server/learning/branches';
+import { chatBranchAnchor, readBranchPath, requestExists } from '@/server/learning/branches';
 import { CONVERSATION_MISSING } from '@/server/learning/store';
-import { renderMemorySection } from '@/server/memory/inject';
+import { recordSectionUsage, renderMemorySection, type MemorySection } from '@/server/memory/inject';
 import { recordUserTurn } from '@/server/memory/record';
 import { createMemoryTools } from '@/server/memory/tools';
-import { createContextBudgetReporter } from './budget';
-import { ChatContextBudgetError, recordProviderUsage } from './compaction';
+import { createContextBudgetReporter, promptSample, type ContextBudgetUsage } from './budget';
+import { estimateMessage } from './tokens';
+import { ChatContextBudgetError, ChatContextCompactionError, recordProviderUsage } from './compaction';
 import {
   prepareChatContext, screenshotMarker, toModelMessages, type PrepareChatContextOptions, type PreparedContext,
 } from './context';
@@ -47,17 +48,6 @@ function promptLanguage(header: string | undefined): PromptLanguage {
   return (header ?? '').trim().toLowerCase().startsWith('en') ? 'en' : 'zh';
 }
 
-interface TurnRecord { sessionId: string; conversationId: string; userMessageId: number; answerMessageId: number }
-
-interface SettleSource {
-  text: PromiseLike<string>;
-  totalUsage: PromiseLike<{ inputTokens?: number; outputTokens?: number } | undefined>;
-  finishReason: PromiseLike<unknown>;
-}
-
-/** 本轮（含被打断后的续写）累计的正文与用量。 */
-interface AnswerTotals { text: string; promptTokens: number; completionTokens: number; reason: string }
-
 /** 续写指令：紧接被打断处继续，避免模型重写整段。 */
 const CONTINUE_PROMPT = '请紧接上文继续写，从被打断的地方接着写；不要重复已经写过的内容，也不要重新开头。';
 
@@ -66,54 +56,21 @@ function outputContinuations(): number {
   return envInt('CHAT_OUTPUT_CONTINUATIONS', 2, 0, 5);
 }
 
-/** 把一次模型请求的正文与用量并入本轮累计。 */
-async function addAttempt(totals: AnswerTotals, result: SettleSource): Promise<void> {
-  const [text, usage, reason] = await Promise.allSettled([result.text, result.totalUsage, result.finishReason]);
-  if (text.status === 'fulfilled') totals.text += text.value;
-  if (usage.status === 'fulfilled' && usage.value) {
-    totals.promptTokens += usage.value.inputTokens ?? 0;
-    totals.completionTokens += usage.value.outputTokens ?? 0;
-  }
-  totals.reason = reason.status === 'fulfilled' ? String(reason.value) : 'error';
-}
-
-/** 续写的请求：先强制压缩一次历史（被输出上限截断通常是上下文吃满），再把已写出的正文作为 assistant 前缀重发。 */
-async function continuationPrompt(db: AppContext['db'], options: PrepareChatContextOptions,
-  partial: string): Promise<{ system: string; messages: ModelMessage[] } | null> {
+/** A continuation has no tools. Reserve space for both extra messages before choosing
+ * optional history/pages, otherwise even a freshly compressed prompt can overrun the window. */
+async function continuationPrompt(options: PrepareChatContextOptions, partial: string, outputTokens: number) {
+  const prefix: ModelMessage = { role: 'assistant', content: partial };
+  const instruction: ModelMessage = { role: 'user', content: CONTINUE_PROMPT };
+  const reserved = outputTokens + estimateMessage(prefix) + estimateMessage(instruction);
+  if (reserved >= options.contextWindowTokens) return null;
   try {
-    const compacted = await prepareChatContext(db, { ...options, forceCompaction: true });
-    const { system, messages } = toModelMessages(compacted);
-    return { system, messages: [...messages, { role: 'assistant', content: partial }, { role: 'user', content: CONTINUE_PROMPT }] };
+    const prepared = await prepareChatContext(options.db, { ...options, forceCompaction: true, outputTokens: reserved });
+    const next = toModelMessages(prepared);
+    next.messages.push(prefix, instruction);
+    return next;
   } catch (cause) {
-    console.warn('[CHAT] 压缩后仍无法续写，本轮按截断结束：', cause);
-    return null;
-  }
-}
-
-/** 回答结束（完成、出错、客户端中断或续写次数用尽）后写回正文与最终状态，并校准 checkpoint 用量。 */
-async function settleAnswer(
-  db: AppContext['db'],
-  turn: TurnRecord,
-  modelId: string,
-  prepared: PreparedContext,
-  totals: AnswerTotals,
-  clientAbort: AbortController,
-): Promise<void> {
-  const status: ChatMessageStatus = totals.reason === 'length' || (clientAbort.signal.aborted && totals.reason !== 'stop')
-    ? 'stopped'
-    : totals.reason === 'stop' ? 'done' : 'failed';
-  finishChatMessage(db, turn.answerMessageId, { text: totals.text, status });
-  if (totals.promptTokens > 0) {
-    try {
-      recordProviderUsage(db, turn.sessionId, turn.conversationId, {
-        modelName: modelId,
-        promptMessages: [{ role: 'system', content: prepared.system }, ...prepared.history, { role: 'user', content: prepared.current.text }],
-        promptTokens: totals.promptTokens,
-        throughMessageId: turn.userMessageId,
-      });
-    } catch (cause) {
-      console.warn('[CHAT] 用量校准失败：', cause);
-    }
+    if (cause instanceof ChatContextBudgetError || cause instanceof ChatContextCompactionError) return null;
+    throw cause;
   }
 }
 
@@ -158,18 +115,22 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     const signal = AbortSignal.any([clientAbort.signal, AbortSignal.timeout(configured.timeoutMs)]);
     const language = promptLanguage(c.req.header('accept-language'));
 
-    seedChatSessionFromClient(db, payload.sessionId, payload.conversationId, payload.history);
-    // 提问属于本对话；讲解属于整个会话，各对话共享。
+    // Store a turn as an adjacent pair before awaiting compression. Another request can now
+    // see the in-flight boundary, but cannot place newer messages between the question and answer.
     const conversationId = payload.kind === 'question' ? payload.conversationId : null;
-    const userMessageId = appendChatMessage(db, {
-      sessionId: payload.sessionId, conversationId, role: 'user', kind: payload.kind, page: payload.pageNumber, requestId: payload.requestId,
-      text: screenshots.length ? `${payload.input}\n${screenshotMarker(screenshots.length)}` : payload.input, status: 'done',
-    });
-    // 直接调用 /api/chat 的新提问：对话已有分支树时挂到当前叶，后续轮次的模型历史才能包含这一轮。
-    if (payload.kind === 'question') ensureChatRequestInBranch(db, payload.sessionId, payload.conversationId, payload.requestId);
-    const answer = (status: ChatMessageStatus) => appendChatMessage(db, {
-      sessionId: payload.sessionId, conversationId, role: 'assistant', text: '', kind: payload.kind,
-      page: payload.pageNumber, requestId: payload.requestId, status,
+    const { userMessageId, answerMessageId } = db.transaction(() => {
+      seedChatSessionFromClient(db, payload.sessionId, payload.conversationId, payload.history);
+      const branchAnchor = conversationId ? chatBranchAnchor(db, conversationId, payload.requestId) : undefined;
+      const turn = {
+        sessionId: payload.sessionId, conversationId, kind: payload.kind, page: payload.pageNumber,
+        requestId: payload.requestId, branchAnchor,
+      };
+      const userMessageId = appendChatMessage(db, {
+        ...turn, role: 'user', status: 'done',
+        text: screenshots.length ? `${payload.input}\n${screenshotMarker(screenshots.length)}` : payload.input,
+      });
+      const answerMessageId = appendChatMessage(db, { ...turn, role: 'assistant', text: '', status: 'streaming' });
+      return { userMessageId, answerMessageId };
     });
 
     const memoryEnabled = settings.capabilities.memory;
@@ -188,10 +149,10 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
         console.warn('[MEMORY] failed to record the user turn:', cause);
       }
     }
-    let memorySection = '';
+    let memory: MemorySection | undefined;
     if (settings.capabilities.personalization) {
       try {
-        memorySection = renderMemorySection(db, {
+        memory = renderMemorySection(db, {
           query: payload.input, chatSessionId: payload.sessionId,
           personalizationEnabled: true,
         });
@@ -201,7 +162,7 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
     }
 
     const contextOptions: PrepareChatContextOptions = {
-      db,
+      db, signal,
       sessionId: payload.sessionId,
       currentUserMessageId: userMessageId,
       request: payload,
@@ -216,115 +177,49 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
         personalization: settings.capabilities.personalization,
         search: searchOffered,
       },
-      memorySection,
+      memorySection: memory?.text,
       screenshots,
       compaction: {
         modelName: compactionModel.modelId,
         contextWindowTokens: compactionModel.contextWindowTokens,
-        runner: createCompactionRunner(() => context.settings.resolve('compaction') ?? model),
+        runner: createCompactionRunner(() => context.settings.resolve('compaction') ?? model, signal),
       },
     };
     let prepared: PreparedContext;
     try {
       prepared = await prepareChatContext(db, contextOptions);
+      signal.throwIfAborted();
     } catch (cause) {
-      answer('failed');
+      outgoing?.off('close', onClose);
+      finishChatMessage(db, answerMessageId, { text: '', status: clientAbort.signal.aborted ? 'stopped' : 'failed' });
+      if (signal.aborted) return fail(MODEL_FAILURE, 503);
       if (cause instanceof ChatContextBudgetError) return fail(cause.message, 503);
       throw cause;
     }
 
-    const answerMessageId = answer('streaming');
-    const turn: TurnRecord = { sessionId: payload.sessionId, conversationId: payload.conversationId, userMessageId, answerMessageId };
-    const { system, messages } = toModelMessages(prepared);
+    if (prepared.memoryIncluded && memory) recordSectionUsage(db, memory);
     const activeModel = createLanguageModel(model);
-    // 界面圆环用：最后一次模型请求的上下文占用，不是累计用量（累计用量仍由 settleAnswer 校准）。
+    const isQuestion = payload.kind === 'question';
+    const outputTokens = isQuestion ? configured.outputTokens : configured.explainOutputTokens;
     const budgets = createContextBudgetReporter(model.contextWindowTokens);
-    const pageImages = payload.kind === 'question' && model.imageInput && toolCalls && payload.supportsPageImages
+    const pageImages = isQuestion && model.imageInput && toolCalls && payload.supportsPageImages
       && (settings.chat.imagesBefore > 0 || settings.chat.imagesAfter > 0)
       ? pageImageRegistry.createTurn(payload.requestId, signal) : undefined;
-
-    const failTurn = (cause: unknown): Response => {
-      console.warn('[CHAT] model request failed before output:', cause);
-      finishChatMessage(db, answerMessageId, { text: '', status: clientAbort.signal.aborted ? 'stopped' : 'failed' });
-      pageImages?.dispose();
-      outgoing?.off('close', onClose);
-      return fail(MODEL_FAILURE, 503);
-    };
-
-    if (payload.kind === 'explain') {
-      let first;
-      try {
-        first = streamText({
-          model: activeModel,
-          system,
-          messages,
-          maxOutputTokens: configured.explainOutputTokens,
-          maxRetries: 0,
-          abortSignal: signal,
-          prepareStep: ({ messages: stepMessages }) => {
-            budgets.prompt(system, stepMessages);
-            return {};
-          },
-          onStepEnd: step => budgets.step(step.usage, step.content.filter(part => part.type !== 'tool-result'), step.request.body),
-          ...modelRequestOptions(model),
-        });
-      } catch (cause) {
-        return failTurn(cause);
-      }
-      const stream = createUIMessageStream({
-        execute: async ({ writer }) => {
-          budgets.attach(writer);
-          budgets.initial(prepared.estimatedTokens);
-          const totals: AnswerTotals = { text: '', promptTokens: 0, completionTokens: 0, reason: 'error' };
-          try {
-            let result = first;
-            for (let attempt = 0; ; attempt += 1) {
-              // Explanations show no thinking; only chat answers keep the model's reasoning.
-              writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE, sendReasoning: false }));
-              await addAttempt(totals, result);
-              if (totals.reason !== 'length' || attempt >= outputContinuations()) break;
-              const next = await continuationPrompt(db, contextOptions, totals.text);
-              if (!next) break;
-              result = streamText({
-                model: activeModel,
-                system: next.system,
-                messages: next.messages,
-                maxOutputTokens: configured.explainOutputTokens,
-                maxRetries: 0,
-                abortSignal: signal,
-                prepareStep: ({ messages: stepMessages }) => {
-                  budgets.prompt(next.system, stepMessages);
-                  return {};
-                },
-                onStepEnd: step => budgets.step(step.usage, step.content.filter(part => part.type !== 'tool-result'), step.request.body),
-                ...modelRequestOptions(model),
-              });
-            }
-          } finally {
-            await settleAnswer(db, turn, model.modelId, prepared, totals, clientAbort);
-          }
-        },
-        onError: () => MODEL_FAILURE,
+    const tools = isQuestion && toolCalls ? questionTools() : undefined;
+    function questionTools() {
+      const toolState: ReadPagesState = {
+        referencePage: payload.pageNumber,
+        pagesBefore: settings.chat.pagesBefore,
+        pagesAfter: settings.chat.pagesAfter,
+        totalPages: payload.totalPages,
+        pages: prepared.pageLibrary,
+        budgetTokens: readPagesBudget(prepared),
+        images: pageImages ? { before: settings.chat.imagesBefore, after: settings.chat.imagesAfter, turn: pageImages } : undefined,
+      };
+      const memoryTools = createMemoryTools({
+        db, callId: payload.requestId, chatSessionId: payload.sessionId, personalization: settings.capabilities.personalization,
       });
-      return createUIMessageStreamResponse({
-        stream,
-        consumeSseStream: ({ stream: sse }) => consumeStream({ stream: sse, abortSignal: clientAbort.signal }),
-        headers: STREAM_HEADERS,
-      });
-    }
-
-    const toolState: ReadPagesState = {
-      referencePage: payload.pageNumber,
-      pagesBefore: settings.chat.pagesBefore,
-      pagesAfter: settings.chat.pagesAfter,
-      totalPages: payload.totalPages,
-      pages: prepared.pageLibrary,
-      budgetTokens: readPagesBudget(prepared),
-      images: pageImages ? { before: settings.chat.imagesBefore, after: settings.chat.imagesAfter, turn: pageImages } : undefined,
-    };
-    const memoryTools = createMemoryTools({ db, callId: payload.requestId, chatSessionId: payload.sessionId });
-    const tools = toolCalls
-      ? {
+      return {
         read_pages: createReadPagesTool(toolState, language),
         ...(settings.capabilities.memory
           ? {
@@ -341,65 +236,73 @@ export function registerChatRoutes(app: Hono<AppBindings>, context: AppContext):
         ...(searchOffered
           ? { web_search: createWebSearchTool(settings.search, signal, language) }
           : {}),
-      }
-      : undefined;
-    let first;
-    try {
-      first = streamText({
-        model: activeModel,
-        system,
-        messages,
-        maxOutputTokens: configured.outputTokens,
-        maxRetries: 0,
-        abortSignal: signal,
-        prepareStep: ({ messages: stepMessages, stepNumber }) => {
-          const nextMessages = stepNumber > 0 && pageImages ? pageImages.withImages(stepMessages) : stepMessages;
-          budgets.prompt(system, nextMessages);
-          // 中间轮仍可读页和调用其他工具；最后一轮只用已有结果回答。
-          if (stepNumber + 1 >= maxAgentRounds) return { activeTools: [], messages: nextMessages };
-          return { messages: nextMessages };
-        },
-        onStepEnd: step => budgets.step(step.usage, step.content.filter(part => part.type !== 'tool-result'), step.request.body),
-        ...(tools ? { tools, stopWhen: isStepCount(maxAgentRounds) } : {}),
-        ...modelRequestOptions(model),
-      });
-    } catch (cause) {
-      return failTurn(cause);
+      };
     }
     const stream = createUIMessageStream({
       execute: async ({ writer }) => {
-        pageImages?.attach(writer);
-        budgets.attach(writer);
-        budgets.initial(prepared.estimatedTokens);
-        const totals: AnswerTotals = { text: '', promptTokens: 0, completionTokens: 0, reason: 'error' };
+        let text = '';
+        let status: ChatMessageStatus = 'failed';
+        let lastStep: { usage: ContextBudgetUsage; body: unknown } | undefined;
         try {
-          let result = first;
-          for (let attempt = 0; ; attempt += 1) {
-            writer.merge(result.toUIMessageStream({ onError: () => MODEL_FAILURE, sendReasoning: true }));
-            await addAttempt(totals, result);
-            if (totals.reason !== 'length' || attempt >= outputContinuations()) break;
-            const next = await continuationPrompt(db, contextOptions, totals.text);
-            if (!next) break;
-            // 续写不再提供工具：模型接着把回答写完。
-            result = streamText({
-              model: activeModel,
-              system: next.system,
-              messages: next.messages,
-              maxOutputTokens: configured.outputTokens,
-              maxRetries: 0,
-              abortSignal: signal,
-              prepareStep: ({ messages: stepMessages }) => {
-                budgets.prompt(next.system, stepMessages);
-                return {};
+          // Only one start and one terminal finish belong to the answer, regardless of how
+          // many model requests it takes. Consume serially so a slow reader never sees interleaving.
+          writer.write({ type: 'start' });
+          pageImages?.attach(writer);
+          budgets.attach(writer);
+          budgets.initial(prepared.estimatedTokens);
+          const limit = outputContinuations();
+          let prompt = toModelMessages(prepared);
+          for (let attempt = 0; ; attempt++) {
+            signal.throwIfAborted();
+            const { system, messages } = prompt;
+            const result = streamText({
+              model: activeModel, system, messages, maxOutputTokens: outputTokens, maxRetries: 0, abortSignal: signal,
+              // The SDK omits the wire body by default. Only its estimate and fingerprint are persisted.
+              include: { requestBody: true },
+              ...(attempt === 0 && tools ? { tools, stopWhen: isStepCount(maxAgentRounds) } : {}),
+              prepareStep: ({ messages: stepMessages, stepNumber }) => {
+                const next = stepNumber > 0 && pageImages ? pageImages.withImages(stepMessages) : stepMessages;
+                budgets.prompt(system, next);
+                return stepNumber + 1 >= maxAgentRounds ? { activeTools: [], messages: next } : { messages: next };
               },
-              onStepEnd: step => budgets.step(step.usage, step.content.filter(part => part.type !== 'tool-result'), step.request.body),
+              onStepEnd: step => {
+                lastStep = { usage: step.usage, body: step.request.body };
+                budgets.step(step.usage, step.content.filter(part => part.type !== 'tool-result'), step.request.body);
+              },
               ...modelRequestOptions(model),
             });
+            let finish: Extract<UIMessageChunk, { type: 'finish' }> | undefined;
+            for await (const part of result.toUIMessageStream({ sendStart: false, sendReasoning: isQuestion, onError: () => MODEL_FAILURE })) {
+              if (part.type === 'finish') { finish = part; continue; }
+              // The SDK rejects result.text on abort. Persist precisely the deltas already forwarded.
+              if (part.type === 'text-delta') text += part.delta;
+              writer.write(part);
+              if (part.type === 'abort' || part.type === 'error') return;
+            }
+            if (!finish) throw new Error(MODEL_FAILURE);
+            if (finish.finishReason === 'length' && attempt < limit) {
+              const next = await continuationPrompt(contextOptions, text, outputTokens);
+              if (next) { prompt = next; continue; }
+            }
+            status = finish.finishReason === 'stop' ? 'done' : finish.finishReason === 'length' ? 'stopped' : 'failed';
+            writer.write(finish);
+            break;
           }
         } finally {
           pageImages?.dispose();
           outgoing?.off('close', onClose);
-          await settleAnswer(db, turn, model.modelId, prepared, totals, clientAbort);
+          if (clientAbort.signal.aborted && status !== 'done') status = 'stopped';
+          finishChatMessage(db, answerMessageId, { text, status });
+          if (lastStep && status === 'done') {
+            try {
+              const sample = promptSample(lastStep.usage, lastStep.body);
+              if (sample) recordProviderUsage(db, payload.sessionId, payload.conversationId, {
+                ...sample, modelName: model.modelId, throughMessageId: userMessageId,
+              });
+            } catch (cause) {
+              console.warn('[CHAT] 用量校准失败：', cause);
+            }
+          }
         }
       },
       onError: () => MODEL_FAILURE,

@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSession, newSessionInput } from '@/server/learning/store';
 import { profileUserId } from '@/server/memory/namespaces';
-import { insertAudit, saveMemoryChunk, upsertProfileFact } from '@/server/memory/repository';
+import { renderMemorySection } from '@/server/memory/inject';
+import {
+  getProfileFactRow, insertAudit, listMemoryChunks, listProfileFacts, rememberProfileFact,
+  saveMemoryChunk, upsertProfileFact,
+} from '@/server/memory/repository';
 import { createTestServer, pdfBytes, type TestServer } from './helpers';
 
 let server: TestServer;
@@ -123,6 +127,84 @@ describe('profile slot management', () => {
     expect(await missing.json()).toEqual({ ok: false, error: '画像条目不存在。' });
   });
 
+  it('keeps a disabled preference out of replies until an explicit restore, even across repeated writes', async () => {
+    const input = {
+      userId: ROOT, factType: 'language_preference', content: '使用中文进行教学和交流',
+      confidence: 0.9, sourceMemoryOutputIds: ['first'],
+    };
+    const { id } = upsertProfileFact(server.db, input);
+    expect((await patch(id, { status: 'outdated' })).status).toBe(200);
+    upsertProfileFact(server.db, { ...input, sourceMemoryOutputIds: ['second'] });
+    upsertProfileFact(server.db, { ...input, content: '偏好中文讲解', status: 'conflicted' });
+    expect(rememberProfileFact(server.db, ROOT, { factType: input.factType, content: input.content }))
+      .toMatchObject({ skipped: true, reason: 'profile_slot_disabled' });
+    expect(listProfileFacts(server.db, ROOT)).toEqual([expect.objectContaining({
+      id, content: input.content, status: 'outdated', user_disabled: 1, injectable: 0,
+    })]);
+    expect(renderMemorySection(server.db, { query: '讲解', personalizationEnabled: true }).text).toBe('');
+    expect((await patch(id, { status: 'active' })).status).toBe(200);
+    expect(getProfileFactRow(server.db, ROOT, id)).toMatchObject({ status: 'active', user_disabled: 0, injectable: 1 });
+    expect(renderMemorySection(server.db, { query: '讲解', personalizationEnabled: true }).text).toContain(input.content);
+  });
+
+  it('distinguishes automatic expiry, explicit pause and deletion of a slot', async () => {
+    const input = {
+      userId: ROOT, factType: 'language_preference', content: '请用中文讲解', sourceMemoryOutputIds: ['a'],
+    };
+    const expired = upsertProfileFact(server.db, { ...input, status: 'outdated', injectable: false });
+    expect(upsertProfileFact(server.db, { ...input, sourceMemoryOutputIds: ['b'] }))
+      .toMatchObject({ id: expired.id, status: 'active', injectable: 1, user_disabled: 0 });
+    expect((await patch(expired.id, { status: 'outdated' })).status).toBe(200);
+    const different = { ...input, content: '请用英文讲解', sourceMemoryOutputIds: ['c'] };
+    upsertProfileFact(server.db, different);
+    expect(listProfileFacts(server.db, ROOT)).toEqual([expect.objectContaining({
+      id: expired.id, status: 'outdated', user_disabled: 1, content: input.content,
+    })]);
+    expect((await patch(expired.id, { status: 'deleted' })).status).toBe(200);
+    expect(upsertProfileFact(server.db, different)).toMatchObject({ status: 'active', content: different.content });
+    expect(getProfileFactRow(server.db, ROOT, expired.id).status).toBe('deleted');
+  });
+
+  it('detaches an edited value from its old support and protects it against replay and cross-slot demotion', async () => {
+    const old = upsertProfileFact(server.db, {
+      userId: ROOT, factType: 'learning_goal', content: '期末考试（数学）', confidence: 0.9,
+      sourceMemoryOutputIds: ['original'], structuredPayload: { goal: '数学' },
+    });
+    expect((await patch(old.id, { value: '期末考试（物理）' })).status).toBe(200);
+    for (const factType of ['learning_goal', 'target_exam']) {
+      upsertProfileFact(server.db, { userId: ROOT, factType, content: old.content, sourceMemoryOutputIds: ['replay'] });
+    }
+    const edited = getProfileFactRow(server.db, ROOT, old.id);
+    expect(edited).toMatchObject({
+      content: '期末考试（物理）', status: 'active', memory_pipeline_managed: 0,
+      source_memory_output_ids: ['original'], active_source_memory_output_ids: [],
+    });
+    expect(edited.structured_payload).not.toHaveProperty('goal');
+    const visible = renderMemorySection(server.db, { query: '期末考试', personalizationEnabled: true }).text;
+    expect(visible).toContain('期末考试（物理）');
+    expect(visible).not.toContain(old.content);
+    const response = await server.app.request(`/api/profile/profile-slots/${old.id}/evidence`);
+    const { data } = await response.json() as { data: { evidence: { kind: string }[] } };
+    expect(data.evidence.filter(item => item.kind === 'memory_output')).toEqual([]);
+  });
+
+  it('rolls back exact parenthesized content without losing the oldest unrelated entry in a full history', async () => {
+    const id = insertSlotRow('goal.learning', 'learning_goal', '最早目标');
+    for (const value of ['中间目标', '期末考试（数学）', '期末考试（物理）']) {
+      expect((await patch(id, { value })).status).toBe(200);
+    }
+    expect((await restore(id, { index: 0 })).status).toBe(200);
+    const current = getProfileFactRow(server.db, ROOT, id);
+    expect(current.content).toBe('期末考试（数学）');
+    expect(current.structured_payload.superseded).toEqual([
+      expect.objectContaining({ content: '期末考试（物理）' }),
+      expect.objectContaining({ content: '中间目标' }),
+      expect.objectContaining({ content: '最早目标' }),
+    ]);
+    expect((await restore(id, { index: 2 })).status).toBe(200);
+    expect(getProfileFactRow(server.db, ROOT, id).content).toBe('最早目标');
+  });
+
   it('restores a historical value and consumes the chain entry', async () => {
     const factId = insertSlotRow('goal.learning', 'learning_goal', '当前目标', 'outdated');
     server.db.run('UPDATE profile_facts SET structured_payload = ? WHERE id = ?', [
@@ -175,6 +257,54 @@ describe('evidence and chunks', () => {
     expect(((await deleted.json() as { data: Record<string, unknown> }).data)).toMatchObject({
       removed: `event:chat_message:${messageId}`, evidence_count: 0,
     });
+  });
+
+  it('withdraws the replacement when its last live output is unlinked, regardless of old evidence', async () => {
+    const { id } = upsertProfileFact(server.db, {
+      userId: ROOT, factType: 'language_preference', content: '请用中文讲解', sourceMemoryOutputIds: ['a'],
+    });
+    upsertProfileFact(server.db, {
+      userId: ROOT, factType: 'language_preference', content: '请用英文讲解', sourceMemoryOutputIds: ['b'],
+    });
+    const response = await server.app.request(`/api/profile/profile-slots/${id}/evidence`, {
+      method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ref: 'memory_output:b' }),
+    });
+    expect(await response.json()).toMatchObject({ ok: true, data: { status: 'outdated' } });
+    expect(getProfileFactRow(server.db, ROOT, id)).toMatchObject({
+      source_memory_output_ids: ['a'], active_source_memory_output_ids: [], injectable: 0,
+    });
+    const render = () => renderMemorySection(server.db, { query: '讲解', personalizationEnabled: true }).text;
+    expect(render()).toBe('');
+    expect((await patch(id, { status: 'active' })).status).toBe(200);
+    expect(render()).toContain('请用英文讲解');
+    expect(getProfileFactRow(server.db, ROOT, id).memory_pipeline_managed).toBe(0);
+  });
+
+  it('preserves parenthesized subjects, course origins and repeated same-course evidence independently', () => {
+    const save = (course: string, summary: string, call: string) => saveMemoryChunk(server.db, ROOT, {
+      summary, tags: [course], sourceEventIds: [`tool_call:${call}`],
+      rawRef: { source: 'chat_tool', chat_session_id: course, call_id: call },
+    });
+    save('a', '复习第三章（数学）', 'a1');
+    save('b', '复习第三章（物理）', 'b1');
+    save('a', '复习第三章（物理）', 'a2');
+    save('a', ' 复习第三章（数学） ', 'a3');
+    const chunks = listMemoryChunks(server.db, ROOT);
+    expect(chunks).toHaveLength(3);
+    expect(chunks).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        summary: '复习第三章（数学）', tags: ['a'], source_event_ids: ['tool_call:a1', 'tool_call:a3'],
+        raw_ref: expect.objectContaining({ chat_session_id: 'a', call_id: 'a1' }),
+      }),
+      expect.objectContaining({
+        summary: '复习第三章（物理）', tags: ['a'], source_event_ids: ['tool_call:a2'],
+        raw_ref: expect.objectContaining({ chat_session_id: 'a', call_id: 'a2' }),
+      }),
+      expect.objectContaining({
+        summary: '复习第三章（物理）', tags: ['b'], source_event_ids: ['tool_call:b1'],
+        raw_ref: expect.objectContaining({ chat_session_id: 'b', call_id: 'b1' }),
+      }),
+    ]));
   });
 
   it('deletes a memory chunk and 404s a missing one', async () => {

@@ -209,19 +209,89 @@ describe('POST /api/chat', () => {
     const streamed = await response.text();
     expect(streamed).toContain('前半段。');
     expect(streamed).toContain('后半段。');
+    expect(streamed.match(/"type":"start"/g)).toHaveLength(1);
+    expect(streamed.match(/"type":"finish"/g)).toHaveLength(1);
+    expect(streamed).not.toContain('"finishReason":"length"');
     await vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({
       role: 'assistant', status: 'done', text: '前半段。后半段。',
     }));
+  });
+
+  it('keeps the partial answer when the compactor itself is truncated', async () => {
+    stub = await startModelStub((_body, index, res) => {
+      writeSse(res, [textChunk(index === 0 ? '先保留这段' : '压缩并未完成'), chunk({}, 'length'), DONE]);
+    });
+    await configure(stub.url, { toolCalls: false });
+    const history = [1, 2, 3, 4].flatMap(round => ['user', 'assistant'].map((role, offset) => ({
+      id: `h${round}${role}`, documentId, sequence: (round - 1) * 2 + offset, role,
+      pageNumber: 1, kind: 'question', content: `第${round}轮`, status: 'completed', requestId: `turn-${round}`,
+    })));
+    const streamed = await (await chat(payload({ history }))).text();
+    expect(stub.requests).toHaveLength(2);
+    expect(JSON.stringify(requestBody(1).messages)).toContain(CHAT_CONTEXT_COMPACTION_SYSTEM);
+    expect(streamed).toContain('"finishReason":"length"');
+    expect(streamed).not.toContain('压缩并未完成');
+    expect(chatMessages().at(-1)).toMatchObject({ text: '先保留这段', status: 'stopped' });
+    expect(server.db.get('SELECT 1 FROM context_checkpoints WHERE covered_through_message_id IS NOT NULL')).toBeUndefined();
   });
 
   it('stops after the continuation budget when every attempt is cut off again', async () => {
     stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('又一段。'), chunk({}, 'length'), DONE]));
     await configure(stub.url);
     const response = await chat(payload({ kind: 'question', input: '本页是什么？' }));
-    await response.text();
+    const streamed = await response.text();
+    expect(streamed.match(/"type":"finish"/g)).toHaveLength(1);
+    expect(streamed).toContain('"finishReason":"length"');
     // 首次请求 + 默认两次续写后放弃：正文保留，状态按截断记为 stopped。
     expect(stub.requests).toHaveLength(3);
     await vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({ role: 'assistant', status: 'stopped', text: '又一段。又一段。又一段。' }));
+  });
+
+  it('does not send a continuation that no longer fits after adding the partial answer', async () => {
+    const long = '段'.repeat(2500);
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk(long), chunk({}, 'length'), DONE]));
+    await configure(stub.url, { contextWindowTokens: 8192, imageInput: false, toolCalls: false });
+    const streamed = await (await chat(payload({ nearbyPages: [] }))).text();
+    expect(streamed).toContain('"finishReason":"length"');
+    expect(stub.requests).toHaveLength(1);
+    expect(chatMessages().at(-1)).toMatchObject({ status: 'stopped', text: long });
+  });
+
+  it.each([{ prompt_tokens: 100 }, { completion_tokens: 12 }])('labels partial OpenAI-compatible usage as estimated: %o', async usage => {
+    const partial = `data: ${JSON.stringify({ id: 'usage', object: 'chat.completion.chunk', created: 1, model: 'test-model', choices: [], usage })}\n\n`;
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('保留正文'), chunk({}, 'stop'), partial, DONE]));
+    await configure(stub.url, { model: 'Qwen/Qwen2.5-7B-Instruct' });
+    const streamed = await (await chat(payload())).text();
+    const measured = emittedBudgets(streamed).at(-1)!.data;
+    expect(measured.estimated).toBe(true);
+    expect(measured.usedTokens).toBeGreaterThan(usage.prompt_tokens ?? usage.completion_tokens!);
+    expect(requestBody(0).model).toBe('Qwen/Qwen2.5-7B-Instruct');
+  });
+
+  it('stops an upstream compaction without committing a checkpoint or dispatching an answer', async () => {
+    const arrived = Promise.withResolvers<void>();
+    let disconnected = false;
+    stub = await startModelStub((_body, _index, res) => {
+      res.on('close', () => { disconnected = true; });
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(textChunk('not a complete summary'));
+      arrived.resolve();
+    });
+    await configure(stub.url, { imageInput: false });
+    const history = [1, 2, 3, 4, 5].flatMap(round => ['user', 'assistant'].map((role, offset) => ({
+      id: `h${round}${role}`, documentId, sequence: (round - 1) * 2 + offset, role,
+      pageNumber: 1, kind: 'question', content: '知识'.repeat(450), status: 'completed', requestId: `r-${round}`,
+    })));
+    const abort = new AbortController();
+    const response = chat(payload({ history }), { signal: abort.signal });
+    await arrived.promise;
+    abort.abort();
+    expect((await response).status).toBe(503);
+    await vi.waitFor(() => expect(disconnected).toBe(true));
+    expect(JSON.stringify(requestBody(0).messages)).toContain(CHAT_CONTEXT_COMPACTION_SYSTEM);
+    expect(stub.requests).toHaveLength(1);
+    expect(chatMessages().at(-1)).toMatchObject({ status: 'stopped' });
+    expect(server.db.get('SELECT checkpoint_text FROM context_checkpoints WHERE covered_through_message_id IS NOT NULL')).toBeUndefined();
   });
 
   it('streams a context budget estimated from the prepared prompt when the provider reports no usage', async () => {
@@ -272,6 +342,9 @@ describe('POST /api/chat', () => {
     expect(budgets.at(-1)).toEqual({ usedTokens: 270, contextWindow: DEFAULT_MODEL.contextWindowTokens, estimated: false });
     expect(budgets.some(item => item.usedTokens === 380)).toBe(false);
     expect(budgets.every(item => Number.isInteger(item.usedTokens) && item.usedTokens > 0)).toBe(true);
+    const sample = server.db.get('SELECT last_prompt_reported_tokens, last_prompt_estimated_tokens FROM context_checkpoints WHERE conversation_id = ?', [sessionId]);
+    expect(sample?.last_prompt_reported_tokens).toBe(250);
+    expect(Number(sample?.last_prompt_estimated_tokens)).toBeGreaterThan(8192);
     expect(stub.requests).toHaveLength(2);
   });
 
@@ -293,6 +366,8 @@ describe('POST /api/chat', () => {
     expect(budgets.some(item => item.usedTokens === 550)).toBe(true);
     expect(budgets.at(-1)).toEqual({ usedTokens: 340, contextWindow: DEFAULT_MODEL.contextWindowTokens, estimated: false });
     expect(budgets.some(item => item.usedTokens === 890)).toBe(false);
+    expect(server.db.get('SELECT last_prompt_reported_tokens FROM context_checkpoints WHERE conversation_id = ?', [sessionId]))
+      .toEqual({ last_prompt_reported_tokens: 300 });
   });
 
   it('keeps the last known context budget when the client stops the answer', async () => {
@@ -489,11 +564,13 @@ describe('POST /api/chat', () => {
     expect(await (await chat(payload())).text()).toContain('好');
     const writeOnly = (requestBody(stub.requests.length - 1).tools ?? []).map(tool => tool.function.name).sort();
     expect(writeOnly).toEqual(['memory_forget', 'memory_save', 'memory_update', 'profile_forget', 'profile_remember', 'read_pages']);
+    expect(JSON.stringify(requestBody(0))).not.toMatch(/memory_recall|profile_recall/);
 
     setCapabilities(false, true);
     expect(await (await chat(payload())).text()).toContain('好');
     const recallOnly = (requestBody(stub.requests.length - 1).tools ?? []).map(tool => tool.function.name).sort();
     expect(recallOnly).toEqual(['memory_recall', 'profile_recall', 'read_pages']);
+    expect(JSON.stringify(requestBody(1))).not.toMatch(/memory_save|memory_forget|memory_update|profile_remember|profile_forget/);
 
     setCapabilities(false, false);
     expect(await (await chat(payload())).text()).toContain('好');
@@ -554,6 +631,18 @@ describe('POST /api/chat', () => {
     expect(requestBody(calls + 1).tools).toBeUndefined();
   });
 
+  it('does not credit memory that was omitted to fit the current question', async () => {
+    stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('好'), chunk({}, 'stop'), DONE]));
+    await configure(stub.url, { toolCalls: false, imageInput: false, contextWindowTokens: 8192 });
+    server.settings.patch({ capabilities: { personalization: true } });
+    const fact = upsertProfileFact(server.db, { userId: 'nw-user-1', factType: 'language_preference', content: '用中文讲解', confidence: 0.9 });
+    const query = '讲解'.repeat(520);
+    const request = payload({ input: query, nearbyPages: [], currentPage: { text: '标题', pageNumber: 2 } });
+    expect(await (await chat(request)).text()).toContain('好');
+    expect(textOf(lastUserParts(requestBody(0)))).not.toContain('## 用户画像');
+    expect(server.db.get('SELECT usage_count FROM profile_facts WHERE id = ?', [fact.id])).toEqual({ usage_count: 0 });
+  });
+
   it('injects the memory section into the user message and records a learning event', async () => {
     stub = await startModelStub((_body, _index, res) => writeSse(res, [textChunk('好'), chunk({}, 'stop'), DONE]));
     server.settings.patch({
@@ -574,6 +663,7 @@ describe('POST /api/chat', () => {
       : (lastMessage?.content as Array<{ type: string; text?: string }> ?? []).map(part => part.text ?? '').join('\n');
     expect(userText).toContain('## 用户画像');
     expect(userText).toContain('使用中文讲解');
+    expect(server.db.get('SELECT usage_count FROM profile_facts')).toEqual({ usage_count: 1 });
     expect(userText).toContain('第五章重点是抽样定理');
     expect(server.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM memory_learning_events')?.count).toBe(1);
     // Explanations are not learning events.
@@ -632,7 +722,7 @@ describe('POST /api/chat', () => {
     expect(received).toContain('部分回答');
     abort.abort();
     await reader.cancel().catch(() => undefined);
-    await vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({ role: 'assistant', status: 'stopped' }));
+    await vi.waitFor(() => expect(chatMessages().at(-1)).toMatchObject({ role: 'assistant', status: 'stopped', text: '部分回答' }));
     await vi.waitFor(() => expect(upstreamClosed).toBe(true));
   });
 

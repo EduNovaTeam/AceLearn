@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { appendChatMessage } from '@/server/chat/store';
 import { saveAttachment } from '@/server/learning/attachments';
+import { relinkDocument } from '@/server/learning/store';
 import { createTestServer, documentFile, pdfBytes, type TestServer } from './helpers';
 
 let server: TestServer;
@@ -43,6 +44,12 @@ function putMessages(sessionId: unknown, messages: unknown[]) {
   return server.app.request(`/api/learning/sessions/${String(sessionId)}/messages`, {
     method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages }),
   });
+}
+
+async function search(q: string) {
+  const response = await server.app.request(`/api/learning/sessions/search?q=${encodeURIComponent(q)}`);
+  expect(response.status).toBe(200);
+  return (await response.json() as { rows: Array<Record<string, unknown>> }).rows;
 }
 
 function newConversation(sessionId: unknown, id: unknown = randomUUID()) {
@@ -155,6 +162,66 @@ describe('learning storage routes', () => {
     }
   });
 
+  it('never deletes the file picked when a missing managed copy has been restored in place', async () => {
+    const { meta } = await upload();
+    const copy = documentFile(server.dataDir, meta.id);
+    rmSync(copy);
+    expect((await opened(meta.id)).workspace.fileMissing).toBe(true);
+    const restored = pdfBytes('restored');
+    writeFileSync(copy, restored);
+    const selected = process.platform === 'win32' ? copy : join(server.dataDir, 'linked.pdf');
+    if (selected !== copy) symlinkSync(copy, selected);
+    const result = await server.app.request(`/api/learning/sessions/${meta.id}/file`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ filePath: selected }),
+    });
+    expect(result.status).toBe(200);
+    expect((await opened(meta.id)).workspace).toMatchObject({ filePath: selected, fileMissing: false, fileSize: restored.length });
+    expect((await server.app.request(`/api/learning/sessions/${meta.id}`, { method: 'DELETE' })).status).toBe(200);
+    expect(readFileSync(selected)).toEqual(Buffer.from(restored));
+  });
+
+  it('rolls back replacement bytes on failed commit and can relink a missing copy afterward', async () => {
+    const { meta } = await upload();
+    const copy = documentFile(server.dataDir, meta.id);
+    const directory = join(server.dataDir, 'documents');
+    const original = readdirSync(directory);
+    const replacement = pdfBytes('replacement');
+    server.db.exec(`
+      CREATE TABLE relink_guard (parent TEXT REFERENCES sessions(id) DEFERRABLE INITIALLY DEFERRED);
+      CREATE TRIGGER reject_relink AFTER UPDATE OF file_path ON sessions
+      BEGIN INSERT INTO relink_guard VALUES ('absent'); END;`);
+    for (const missing of [false, true]) {
+      if (missing) rmSync(copy);
+      expect(() => relinkDocument(server.db, server.dataDir, meta.id, { content: replacement })).toThrow(/FOREIGN KEY/i);
+      expect(readdirSync(directory)).toEqual(missing ? [] : original);
+      expect((await opened(meta.id)).workspace).toMatchObject({ fileMissing: missing, fileSize: pdfBytes().length });
+      if (!missing) expect(readFileSync(copy)).toEqual(Buffer.from(pdfBytes()));
+    }
+    server.db.exec('DROP TRIGGER reject_relink');
+    const form = new FormData();
+    form.set('file', new Blob([replacement as Uint8Array<ArrayBuffer>]), '补选.pdf');
+    const response = await server.app.request(`/api/learning/sessions/${meta.id}/file`, { method: 'PUT', body: form });
+    expect(response.status).toBe(200);
+    expect((await opened(meta.id)).workspace).toMatchObject({ filePath: null, fileMissing: false, fileSize: replacement.length });
+    expect(readFileSync(copy)).toEqual(Buffer.from(replacement));
+  });
+
+  it('leaves another session’s linked courseware untouched when the copy owner closes', async () => {
+    const { meta } = await upload();
+    const copy = documentFile(server.dataDir, meta.id);
+    const path = process.platform === 'win32' ? copy : join(server.dataDir, 'alias.pdf');
+    if (path !== copy) symlinkSync(copy, path);
+    const other = { ...meta, id: randomUUID(), documentId: randomUUID() };
+    const created = await server.app.request('/api/learning/sessions', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: other, filePath: path }),
+    });
+    expect(created.status).toBe(200);
+    expect(() => relinkDocument(server.db, server.dataDir, meta.id, { content: pdfBytes('different') })).toThrow('课件路径无效。');
+    expect((await server.app.request(`/api/learning/sessions/${meta.id}`, { method: 'DELETE' })).status).toBe(200);
+    expect((await opened(other.id)).workspace).toMatchObject({ filePath: path, fileMissing: false });
+    expect(readFileSync(copy)).toEqual(Buffer.from(pdfBytes()));
+  });
+
   it('opens Markdown files by path and serves the images next to them', async () => {
     const root = mkdtempSync(join(tmpdir(), 'deckrush-markdown-'));
     const folder = join(root, 'course');
@@ -250,6 +317,22 @@ describe('learning storage routes', () => {
     ]);
   });
 
+  it('round-trips long DOM ranges independently of quote text and rejects unsafe offsets atomically', async () => {
+    const { meta } = await upload();
+    const quote = { id: 'long', text: '末段', kind: 'page', page: 1, start: 250_000, length: 300_000 };
+    const edge = { ...quote, id: 'edge', start: Number.MAX_SAFE_INTEGER, length: 0 };
+    const question = message(meta, { quotes: [quote, edge] });
+    expect((await putMessages(meta.id, [question])).status).toBe(200);
+    for (const field of ['start', 'length']) {
+      for (const invalid of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        const rejected = message(meta, { quotes: [{ ...quote, [field]: invalid }] });
+        expect((await putMessages(meta.id, [message(meta, { sequence: 1 }), rejected])).status).toBe(400);
+      }
+    }
+    expect((await putMessages(meta.id, [message(meta, { quotes: [{ ...quote, text: 'x'.repeat(601) }] })])).status).toBe(400);
+    expect((await opened(meta.id)).messages).toEqual([question]);
+  });
+
   it('saves the reading position within the courseware and rejects foreign documents or pages out of range', async () => {
     const { meta } = await upload();
     const put = (body: unknown) => server.app.request(`/api/learning/sessions/${meta.id}/position`, {
@@ -294,19 +377,29 @@ describe('learning storage routes', () => {
   it('searches session names, courseware names and message text literally', async () => {
     const { meta: signals } = await upload({ title: '信号学习', fileName: 'signals.pdf' });
     const { meta: other } = await upload({ title: '其他', fileName: 'other.pdf' });
-    const put = (sessionId: string, messages: unknown[]) => server.app.request(`/api/learning/sessions/${sessionId}/messages`, {
-      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages }),
-    });
-    await put(String(other.id), [
+    expect((await putMessages(other.id, [
       message(other, { content: '傅里叶变换把信号分解为 100% 的正弦分量' }),
       message(other, { sequence: 1, kind: 'explain', content: '讲解' }),
-    ]);
-    const search = async (q: string) => (await (await server.app.request(`/api/learning/sessions/search?q=${encodeURIComponent(q)}`)).json() as { rows: Array<Record<string, unknown>> }).rows;
+    ])).status).toBe(200);
+    server.db.run('UPDATE sessions SET updated_at = CASE WHEN id = ? THEN 2 ELSE 1 END', [other.id]);
     expect((await search('信号')).map(row => [row['id'], row['matchKind']])).toEqual([[other.id, 'message'], [signals.id, 'title']]);
     expect(await search('SIGNALS')).toMatchObject([{ id: signals.id, matchKind: 'file', snippet: 'signals.pdf' }]);
     expect(await search('100%')).toMatchObject([{ id: other.id, matchKind: 'message', snippet: '傅里叶变换把信号分解为 100% 的正弦分量', messageCount: 1 }]);
     expect(await search('0%的')).toEqual([]);
-    expect(await search('')).toHaveLength(2);
+    expect((await search('')).map(row => row['id'])).toEqual([other.id, signals.id]);
+    server.db.run('UPDATE sessions SET updated_at = 3');
+    expect((await search('信号')).map(row => row['id'])).toEqual([other.id, signals.id].sort());
+  });
+
+  it('matches the entire literal query and keeps the full match in the search snippet', async () => {
+    const prefix = 'a'.repeat(200);
+    const query = `${prefix}  %_\\尾`;
+    const { meta: match } = await upload();
+    const { meta: different } = await upload();
+    expect((await putMessages(match.id, [message(match, { content: `前言\n${query}\n后记` })])).status).toBe(200);
+    expect((await putMessages(different.id, [message(different, { content: `${prefix}  %_\\首` })])).status).toBe(200);
+    expect(await search(query)).toMatchObject([{ id: match.id, matchKind: 'message', snippet: `前言 ${query} 后记` }]);
+    expect(await search(`${query}外`)).toEqual([]);
   });
 
   it('round-trips reasoning text on UI messages', async () => {
@@ -362,15 +455,18 @@ describe('learning storage routes', () => {
   it('deleting a session removes its courseware, messages and model context', async () => {
     const { meta: kept } = await upload();
     const { meta: removed } = await upload();
-    for (const meta of [kept, removed]) {
-      appendChatMessage(server.db, { sessionId: String(meta.id), conversationId: String(meta.id), role: 'user', text: '问题' });
+    const keptMessage = message(kept);
+    for (const [meta, question] of [[kept, keptMessage], [removed, message(removed)]] as const) {
+      expect((await putMessages(meta.id, [question])).status).toBe(200);
+      appendChatMessage(server.db, { sessionId: meta.id, conversationId: meta.id, role: 'user', text: question.content });
+      expect((await opened(meta.id)).messages).toEqual([question]);
     }
     const response = await server.app.request(`/api/learning/sessions/${removed.id}`, { method: 'DELETE' });
     expect(response.status).toBe(200);
-    const count = (sql: string) => Number(server.db.get<{ count: number }>(sql)?.count ?? 0);
-    expect(count('SELECT count(*) AS count FROM sessions')).toBe(1);
-    expect(count('SELECT count(*) AS count FROM messages')).toBe(0);
-    expect(count('SELECT count(*) AS count FROM chat_messages')).toBe(1);
+    expect(server.db.all('SELECT id FROM sessions')).toEqual([{ id: kept.id }]);
+    expect(server.db.all('SELECT id, session_id FROM messages')).toEqual([{ id: keptMessage.id, session_id: kept.id }]);
+    expect(server.db.all('SELECT session_id FROM chat_messages')).toEqual([{ session_id: kept.id }]);
+    expect((await opened(kept.id)).messages).toEqual([keptMessage]);
     expect(existsSync(documentFile(server.dataDir, String(removed.id)))).toBe(false);
     expect(existsSync(documentFile(server.dataDir, String(kept.id)))).toBe(true);
   });

@@ -15,14 +15,19 @@ export interface SecurityOptions {
 }
 
 function normalizeOrigin(value: string): string {
-  return value.trim().replace(/\/+$/, '').toLowerCase();
+  const origin = value.trim().replace(/\/+$/, '').toLowerCase();
+  const http = 'http://';
+  if (origin.startsWith(http) && origin.endsWith(':80') && LOCAL_HOSTNAMES.has(origin.slice(http.length, -3))) {
+    return origin.slice(0, -3);
+  }
+  return origin;
 }
 
-function requestHost(request: Request, url: URL): { hostname: string; port: number | null } | null {
+function requestHost(request: Request, url: URL): { hostname: string; port: number } | null {
   const header = request.headers.get('host') ?? url.host;
   try {
     const parsed = new URL(`http://${header}`);
-    return { hostname: parsed.hostname.toLowerCase(), port: parsed.port ? Number(parsed.port) : null };
+    return { hostname: parsed.hostname.toLowerCase(), port: parsed.port ? Number(parsed.port) : 80 };
   } catch {
     return null;
   }

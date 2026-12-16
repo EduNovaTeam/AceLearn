@@ -24,6 +24,7 @@ export interface ContextBudgetUsage {
   inputTokens?: number | null;
   outputTokens?: number | null;
   totalTokens?: number | null;
+  raw?: Record<string, unknown>;
 }
 
 /** 只写 data part；createUIMessageStream 的 writer 直接满足。 */
@@ -53,15 +54,51 @@ export function estimatedPromptBudget(promptTokens: unknown, contextWindow: unkn
   return budget(tokenCount(promptTokens, 1), contextWindow, true);
 }
 
+// The OpenAI-compatible adapter substitutes zero for missing fields, and the SDK then
+// synthesizes a total. Only the original provider object distinguishes omitted from zero.
+function counts(usage: ContextBudgetUsage | undefined) {
+  const raw = usage?.raw;
+  return {
+    input: tokenCount(raw ? raw.prompt_tokens : usage?.inputTokens, 1),
+    output: tokenCount(raw ? raw.completion_tokens : usage?.outputTokens, 0),
+    total: tokenCount(raw ? raw.total_tokens : usage?.totalTokens, 1),
+  };
+}
+
+function wirePrompt(requestBody: unknown) {
+  let body = requestBody;
+  if (typeof body === 'string') {
+    try { body = JSON.parse(body); } catch { return undefined; }
+  }
+  if (!body || typeof body !== 'object' || !('messages' in body) || !Array.isArray(body.messages)) return undefined;
+  const messages = body.messages.map((message: EstimableMessage & { tool_calls?: unknown }) => {
+    if (!message.tool_calls) return message;
+    return { ...message, content: [
+      ...(Array.isArray(message.content) ? message.content : [{ type: 'text', text: message.content ?? '' }]),
+      { type: 'tool-calls', calls: message.tool_calls },
+    ] };
+  });
+  const tools = 'tools' in body && Array.isArray(body.tools) && body.tools.length ? body.tools : undefined;
+  return { messages, tools };
+}
+
+/** Calibration is meaningful only for one measured step paired with its own wire request. */
+export function promptSample(usage: ContextBudgetUsage, requestBody: unknown) {
+  const promptTokens = counts(usage).input;
+  if (!promptTokens) return undefined;
+  const prompt = wirePrompt(requestBody);
+  if (!prompt) return undefined;
+  if (prompt.tools) prompt.messages.push({ role: 'tools', content: JSON.stringify(prompt.tools) });
+  return { promptMessages: prompt.messages, promptTokens };
+}
+
 /** 这一步是否由 provider 完整回报了用量（input+output 或 total）；是则不需要再估算提示词。 */
 export function measuredContextBudget(
   usage: ContextBudgetUsage | undefined,
   contextWindow: number,
 ): ContextBudget | undefined {
-  const input = tokenCount(usage?.inputTokens, 1);
-  const output = tokenCount(usage?.outputTokens, 0);
+  const { input, output, total } = counts(usage);
   if (input !== undefined && output !== undefined) return budget(input + output, contextWindow, false);
-  const total = tokenCount(usage?.totalTokens, 1);
   return total !== undefined ? budget(total, contextWindow, false) : undefined;
 }
 
@@ -77,14 +114,12 @@ export function stepContextBudget(
 ): ContextBudget | undefined {
   const measured = measuredContextBudget(usage, contextWindow);
   if (measured) return measured;
-  const input = tokenCount(usage?.inputTokens, 1);
-  const output = tokenCount(usage?.outputTokens, 0);
-  const estimatedOutput = typeof outputText === 'string' ? estimateText(outputText)
-    : estimateMessages([{ role: 'assistant', content: outputText }]);
-  if (input !== undefined) return budget(input + estimatedOutput, contextWindow, true);
-  const prompt = tokenCount(promptTokens, 1);
+  const { input, output } = counts(usage);
+  const prompt = input ?? tokenCount(promptTokens, 1);
   if (prompt === undefined) return undefined;
-  return budget(prompt + (output ?? estimatedOutput), contextWindow, true);
+  const generated = output ?? (typeof outputText === 'string' ? estimateText(outputText)
+    : estimateMessages([{ role: 'assistant', content: outputText }]));
+  return budget(prompt + generated, contextWindow, true);
 }
 
 const key = (budget: ContextBudget) => `${budget.usedTokens}/${budget.contextWindow}/${budget.estimated}`;
@@ -146,21 +181,11 @@ export function createContextBudgetReporter(contextWindow: number): ContextBudge
         emit(measured);
         return;
       }
-      let actualPrompt: number | undefined;
-      // OpenAI-compatible request metadata includes tool schemas and tool-call arguments omitted by prepareStep.
-      try {
-        const body = typeof requestBody === 'string' ? JSON.parse(requestBody) : requestBody;
-        if (body && typeof body === 'object' && Array.isArray(body.messages)) {
-          actualPrompt = estimateMessages(body.messages.map((message: EstimableMessage & { tool_calls?: unknown }) => ({
-            ...message,
-            content: message.tool_calls ? [
-              ...(Array.isArray(message.content) ? message.content : [{ type: 'text', text: message.content ?? '' }]),
-              { type: 'tool-calls', calls: message.tool_calls },
-            ] : message.content,
-          }))) + (body.tools?.length ? estimateText(JSON.stringify(body.tools)) : 0);
-        }
-      } catch { /* SDK request metadata is optional; fall back to the actual step messages. */ }
-      emit(stepContextBudget(usage, actualPrompt ?? promptEstimate(), outputText, contextWindow));
+      const { input } = counts(usage);
+      const prompt = input === undefined ? wirePrompt(requestBody) : undefined;
+      const tokens = prompt ? estimateMessages(prompt.messages) + (prompt.tools ? estimateText(JSON.stringify(prompt.tools)) : 0)
+        : input ?? promptEstimate();
+      emit(stepContextBudget(usage, tokens, outputText, contextWindow));
     },
   };
 }

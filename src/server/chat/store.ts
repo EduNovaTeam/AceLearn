@@ -6,7 +6,7 @@
  */
 import type { LearningMessage, RequestKind } from '@/lib/learning/types';
 import type { Db, DbRow } from '@/server/db';
-import { readBranchPath } from '@/server/learning/branches';
+import { readBranchPath, requestExists } from '@/server/learning/branches';
 
 export type ChatMessageRole = 'user' | 'assistant';
 export type ChatMessageStatus = 'done' | 'streaming' | 'stopped' | 'failed';
@@ -15,6 +15,8 @@ export interface ChatMessageMeta {
   kind?: RequestKind;
   page?: number;
   requestId?: string;
+  /** 直接提问时的界面叶节点，null 表示先于首个界面节点；不传给模型。 */
+  branchAnchor?: string | null;
 }
 
 export interface ParsedChatMessage {
@@ -44,6 +46,7 @@ export function composeChatContent(text: string, meta: ChatMessageMeta = {}): st
   if (meta.kind) payload['kind'] = meta.kind;
   if (meta.page !== undefined) payload['page'] = meta.page;
   if (meta.requestId) payload['request_id'] = meta.requestId;
+  if (meta.branchAnchor !== undefined) payload['branch_anchor'] = meta.branchAnchor;
   return JSON.stringify(payload);
 }
 
@@ -74,7 +77,7 @@ export function appendChatMessage(db: Db, input: AppendChatMessageInput): number
       input.sessionId,
       input.conversationId,
       input.role,
-      composeChatContent(input.text, { kind: input.kind, page: input.page, requestId: input.requestId }),
+      composeChatContent(input.text, input),
       input.status ?? 'done',
       Date.now(),
     ],
@@ -84,14 +87,11 @@ export function appendChatMessage(db: Db, input: AppendChatMessageInput): number
 
 /** 回答结束/中断时写回正文与最终状态；保留原有元数据。 */
 export function finishChatMessage(db: Db, id: number, input: FinishChatMessageInput): void {
-  const row = db.get<{ content: string }>('SELECT content FROM chat_messages WHERE id = ?', [id]);
-  if (!row) return;
-  const meta = parseMessageContent(row.content);
-  db.run('UPDATE chat_messages SET content = ?, status = ? WHERE id = ?', [
-    composeChatContent(input.text, { kind: meta.kind, page: meta.page, requestId: meta.requestId }),
-    input.status,
-    id,
-  ]);
+  db.run(
+    `UPDATE chat_messages SET content = json_patch(CASE WHEN json_valid(content) THEN content ELSE '{}' END,
+       json_object('text', ?)), status = ? WHERE id = ?`,
+    [input.text, input.status, id],
+  );
 }
 
 function clientStatus(status: LearningMessage['status']): ChatMessageStatus | null {
@@ -120,7 +120,13 @@ export function seedChatSessionFromClient(db: Db, sessionId: string, conversatio
     });
   if (!pending.length) return 0;
   return db.transaction(() => {
+    let previous: string | null = null;
     for (const { message, status } of pending) {
+      let branchAnchor: string | null | undefined;
+      if (!selected && message.kind === 'question') {
+        if (requestExists(db, conversationId, message.requestId)) previous = message.requestId;
+        else branchAnchor = previous;
+      }
       appendChatMessage(db, {
         sessionId,
         conversationId: message.kind === 'question' ? conversationId : null,
@@ -129,6 +135,7 @@ export function seedChatSessionFromClient(db: Db, sessionId: string, conversatio
         kind: message.kind,
         page: message.pageNumber,
         requestId: message.requestId,
+        branchAnchor,
         status,
       });
     }

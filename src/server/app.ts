@@ -65,8 +65,9 @@ export function createApp(context: AppContext): Hono<AppBindings> {
     let body: unknown;
     try { body = await c.req.json(); } catch { return fail('请求格式错误', 400); }
     try {
-      context.settings.patch(body);
-      return c.json({ ok: true, settings: context.settings.get() });
+      const settings = context.settings.patch(body);
+      if (!settings.capabilities.memory) context.memoryWorker?.pause();
+      return c.json({ ok: true, settings });
     } catch (cause) {
       if (cause instanceof SettingsInputError) return fail(cause.message, 400);
       throw cause;

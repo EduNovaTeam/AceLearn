@@ -17,7 +17,7 @@ const DEFAULT_MAX_CHARS = 4000;
 
 interface IndexedEntry {
   fact_id: string; profile_user_id: string; fact_type: string; claim: string;
-  confidence: number; effective_confidence: number; slot_key: string;
+  effective_confidence: number; slot_key: string;
   source_memory_output_ids: string[]; index_order: number;
 }
 
@@ -26,7 +26,7 @@ interface SelectedItem {
   profileUserId: string; factId: string; sourceOutputIds: string[]; renderedLine: string;
 }
 
-interface NamespaceContext { text: string; items: SelectedItem[] }
+export interface MemorySection { text: string; items: SelectedItem[] }
 
 function buildNamespaceContext(
   db: Db,
@@ -34,7 +34,7 @@ function buildNamespaceContext(
   query: string,
   scope: 'session' | 'global',
   maxChars: number,
-): NamespaceContext {
+): MemorySection {
   const memoryTokenBudget = Math.max(64, Math.floor(maxChars / 3));
   const summaryNamespace = canonicalProfileUserId(namespace);
   let summary = null;
@@ -69,11 +69,10 @@ function buildNamespaceContext(
     seen.add(factId);
     entries.push({
       fact_id: factId, profile_user_id: owner, fact_type: String(fact.fact_type ?? ''),
-      claim: String(fact.content ?? ''), confidence: Number(fact.confidence ?? 0),
+      claim: String(fact.content ?? ''),
       effective_confidence: effectiveConfidence(fact.confidence, fact.slot_key, fact.updated_at),
       slot_key: String(fact.slot_key ?? ''),
-      source_memory_output_ids: fact.active_source_memory_output_ids.length
-        ? fact.active_source_memory_output_ids : fact.source_memory_output_ids,
+      source_memory_output_ids: fact.active_source_memory_output_ids,
       index_order: index,
     });
   });
@@ -94,8 +93,8 @@ function buildNamespaceContext(
   entries.sort((a, b) => {
     if (isRelevant(a) !== isRelevant(b)) return isRelevant(a) ? -1 : 1;
     if (Boolean(a.slot_key) !== Boolean(b.slot_key)) return a.slot_key ? -1 : 1;
-    const left = a.effective_confidence || a.confidence;
-    const right = b.effective_confidence || b.confidence;
+    const left = a.effective_confidence;
+    const right = b.effective_confidence;
     if (left !== right) return right - left;
     return a.index_order - b.index_order;
   });
@@ -143,18 +142,7 @@ function buildNamespaceContext(
   if (Array.from(text).length > maxChars) {
     text = `${Array.from(text).slice(0, Math.max(0, maxChars - 1)).join('').replace(/\s+$/, '')}…`;
   }
-  const injected = items.filter(item => text.includes(item.renderedLine));
-  if (injected.length) {
-    try {
-      recordInjectedMemoryUsage(db, {
-        factRefs: injected.map(item => [item.profileUserId, item.factId] as const),
-        sourceOutputIds: injected.flatMap(item => item.sourceOutputIds),
-      });
-    } catch (error) {
-      console.warn(`[memory] usage persistence skipped for ${namespace}: ${(error as Error).message}`);
-    }
-  }
-  return { text, items: injected };
+  return { text, items: items.filter(item => text.includes(item.renderedLine)) };
 }
 
 export interface RenderMemorySectionInput {
@@ -164,22 +152,36 @@ export interface RenderMemorySectionInput {
   personalizationEnabled: boolean;
 }
 
-export function renderMemorySection(db: Db, options: RenderMemorySectionInput): string {
-  if (!options.personalizationEnabled) return '';
+/** Rendering is speculative: a short context window can still omit the whole section. */
+export function renderMemorySection(db: Db, options: RenderMemorySectionInput): MemorySection {
+  if (!options.personalizationEnabled) return { text: '', items: [] };
   const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS;
   const query = options.query ?? '';
   const root = LOCAL_ROOT_NAMESPACE;
   const parts: string[] = [];
-  if (options.chatSessionId) {
-    const half = Math.max(512, Math.floor(maxChars / 2));
-    const sessionText = buildNamespaceContext(db, `${root}-sess-${options.chatSessionId}`, query, 'session', half).text;
-    if (sessionText) parts.push(`### 会话内画像\n\n${sessionText}`);
-    const globalText = buildNamespaceContext(db, root, query, 'global', half).text;
-    if (globalText) parts.push(`### 通用画像\n\n${globalText}`);
-  } else {
-    const globalText = buildNamespaceContext(db, root, query, 'global', maxChars).text;
-    if (globalText) parts.push(globalText);
+  const items: SelectedItem[] = [];
+  const session = options.chatSessionId;
+  const limit = session ? Math.max(512, Math.floor(maxChars / 2)) : maxChars;
+  if (session) {
+    const local = buildNamespaceContext(db, `${root}-sess-${session}`, query, 'session', limit);
+    if (local.text) parts.push(`### 会话内画像\n\n${local.text}`);
+    items.push(...local.items);
   }
-  if (!parts.length) return '';
-  return renderPrompt(USER_SECTION_TEMPLATE, { text: parts.join('\n\n') });
+  const global = buildNamespaceContext(db, root, query, 'global', limit);
+  if (global.text) parts.push(session ? `### 通用画像\n\n${global.text}` : global.text);
+  items.push(...global.items);
+  return { text: parts.length ? renderPrompt(USER_SECTION_TEMPLATE, { text: parts.join('\n\n') }) : '', items };
+}
+
+/** Count each selected fact once per answer, not per tool round or continuation. */
+export function recordSectionUsage(db: Db, { items }: MemorySection): void {
+  if (!items.length) return;
+  try {
+    recordInjectedMemoryUsage(db, {
+      factRefs: items.map(item => [item.profileUserId, item.factId] as const),
+      sourceOutputIds: items.flatMap(item => item.sourceOutputIds),
+    });
+  } catch (error) {
+    console.warn(`[memory] usage persistence skipped: ${(error as Error).message}`);
+  }
 }

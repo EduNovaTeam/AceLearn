@@ -14,6 +14,7 @@ import {
   slotKeyForFact,
   slotLabel,
 } from './catalog';
+import { isProtectedProfileFact, sameProfileClaim } from './consolidation';
 import { isRootProfileNamespace } from './namespaces';
 import {
   canonicalJson,
@@ -23,7 +24,6 @@ import {
   hasContrastingTerms,
   jsonDecode,
   jsonText,
-  languageClaimIsNegated,
   memoryChunkQueryTokens,
   normalizeFactClaim,
   normalizeList,
@@ -73,6 +73,7 @@ export interface FactRow {
   source_memory_output_ids: string[];
   active_source_memory_output_ids: string[];
   memory_pipeline_managed: number;
+  user_disabled: number;
   injectable: number;
   conflict_group_id: string | null;
   slot_key: string | null;
@@ -134,6 +135,8 @@ export interface MemoryJobRow {
   claimed_input_fingerprint: string | null;
   last_success_watermark: string | null;
   last_success_fingerprint: string | null;
+  last_success_cursor: number;
+  last_success_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -169,6 +172,7 @@ export function decodeFact(row: Record<string, unknown>): FactRow {
     source_memory_output_ids: normalizeList(jsonDecode<unknown>(row['source_memory_output_ids'], [])),
     active_source_memory_output_ids: normalizeList(jsonDecode<unknown>(row['active_source_memory_output_ids'], [])),
     memory_pipeline_managed: num(row['memory_pipeline_managed']),
+    user_disabled: num(row['user_disabled']),
     injectable: num(row['injectable'], 1),
     conflict_group_id: row['conflict_group_id'] === null ? null : str(row['conflict_group_id']),
     slot_key: row['slot_key'] === null ? null : str(row['slot_key']),
@@ -235,13 +239,15 @@ export function decodeJob(row: Record<string, unknown>): MemoryJobRow {
     claimed_input_fingerprint: nullable(row['claimed_input_fingerprint']),
     last_success_watermark: nullable(row['last_success_watermark']),
     last_success_fingerprint: nullable(row['last_success_fingerprint']),
+    last_success_cursor: num(row['last_success_cursor']),
+    last_success_at: nullable(row['last_success_at']),
     created_at: str(row['created_at']),
     updated_at: str(row['updated_at']),
   };
 }
 
 export function isActiveProfileFact(fact: FactRow): boolean {
-  if (!fact.injectable) return false;
+  if (fact.user_disabled || !fact.injectable) return false;
   if (String(fact.status) !== 'active') return false;
   const validUntil = parseUtc(fact.valid_until);
   return !(validUntil && validUntil.getTime() < Date.now());
@@ -291,7 +297,7 @@ export function insertLearningEvent(db: Db, input: InsertLearningEventInput): Le
 
 export function listLearningEvents(db: Db, namespace: string, limit = 100): LearningEventRow[] {
   return db.all<Record<string, unknown>>(
-    'SELECT * FROM memory_learning_events WHERE user_id = ? ORDER BY created_at DESC LIMIT ?',
+    'SELECT * FROM memory_learning_events WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
     [namespace, Math.max(1, Math.trunc(limit))],
   ).map(row => ({
     id: str(row['id']),
@@ -357,7 +363,7 @@ export function listActiveProfileFactIndexRows(db: Db, namespace: string, factId
   if (!ids.length) return {};
   const placeholders = ids.map(() => '?').join(',');
   const rows = db.all<Record<string, unknown>>(
-    `SELECT id,user_id,fact_type,content,confidence,sensitivity,status,valid_until,injectable,
+    `SELECT id,user_id,fact_type,content,confidence,sensitivity,status,valid_until,injectable,user_disabled,
             source_memory_output_ids,active_source_memory_output_ids,slot_key,updated_at
      FROM profile_facts WHERE user_id = ? AND id IN (${placeholders})`,
     [namespace, ...ids],
@@ -446,6 +452,22 @@ export function upsertProfileFact(db: Db, input: UpsertFactInput): FactRow {
   const slotKey = isRootProfileNamespace(input.userId) ? slotKeyForFact(factType) : null;
   const crossSlotSupersededIds: string[] = [];
 
+  // 先查人工保护，再做跨槽去重；否则一次被拒的重放仍可能停用其它槽。
+  if (!input.manualReplace) {
+    const protectedRows = db.all<Record<string, unknown>>(
+      `SELECT * FROM profile_facts WHERE user_id = ? AND status <> 'deleted'
+         AND (user_disabled = 1 OR (? = 1 AND memory_pipeline_managed = 0 AND slot_key IS NOT NULL))`,
+      [input.userId, pipelineManaged ? 1 : 0],
+    );
+    for (const row of protectedRows) {
+      const fact = decodeFact(row);
+      if (fact.id === targetFactId || (slotKey && fact.slot_key === slotKey)
+        || sameProfileClaim(factType, fact.content, content)) {
+        return { ...fact, _slot_outcome: 'protected' };
+      }
+    }
+  }
+
   if (slotKey && status === 'active') {
     const others = storedStatus === 'active'
       ? db.all<Record<string, unknown>>(
@@ -455,6 +477,7 @@ export function upsertProfileFact(db: Db, input: UpsertFactInput): FactRow {
       : [];
     for (const otherRow of others) {
       const other = decodeFact(otherRow);
+      if (pipelineManaged && isProtectedProfileFact(other)) continue;
       if (hasContrastingTerms(content, other.content)) continue;
       if (claimSimilarity(other.content, content) < FACT_SIMILARITY_THRESHOLD) continue;
       db.run("UPDATE profile_facts SET status = 'outdated', injectable = 0, updated_at = ? WHERE id = ?", [now, other.id]);
@@ -505,8 +528,9 @@ export function upsertProfileFact(db: Db, input: UpsertFactInput): FactRow {
     const mergedOutputs = uniqueSorted([...priorOutputs, ...sourceOutputIds]);
     const mergedActive = uniqueSorted([...normalizeList(existing.active_source_memory_output_ids), ...activeOutputIds]);
     const hasNewEvidence = mergedSources.length > new Set(priorSources).size || mergedOutputs.length > new Set(priorOutputs).size;
-    let mergedConfidence = Math.max(clamp(num(existing.confidence)), clamp(num(input.confidence, 0.5)));
-    if (hasNewEvidence) mergedConfidence = Math.min(0.99, mergedConfidence + (1 - mergedConfidence) * 0.08);
+    const incomingConfidence = clamp(num(input.confidence, 0.5));
+    let mergedConfidence = Math.max(clamp(num(existing.confidence)), incomingConfidence);
+    if (hasNewEvidence && incomingConfidence > 0) mergedConfidence = Math.min(0.99, mergedConfidence + (1 - mergedConfidence) * 0.08);
     const mergedPayload = { ...existing.structured_payload, ...payload };
     const mergedRefs = [...(existing.provider_refs ?? [])];
     const seenRefs = new Set(mergedRefs.map(ref => jsonText(ref)));
@@ -562,46 +586,37 @@ function applySlotUpdate(db: Db, input: SlotUpdateInput): FactRow {
   const { userId, slotKey, factType, content, structuredPayload, confidence, sensitivity,
     sourceEventIds, sourceOutputIds, activeOutputIds, validUntil, sourceUpdatedAt,
     memoryPipelineManaged, manualReplace, storedStatus, now, current, crossSlotSupersededIds } = input;
-  const normalisedClaim = normalizeFactClaim(content);
-  const currentContent = String(current.content ?? '');
+  const currentContent = current.content;
   const managedBy = memoryPipelineManaged ? 'pipeline' : 'agent';
-  let sameClaim = normalizeFactClaim(currentContent) === normalisedClaim
-    || (!hasContrastingTerms(content, currentContent) && claimSimilarity(currentContent, content) >= FACT_SIMILARITY_THRESHOLD);
-  if (!sameClaim && !hasContrastingTerms(content, currentContent)) {
-    const canonicalKey = semanticCanonicalKey(factType, content);
-    if (canonicalKey !== null && semanticCanonicalKey(factType, currentContent) === canonicalKey) sameClaim = true;
-  }
-  if (sameClaim && factType === 'language_preference' && languageClaimIsNegated(content)) sameClaim = false;
-
-  const wasActive = String(current.status ?? 'active') === 'active';
+  const reinforce = !manualReplace && current.status === 'active' && sameProfileClaim(factType, currentContent, content);
   const currentPayload = { ...(current.structured_payload ?? {}) };
   const priorSources = normalizeList(current.source_event_ids);
   const priorOutputs = normalizeList(current.source_memory_output_ids);
   const mergedSources = uniqueSorted([...priorSources, ...sourceEventIds]);
   const mergedOutputs = uniqueSorted([...priorOutputs, ...sourceOutputIds]);
-  const mergedActive = uniqueSorted([...normalizeList(current.active_source_memory_output_ids), ...activeOutputIds]);
-  const hasNewEvidence = mergedSources.length > new Set(priorSources).size || mergedOutputs.length > new Set(priorOutputs).size;
+  const nextActive = reinforce && memoryPipelineManaged
+    ? uniqueSorted([...current.active_source_memory_output_ids, ...activeOutputIds]) : activeOutputIds;
 
-  let outcome: string, nextContent: string, mergedConfidence: number;
+  let nextContent: string, mergedConfidence: number;
   let mergedPayload: Record<string, unknown>, nextValidUntil: string | null, nextSensitivity: string;
-  if (sameClaim && wasActive && !manualReplace) {
-    outcome = 'reinforced';
+  if (reinforce) {
+    const hasNewEvidence = mergedSources.length > priorSources.length || mergedOutputs.length > priorOutputs.length;
     nextContent = currentContent;
-    mergedConfidence = Math.max(clamp(num(current.confidence)), clamp(confidence));
-    if (hasNewEvidence) mergedConfidence = Math.min(0.99, mergedConfidence + (1 - mergedConfidence) * 0.08);
+    mergedConfidence = Math.max(clamp(num(current.confidence)), confidence);
+    if (hasNewEvidence && confidence > 0) mergedConfidence = Math.min(0.99, mergedConfidence + (1 - mergedConfidence) * 0.08);
     mergedPayload = { ...currentPayload, ...structuredPayload };
     nextValidUntil = validUntil ?? current.valid_until;
     nextSensitivity = String(current.sensitivity || sensitivity);
   } else {
-    outcome = 'replaced';
     nextContent = content;
-    mergedConfidence = replaceConfidence(managedBy);
-    const priorChain = Array.isArray(currentPayload.superseded) ? currentPayload.superseded as unknown[] : [];
+    mergedConfidence = Math.min(confidence, replaceConfidence(managedBy));
+    const history = manualReplace ? structuredPayload.superseded : currentPayload.superseded;
+    const priorChain = Array.isArray(history) ? history : [];
     const superseded = [{
       content: currentContent, confidence: current.confidence, status: current.status,
       fact_type: current.fact_type, at: now, reason: 'slot_replaced',
     }, ...priorChain].slice(0, 3);
-    mergedPayload = { ...currentPayload, ...structuredPayload, superseded };
+    mergedPayload = { ...structuredPayload, superseded };
     nextValidUntil = validUntil;
     nextSensitivity = sensitivity;
   }
@@ -625,13 +640,13 @@ function applySlotUpdate(db: Db, input: SlotUpdateInput): FactRow {
        source_memory_output_ids = ?, active_source_memory_output_ids = ?, memory_pipeline_managed = ?,
        injectable = ?, slot_key = ?, updated_at = ? WHERE id = ?`,
     [nextContent, jsonText(mergedPayload), mergedConfidence, nextSensitivity, jsonText(mergedSources),
-      storedStatus, nextValidUntil, sourceUpdatedAt ?? current.source_updated_at ?? now, jsonText(mergedOutputs),
-      jsonText(mergedActive), current.memory_pipeline_managed || memoryPipelineManaged ? 1 : 0,
-      storedStatus === 'active' ? 1 : 0, slotKey, now, current.id],
+      storedStatus, nextValidUntil, sourceUpdatedAt ?? now, jsonText(mergedOutputs),
+      jsonText(nextActive), memoryPipelineManaged ? 1 : 0,
+      storedStatus === 'active' && !current.user_disabled ? 1 : 0, slotKey, now, current.id],
   );
   const saved = readFact(db, current.id);
   insertAudit(db, { userId, action: 'slot_profile_fact', objectType: 'user_profile_facts', objectId: current.id, beforeState: current, afterState: saved, now });
-  return { ...saved, _slot_outcome: outcome, cross_slot_superseded_ids: [...crossSlotSupersededIds] };
+  return { ...saved, _slot_outcome: reinforce ? 'reinforced' : 'replaced', cross_slot_superseded_ids: [...crossSlotSupersededIds] };
 }
 
 // ---------------------------------------------------------------------------
@@ -666,17 +681,29 @@ function addMemoryChunk(db: Db, input: { userId: string; chunkType: string; summ
   return saved;
 }
 
-export function touchMemoryChunk(db: Db, userId: string, chunkId: string, changes: { summary?: string | null; tags?: string[] | null }): MemoryChunkRow | null {
+function touchMemoryChunk(db: Db, userId: string, chunkId: string, changes: {
+  summary?: string | null; tags?: string[] | null; sourceEventIds?: string[];
+}): MemoryChunkRow | null {
   const row = db.get<Record<string, unknown>>('SELECT * FROM memory_chunks WHERE id = ? AND user_id = ?', [chunkId, userId]);
   if (!row) return null;
   const before = decodeChunk(row);
   const now = utcNowSeconds();
   const nextSummary = changes.summary === null || changes.summary === undefined ? before.summary : changes.summary;
   const nextTags = changes.tags === null || changes.tags === undefined ? before.tags : changes.tags;
-  db.run('UPDATE memory_chunks SET summary = ?, tags = ?, updated_at = ? WHERE id = ? AND user_id = ?', [nextSummary, jsonText(nextTags), now, chunkId, userId]);
+  const events = changes.sourceEventIds ? uniqueSorted([...before.source_event_ids, ...changes.sourceEventIds]) : before.source_event_ids;
+  db.run('UPDATE memory_chunks SET summary = ?, tags = ?, source_event_ids = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+    [nextSummary, jsonText(nextTags), jsonText(events), now, chunkId, userId]);
   const after = decodeChunk(db.get<Record<string, unknown>>('SELECT * FROM memory_chunks WHERE id = ?', [chunkId]) ?? {});
   insertAudit(db, { userId, action: 'touch_memory_chunk', objectType: 'memory_chunks', objectId: chunkId, beforeState: before, afterState: after, now });
   return after;
+}
+
+// 同一课件的多次工具调用可累积事件；没有课件标识时，只合并来源完全一致的记录。
+function chunkSourceKey(ref: Record<string, unknown>, events: string[]): string {
+  if (ref.source === 'chat_tool' && ref.chat_session_id) {
+    return canonicalJson({ ...ref, call_id: undefined });
+  }
+  return canonicalJson([ref, uniqueSorted(events)]);
 }
 
 export interface SkippedMemoryWrite { skipped: true; reason: string }
@@ -692,15 +719,23 @@ export function saveMemoryChunk(db: Db, userId: string, input: { summary: string
     if (text && !cleanTags.includes(text)) cleanTags.push(text);
     if (cleanTags.length >= 6) break;
   }
-  const normalized = normalizeFactClaim(clean);
-  if (normalized) {
-    for (const chunk of listMemoryChunks(db, userId, 200)) {
-      if (normalizeFactClaim(chunk.summary) !== normalized) continue;
-      const touched = touchMemoryChunk(db, userId, chunk.id, { summary: clean, tags: [...new Set([...chunk.tags, ...cleanTags])] });
+  const chunkType = input.chunkType ?? 'harness_memory';
+  const rows = db.all<Record<string, unknown>>(
+    'SELECT * FROM memory_chunks WHERE user_id = ? AND chunk_type = ? AND summary = ? ORDER BY updated_at DESC',
+    [userId, chunkType, clean],
+  );
+  if (rows.length) {
+    const source = chunkSourceKey(input.rawRef ?? {}, input.sourceEventIds ?? []);
+    for (const row of rows) {
+      const chunk = decodeChunk(row);
+      if (chunkSourceKey(chunk.raw_ref, chunk.source_event_ids) !== source) continue;
+      const touched = touchMemoryChunk(db, userId, chunk.id, {
+        tags: [...new Set([...chunk.tags, ...cleanTags])], sourceEventIds: input.sourceEventIds,
+      });
       if (touched) return { ...touched, outcome: 'updated' };
     }
   }
-  const saved = addMemoryChunk(db, { userId, chunkType: input.chunkType ?? 'harness_memory', summary: clean, rawRef: input.rawRef, tags: cleanTags, sourceEventIds: input.sourceEventIds });
+  const saved = addMemoryChunk(db, { userId, chunkType, summary: clean, rawRef: input.rawRef, tags: cleanTags, sourceEventIds: input.sourceEventIds });
   return { ...saved, outcome: 'created' };
 }
 
@@ -771,7 +806,7 @@ function recencyKey(entry: SummaryIndexEntry): number {
 function buildSummaryIndex(db: Db, rootUserId: string, tokenBudget: number): { text: string; tokenCount: number; factIds: string[]; entries: SummaryIndexEntry[] } {
   const now = utcNowSeconds();
   const rows = db.all<Record<string, unknown>>(
-    `SELECT * FROM profile_facts WHERE (user_id = ? OR user_id LIKE ?) AND status = 'active' AND injectable = 1
+    `SELECT * FROM profile_facts WHERE (user_id = ? OR user_id LIKE ?) AND status = 'active' AND injectable = 1 AND user_disabled = 0
        AND sensitivity IN ('low','medium') AND (valid_until IS NULL OR valid_until >= ?)
      ORDER BY CASE WHEN user_id = ? THEN 0 ELSE 1 END, usage_count DESC,
               COALESCE(last_usage, source_updated_at, updated_at) DESC, id`,
@@ -786,7 +821,7 @@ function buildSummaryIndex(db: Db, rootUserId: string, tokenBudget: number): { t
     entries.push({
       fact_id: fact.id, profile_user_id: fact.user_id, fact_type: fact.fact_type,
       claim: String(fact.content ?? '').trim(), confidence: Math.round(num(fact.confidence) * 10_000) / 10_000,
-      source_memory_output_ids: normalizeList(fact.active_source_memory_output_ids.length ? fact.active_source_memory_output_ids : fact.source_memory_output_ids),
+      source_memory_output_ids: fact.active_source_memory_output_ids,
       slot_key: slotKey, slot_label: slotKey ? slotLabel(slotKey) : '',
       effective_confidence: Math.round(effective * 10_000) / 10_000, updated_at: String(fact.updated_at ?? ''),
     });
@@ -878,9 +913,10 @@ export function rememberProfileFact(db: Db, namespace: string, input: { factType
   }
   const saved = db.transaction(() => upsertProfileFact(db, {
     userId: namespace, factType: input.factType, content: clean,
-    confidence: clamp(Number(input.confidence ?? 0.85) || 0.85),
+    confidence: clamp(num(input.confidence ?? 0.85, 0.85)),
     sourceEventIds: normalizeList(input.sourceEventIds ?? []),
   }));
+  if (saved._slot_outcome === 'protected') return { skipped: true, reason: 'profile_slot_disabled' };
   return { ...saved, managed_by: 'agent' };
 }
 
@@ -912,13 +948,13 @@ export function recordInjectedMemoryUsage(db: Db, input: { factRefs: ReadonlyArr
 export function enqueuePhase2Job(db: Db, userId: string, watermark?: string | null): void {
   const now = utcNowSeconds();
   db.run(
-    `INSERT INTO memory_jobs (kind, user_id, job_key, status, retry_remaining, input_watermark, created_at, updated_at)
-     VALUES ('phase2', ?, ?, 'pending', 3, ?, ?, ?)
+    `INSERT INTO memory_jobs (kind, user_id, job_key, status, retry_remaining, input_watermark, input_generation, created_at, updated_at)
+     VALUES ('phase2', ?, ?, 'pending', 3, ?, 1, ?, ?)
      ON CONFLICT (kind, user_id, job_key) DO UPDATE SET
-       status = CASE WHEN memory_jobs.status = 'running' THEN memory_jobs.status ELSE 'pending' END,
-       input_watermark = excluded.input_watermark, retry_remaining = 3, next_retry_at = NULL,
-       last_error = NULL, updated_at = excluded.updated_at`,
-    [userId, userId, watermark || `${utcNowMicros()}:phase2`, now, now],
+       status = CASE WHEN memory_jobs.status IN ('running','backoff','exhausted') THEN memory_jobs.status ELSE 'pending' END,
+       input_watermark = excluded.input_watermark, input_generation = memory_jobs.input_generation + 1,
+       updated_at = excluded.updated_at`,
+    [userId, userId, `${utcNowMicros()}:phase2:${randomUUID()}:${String(watermark ?? '').slice(0, 200)}`, now, now],
   );
 }
 

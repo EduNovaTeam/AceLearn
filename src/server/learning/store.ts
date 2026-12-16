@@ -8,7 +8,7 @@
  * - last_used_at：创建、打开、改名、保存阅读位置或消息时刷新。
  * - 提问的界面消息按 id 引用随它发送的截图（见 attachments.ts），截图必须属于同一会话。
  * - 一个会话有一个或多个对话（对话栏的标签页，id 由浏览器生成；会话的第一个对话沿用会话 id）。提问的界面消息属于
- *   某个对话，讲解属于整个会话；关闭（删除）一个对话同时删除它的问答、模型上下文与这些问答发送过的截图。
+ *   某个对话，讲解属于整个会话；关闭（删除）一个对话同时删除它的问答、模型上下文与仅由这个对话引用的截图。
  * - 删除会话同时删除数据目录里的课件副本、截图文件、对话、界面消息与模型上下文（外键级联）；用户磁盘上的课件不动。
  */
 import { randomUUID } from 'node:crypto';
@@ -34,6 +34,7 @@ export type DocumentType = keyof typeof DOCUMENT_MIME;
 export const DOCUMENT_MISSING = '找不到课件文件，它可能已被移动、改名或删除。';
 const MAX_PAGES = 10_000;
 const MAX_MESSAGE_LENGTH = 200_000;
+const MAX_MESSAGE_SEQUENCE = 1_000_000;
 export const MAX_MESSAGES_PER_WRITE = 200;
 
 /** 请求内容不合法（400）。 */
@@ -47,7 +48,8 @@ export const SESSION_MISSING = '会话不存在或已被删除。';
 
 const Uuid = z.uuid().transform(value => value.toLowerCase());
 const Page = z.number().int().min(1).max(MAX_PAGES);
-const Offset = z.number().int().min(0).max(MAX_MESSAGE_LENGTH);
+/** 选区在整页 DOM 中的偏移与原始长度，独立于截取后的引用和消息正文长度。 */
+const Offset = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 /** 会话名称：去掉首尾空白后 1～80 个字符（同前端改名校验）。 */
 const SessionTitle = z.string().trim().refine(title => title.length > 0 && [...title].length <= 80);
 const NewSession = z.object({
@@ -100,7 +102,7 @@ const EditedQuestionSelection = z.object({
 });
 /** 浏览器提交的一条界面消息（形状同前端 LearningMessage）。 */
 const Message = z.object({
-  id: Uuid, documentId: Uuid, sequence: z.number().int().min(0).max(1_000_000), role: z.enum(['user', 'assistant']),
+  id: Uuid, documentId: Uuid, sequence: z.number().int().min(0).max(MAX_MESSAGE_SEQUENCE), role: z.enum(['user', 'assistant']),
   pageNumber: Page, kind: z.enum(['explain', 'question']), content: z.string().max(MAX_MESSAGE_LENGTH),
   status: z.enum(['pending', 'streaming', 'completed', 'stopped', 'error']), requestId: Uuid,
   error: z.string().max(2_000).optional(), quotes: z.array(Quote).max(CHAT_LIMITS.quotes.max).optional(), attachments: Attachments.optional(),
@@ -199,21 +201,59 @@ export function checkDocumentPath(path: unknown, type: DocumentType): { path: st
   return { path, size };
 }
 
-function checkDocumentContent(content: Uint8Array, type: DocumentType): void {
+function checkDocumentContent(content: Uint8Array, type: DocumentType): number {
   if (content.length === 0) throw new LearningInputError('课件文件为空。');
   if (!matchesDocumentType(content, type)) throw new LearningInputError('课件内容与文件类型不符。');
+  return content.length;
 }
 
-function writeDocument(dataDir: string, sessionId: string, fileType: DocumentType, content: Uint8Array): void {
+/** 仅在即将替换或删除已有副本时检查：重选或另一个会话可能通过符号链接选中了这份文件。 */
+function linkedCopy(db: Db, target: string): boolean {
+  const links = db.all<{ file_path: string }>('SELECT DISTINCT file_path FROM sessions WHERE file_path IS NOT NULL');
+  if (!links.length) return false;
+  const copy = realpathSync.native(target);
+  return links.some(({ file_path: path }) => {
+    if (path === target) return true;
+    try { return relativePath(copy, realpathSync.native(path)) === ''; }
+    catch { return false; } // 其他会话的路径可能已经失效。
+  });
+}
+
+/** 先在事务外写新副本。提交前保留旧副本，写库、改名或提交失败时恢复原来的文件状态。 */
+function writeDocument(
+  db: Db, dataDir: string, sessionId: string, fileType: DocumentType, content: Uint8Array, save: () => void,
+): void {
   mkdirSync(documentsDir(dataDir), { recursive: true });
   const target = documentPath(dataDir, sessionId, fileType);
+  const replacing = isFile(target);
+  if (replacing && (!db.get('SELECT 1 FROM sessions WHERE id = ? AND file_path IS NULL', [sessionId]) || linkedCopy(db, target))) {
+    throw new LearningConflictError('课件路径无效。');
+  }
   const temporary = `${target}.tmp-${randomUUID()}`;
-  writeFileSync(temporary, content, { mode: 0o600 });
-  renameSync(temporary, target);
+  const backup = `${temporary}.old`;
+  let backedUp = false, installed = false;
+  try {
+    writeFileSync(temporary, content, { mode: 0o600 });
+    db.transaction(() => {
+      save();
+      if (replacing) {
+        renameSync(target, backup);
+        backedUp = true;
+      }
+      renameSync(temporary, target);
+      installed = true;
+    });
+  } catch (cause) {
+    rmSync(installed ? target : temporary, { force: true });
+    if (backedUp) renameSync(backup, target);
+    throw cause;
+  }
+  if (backedUp) rmSync(backup, { force: true });
 }
 
-function removeDocument(dataDir: string, sessionId: string, fileType: DocumentType): void {
-  rmSync(documentPath(dataDir, sessionId, fileType), { force: true });
+function removeDocument(db: Db, dataDir: string, sessionId: string, fileType: DocumentType): void {
+  const target = documentPath(dataDir, sessionId, fileType);
+  if (isFile(target) && !linkedCopy(db, target)) rmSync(target, { force: true });
 }
 
 function isFile(path: string): boolean {
@@ -371,29 +411,28 @@ export function saveSettings(db: Db, patch: unknown, now = Date.now()): Learning
 }
 
 /**
- * 建会话：路径来源只记录位置；内容来源先原子写副本。再写元数据与第一个对话（id 沿用会话 id）；元数据失败时清理副本。
+ * 建会话：路径来源只记录位置；内容来源保存副本。元数据与第一个对话（id 沿用会话 id）在同一事务中写入。
  * 同一个文件可以建多个会话。
  */
 export function createSession(db: Db, dataDir: string, input: NewSessionInput, source: DocumentSource, now = Date.now()): SessionView {
-  const linked = 'path' in source ? checkDocumentPath(source.path, input.fileType) : null;
-  if (!('path' in source)) checkDocumentContent(source.content, input.fileType);
+  const file = 'path' in source ? checkDocumentPath(source.path, input.fileType)
+    : { path: null, size: checkDocumentContent(source.content, input.fileType) };
   if (db.get('SELECT 1 FROM sessions WHERE id = ? OR document_id = ?', [input.id, input.documentId])) {
     throw new LearningConflictError('会话已存在。');
   }
-  if (!('path' in source)) writeDocument(dataDir, input.id, input.fileType, source.content);
+  const save = () => {
+    db.run(
+      `INSERT INTO sessions (id, title, custom_title, document_id, file_name, file_type, file_size, file_path, total_pages,
+         current_page, position, created_at, updated_at, last_used_at)
+       VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, 1, (SELECT COALESCE(MAX(position), -1) + 1 FROM sessions), ?, ?, ?)`,
+      [input.id, input.title, input.documentId, input.fileName, input.fileType, file.size, file.path, input.totalPages, now, now, now],
+    );
+    db.run('INSERT INTO conversations (id, session_id, position, created_at) VALUES (?, ?, 0, ?)', [input.id, input.id, now]);
+  };
   try {
-    db.transaction(() => {
-      db.run(
-        `INSERT INTO sessions (id, title, custom_title, document_id, file_name, file_type, file_size, file_path, total_pages,
-           current_page, position, created_at, updated_at, last_used_at)
-         VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, 1, (SELECT COALESCE(MAX(position), -1) + 1 FROM sessions), ?, ?, ?)`,
-        [input.id, input.title, input.documentId, input.fileName, input.fileType,
-          linked ? linked.size : 'content' in source ? source.content.length : 0, linked?.path ?? null, input.totalPages, now, now, now],
-      );
-      db.run('INSERT INTO conversations (id, session_id, position, created_at) VALUES (?, ?, 0, ?)', [input.id, input.id, now]);
-    });
+    if ('path' in source) db.transaction(save);
+    else writeDocument(db, dataDir, input.id, input.fileType, source.content, save);
   } catch (cause) {
-    if (!linked) removeDocument(dataDir, input.id, input.fileType);
     if (cause instanceof Error && /UNIQUE|constraint/i.test(cause.message)) throw new LearningConflictError('会话已存在。');
     throw cause;
   }
@@ -495,12 +534,13 @@ export function relinkDocument(db: Db, dataDir: string, sessionId: string, sourc
   if ('path' in source) {
     const linked = checkDocumentPath(source.path, row.file_type);
     db.run('UPDATE sessions SET file_path = ?, file_size = ?, last_used_at = ? WHERE id = ?', [linked.path, linked.size, now, sessionId]);
-    if (row.file_path === null) removeDocument(dataDir, sessionId, row.file_type);
+    if (row.file_path === null) removeDocument(db, dataDir, sessionId, row.file_type);
     return;
   }
-  checkDocumentContent(source.content, row.file_type);
-  writeDocument(dataDir, sessionId, row.file_type, source.content);
-  db.run('UPDATE sessions SET file_path = NULL, file_size = ?, last_used_at = ? WHERE id = ?', [source.content.length, now, sessionId]);
+  const size = checkDocumentContent(source.content, row.file_type);
+  writeDocument(db, dataDir, sessionId, row.file_type, source.content, () => {
+    db.run('UPDATE sessions SET file_path = NULL, file_size = ?, last_used_at = ? WHERE id = ?', [size, now, sessionId]);
+  });
 }
 
 /** 课件页数变了（文件被修改、重新选择了文件）：按新页数更新，阅读位置收到范围内；超出的页上的讲解与问答保留。 */
@@ -669,6 +709,7 @@ export function editQuestion(
     if (!original || original.conversation_id !== conversationId || original.role !== 'user' || original.kind !== 'question') {
       throw new LearningInputError('消息内容无效。');
     }
+    if (original.page_number > session.totalPages) throw new LearningInputError('页码无效。');
     const currentPath = readBranchPath(db, conversationId) ?? [];
     const originalQuotes = storedJson(z.array(Quote), original.quotes_json) ?? [];
     const originalAttachments = storedJson(Attachments, original.attachments_json) ?? [];
@@ -694,6 +735,7 @@ export function editQuestion(
     // Creation order is stable across reloads; the selected ancestry, not numeric sequence, chooses the visible branch.
     const userSequence = Number(db.get<{ last: number }>('SELECT coalesce(max(sequence), -1) AS last FROM messages WHERE session_id = ?', [sessionId])?.last ?? -1) + 1;
     const answerSequence = userSequence + 1;
+    if (answerSequence > MAX_MESSAGE_SEQUENCE) throw new LearningInputError('消息内容无效。');
     db.run(
       `INSERT INTO messages (id, session_id, conversation_id, sequence, role, page_number, kind, content, quotes_json,
          attachments_json, reasoning, tools_json, status, error, request_id, parent_request_id, budget_json, updated_at)
@@ -775,7 +817,7 @@ export function deleteSession(db: Db, dataDir: string, sessionId: string): void 
   if (!row) throw new LearningNotFoundError('会话不存在。');
   const attachments = db.all<{ id: string; media_type: ImageMediaType }>('SELECT id, media_type FROM attachments WHERE session_id = ?', [sessionId]);
   db.run('DELETE FROM sessions WHERE id = ?', [sessionId]);
-  if (row.file_path === null) removeDocument(dataDir, sessionId, row.file_type);
+  if (row.file_path === null) removeDocument(db, dataDir, sessionId, row.file_type);
   for (const attachment of attachments) rmSync(attachmentPath(dataDir, attachment.id, attachment.media_type), { force: true });
 }
 
@@ -795,7 +837,7 @@ export function createConversation(db: Db, sessionId: string, id: unknown, now =
 }
 
 /**
- * 关闭一个对话：删除它的问答、模型上下文与检查点（外键级联），以及这些问答发送过的截图。
+ * 关闭一个对话：删除它的问答、模型上下文与检查点（外键级联），以及仅由这个对话引用的截图。
  * 会话至少保留一个对话；还没发送的截图不属于任何对话，不受影响。
  */
 export function deleteConversation(db: Db, dataDir: string, sessionId: string, conversationId: string): void {
@@ -808,13 +850,15 @@ export function deleteConversation(db: Db, dataDir: string, sessionId: string, c
       throw new LearningConflictError('会话至少要保留一个对话。');
     }
     const attachments = db.all<{ id: string; media_type: ImageMediaType }>(
-      `SELECT attachments.id, attachments.media_type FROM attachments
-       WHERE attachments.session_id = ? AND attachments.id IN (
-         SELECT json_each.value FROM messages, json_each(messages.attachments_json) WHERE messages.conversation_id = ?)`,
-      [sessionId, conversationId],
+      `DELETE FROM attachments WHERE session_id = ? AND id IN (
+         SELECT json_each.value FROM messages, json_each(messages.attachments_json) WHERE messages.conversation_id = ?
+         EXCEPT
+         SELECT json_each.value FROM messages, json_each(messages.attachments_json)
+          WHERE messages.session_id = ? AND messages.conversation_id IS NOT ?
+       ) RETURNING id, media_type`,
+      [sessionId, conversationId, sessionId, conversationId],
     );
     db.run('DELETE FROM conversations WHERE id = ?', [conversationId]);
-    for (const attachment of attachments) db.run('DELETE FROM attachments WHERE id = ?', [attachment.id]);
     return attachments;
   });
   for (const attachment of removed) rmSync(attachmentPath(dataDir, attachment.id, attachment.media_type), { force: true });
@@ -825,16 +869,12 @@ const SEARCH_LIMIT = 50;
 
 /** 第一处命中左右各 radius 个字符的单行摘录（同原前端 matchSnippet）。 */
 export function matchSnippet(text: string, query: string, radius = SNIPPET_RADIUS): string {
-  const raw = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const raw = text.trim();
   const index = raw.toLowerCase().indexOf(query.toLowerCase());
   if (index < 0) return '';
   const start = Math.max(0, index - radius);
   const end = Math.min(raw.length, index + query.length + radius);
-  return `${start > 0 ? '…' : ''}${raw.slice(start, end)}${end < raw.length ? '…' : ''}`;
-}
-
-function likePattern(query: string): string {
-  return `%${query.replace(/[\\%_]/g, char => `\\${char}`)}%`;
+  return `${start > 0 ? '…' : ''}${raw.slice(start, end).replace(/[\r\n]+/g, ' ')}${end < raw.length ? '…' : ''}`;
 }
 
 /**
@@ -842,7 +882,7 @@ function likePattern(query: string): string {
  * 匹配，最近更新在前。messageCount 只数问答（讲解不算对话）。
  */
 export function searchSessions(db: Db, query: unknown): SessionSearchRow[] {
-  const q = typeof query === 'string' ? query.trim().slice(0, 200) : '';
+  const q = typeof query === 'string' ? query.trim() : '';
   const count = "(SELECT count(*) FROM messages m WHERE m.session_id = s.id AND m.kind <> 'explain' AND m.content <> '')";
   const base = `SELECT s.id, s.title, s.file_name, s.file_type, s.updated_at, ${count} AS message_count`;
   const toRow = (row: Record<string, unknown>, matchKind: SessionSearchRow['matchKind'], snippet: string): SessionSearchRow => ({
@@ -853,18 +893,18 @@ export function searchSessions(db: Db, query: unknown): SessionSearchRow[] {
     const rows = db.all(`${base} FROM sessions s ORDER BY s.updated_at DESC, s.id ASC LIMIT ${SEARCH_LIMIT}`);
     return rows.map(row => toRow(row, 'title', ''));
   }
-  const pattern = likePattern(q);
+  // instr 按字面搜索，避免 LIKE 的模式长度上限，也不用转义 %、_ 和反斜杠。
   const rows = db.all(
     `${base},
-       CASE WHEN s.title LIKE ? ESCAPE '\\' THEN 'title' WHEN s.file_name LIKE ? ESCAPE '\\' THEN 'file' ELSE 'message' END AS match_kind,
-       CASE WHEN s.title LIKE ? ESCAPE '\\' OR s.file_name LIKE ? ESCAPE '\\' THEN NULL ELSE
-         (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.content LIKE ? ESCAPE '\\'
+       CASE WHEN instr(lower(s.title), needle) THEN 'title' WHEN instr(lower(s.file_name), needle) THEN 'file' ELSE 'message' END AS match_kind,
+       CASE WHEN instr(lower(s.title), needle) OR instr(lower(s.file_name), needle) THEN NULL ELSE
+         (SELECT m.content FROM messages m WHERE m.session_id = s.id AND instr(lower(m.content), needle)
           ORDER BY m.sequence ASC, m.id ASC LIMIT 1) END AS matched_content
-     FROM sessions s
-     WHERE s.title LIKE ? ESCAPE '\\' OR s.file_name LIKE ? ESCAPE '\\'
-       OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.content LIKE ? ESCAPE '\\')
+     FROM sessions s CROSS JOIN (SELECT lower(?) AS needle)
+     WHERE instr(lower(s.title), needle) OR instr(lower(s.file_name), needle)
+       OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND instr(lower(m.content), needle))
      ORDER BY s.updated_at DESC, s.id ASC LIMIT ${SEARCH_LIMIT}`,
-    [pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern],
+    [q],
   );
   return rows.map((row) => {
     const kind = row['match_kind'] as SessionSearchRow['matchKind'];

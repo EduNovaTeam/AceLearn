@@ -326,6 +326,27 @@ describe('app settings v2', () => {
     expect(server.settings.resolve('translate')).toMatchObject({ configId: 'default', modelId: 'main-model' });
   });
 
+  it.each([
+    { model: 'user-model', apiKey: '', expectedModel: 'user-model', expectedKey: 'env-key' },
+    { model: '', apiKey: 'user-key', expectedModel: 'env-model', expectedKey: 'user-key' },
+    { model: 'user-model', apiKey: 'user-key', expectedModel: 'user-model', expectedKey: 'user-key' },
+  ])('only fills empty model fields when seeding $model / $apiKey', ({ model, apiKey, expectedModel, expectedKey }) => {
+    server.settings.patch({ models: [row({ model, apiKey })] });
+    server.settings.seedFromEnvironment({
+      DECKRUSH_MODEL_BASE_URL: ' http://127.0.0.1:1234/v1 ', DECKRUSH_MODEL_ID: ' env-model ', DECKRUSH_MODEL_API_KEY: ' env-key ',
+    });
+    expect(server.settings.get().models[0]).toEqual(row({
+      baseUrl: 'http://127.0.0.1:1234/v1', model: expectedModel, apiKey: expectedKey,
+    }));
+  });
+
+  it('does not fill even empty fields once the user has chosen a model endpoint', () => {
+    const configured = row({ baseUrl: 'http://127.0.0.1:1234/v1' });
+    server.settings.patch({ models: [configured] });
+    server.settings.seedFromEnvironment({ DECKRUSH_MODEL_ID: 'env-model', DECKRUSH_MODEL_API_KEY: 'env-key' });
+    expect(server.settings.get().models).toEqual([configured]);
+  });
+
   it('seeds the default row from the environment only while its base URL is empty', () => {
     server.settings.patch({
       models: [

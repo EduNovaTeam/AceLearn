@@ -68,18 +68,13 @@ export class SettingsStore {
     const first = current.models[0];
     if (!first || first.baseUrl) return;
     const baseUrl = (env['DECKRUSH_MODEL_BASE_URL'] ?? '').trim();
-    const model = (env['DECKRUSH_MODEL_ID'] ?? '').trim();
-    const apiKey = (env['DECKRUSH_MODEL_API_KEY'] ?? '').trim();
+    const model = first.model ? '' : (env['DECKRUSH_MODEL_ID'] ?? '').trim();
+    const apiKey = first.apiKey ? '' : (env['DECKRUSH_MODEL_API_KEY'] ?? '').trim();
     if (!baseUrl && !model && !apiKey) return;
-    const models = current.models.map((row, index): ModelConfig => index === 0
-      ? {
-        ...row,
-        ...(baseUrl ? { baseUrl } : {}),
-        ...(model ? { model } : {}),
-        ...(apiKey ? { apiKey } : {}),
-      }
-      : row);
-    this.save({ ...current, models });
+    if (baseUrl) first.baseUrl = baseUrl;
+    if (model) first.model = model;
+    if (apiKey) first.apiKey = apiKey;
+    this.save(current);
   }
 
   /**

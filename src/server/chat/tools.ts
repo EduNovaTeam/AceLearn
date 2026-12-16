@@ -7,6 +7,7 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import type { PromptLanguage } from '@/lib/ai/context';
 import type { PageImageResult, PageImageTurn } from './page-images';
+import { estimateText, truncateToTokens } from './tokens';
 
 /** 一次 read_pages 最多读取的页数（与工具参数描述一致）。 */
 const MAX_PAGES = 10;
@@ -37,25 +38,6 @@ export interface ReadPagesResult {
   remaining_budget_tokens: number;
 }
 
-function estimateTokens(text: string): number {
-  if (!text) return 0;
-  return Math.max(1, Math.ceil(Buffer.byteLength(text, 'utf8') / 3));
-}
-
-/** 截到不超过 tokens 的最长前缀（按字符二分，避免切开代理对）。 */
-function truncateToTokens(text: string, tokens: number): string {
-  if (tokens <= 0) return '';
-  if (estimateTokens(text) <= tokens) return text;
-  let low = 0, high = text.length;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if (estimateTokens(text.slice(0, middle)) <= tokens) low = middle; else high = middle - 1;
-  }
-  const last = low > 0 ? text.charCodeAt(low - 1) : 0;
-  if (last >= 0xd800 && last <= 0xdbff) low -= 1;
-  return text.slice(0, low);
-}
-
 export function readPages(state: ReadPagesState, requested: readonly number[]): ReadPagesResult {
   const unique = [...new Set(requested)];
   const results: ReadPagesItem[] = [];
@@ -77,7 +59,7 @@ export function readPages(state: ReadPagesState, requested: readonly number[]): 
       results.push({ page, unavailable_reason: '该页没有可提供的文字' });
       continue;
     }
-    const cost = estimateTokens(text);
+    const cost = estimateText(text);
     if (state.budgetTokens < cost) {
       const truncated = truncateToTokens(text, state.budgetTokens);
       state.budgetTokens = 0;

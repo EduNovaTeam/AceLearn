@@ -56,7 +56,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     server.once('error', reject);
     await promise;
   } catch (cause) {
-    memoryWorker.stop();
+    await memoryWorker.stop();
     db.close();
     throw cause;
   }
@@ -71,13 +71,12 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     settings,
     close: () => {
       if (closed) return closed;
-      const done = Promise.withResolvers<void>();
-      closed = done.promise;
-      memoryWorker.stop();
-      listening.close((error) => {
+      const done = Promise.withResolvers<Error | undefined>();
+      closed = Promise.all([done.promise, memoryWorker.stop()]).then(([error]) => {
         db.close();
-        if (error) done.reject(error); else done.resolve();
+        if (error) throw error;
       });
+      listening.close(error => done.resolve(error));
       // A still-running answer stream would otherwise keep close() waiting after the window is gone.
       if ('closeAllConnections' in listening) listening.closeAllConnections();
       return closed;

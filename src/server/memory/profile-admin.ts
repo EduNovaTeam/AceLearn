@@ -10,7 +10,7 @@ import {
   listProfileFacts, upsertProfileFact, type FactRow, type MemoryChunkRow,
 } from './repository';
 import {
-  clamp, isoSeconds, jsonDecode, jsonText, normalizeFactClaim, normalizeList, utcNowSeconds,
+  clamp, isoSeconds, jsonDecode, jsonText, normalizeList, utcNowSeconds,
 } from './text';
 
 export class ProfileAdminError extends Error {
@@ -112,16 +112,13 @@ function requireFact(db: Db, namespace: string, factId: string): FactRow {
   }
 }
 
-function applyManualValue(db: Db, namespace: string, fact: FactRow, value: string, now: string): FactRow {
+function applyManualValue(db: Db, namespace: string, fact: FactRow, value: string, now: string, history = fact.structured_payload.superseded): FactRow {
   try {
     return upsertProfileFact(db, {
       userId: namespace, factType: fact.fact_type, content: value,
-      structuredPayload: fact.structured_payload ?? {}, confidence: fact.confidence,
-      sensitivity: fact.sensitivity, sourceEventIds: fact.source_event_ids,
-      sourceMemoryOutputIds: fact.source_memory_output_ids,
-      activeSourceMemoryOutputIds: fact.active_source_memory_output_ids,
-      status: 'active', memoryPipelineManaged: Boolean(fact.memory_pipeline_managed),
-      sourceUpdatedAt: fact.source_updated_at ?? now, now, targetFactId: fact.id,
+      structuredPayload: { superseded: history }, confidence: fact.confidence,
+      sensitivity: fact.sensitivity, status: 'active', memoryPipelineManaged: false,
+      sourceUpdatedAt: now, now, targetFactId: fact.id,
       manualReplace: true, preserveStatus: true,
     });
   } catch (error) {
@@ -149,9 +146,13 @@ export function updateProfileSlot(db: Db, namespace: string, factId: string, cha
   }
 
   const updates: Record<string, unknown> = {};
-  if (newStatus && newStatus !== String(result.status ?? '')) {
+  if (newStatus && (newStatus !== result.status || (newStatus === 'outdated' && !result.user_disabled))) {
     updates['status'] = newStatus;
     updates['injectable'] = newStatus === 'active' ? 1 : 0;
+    updates['user_disabled'] = newStatus === 'active' ? 0 : 1;
+    if (newStatus === 'active' && result.memory_pipeline_managed && !result.active_source_memory_output_ids.length) {
+      updates['memory_pipeline_managed'] = 0;
+    }
   }
   if (delta !== null && delta !== 0) {
     updates['confidence'] = clamp(Number(result.confidence ?? 0) + delta, MANUAL_CONFIDENCE_FLOOR, MANUAL_CONFIDENCE_CEIL);
@@ -185,25 +186,19 @@ export function updateProfileSlot(db: Db, namespace: string, factId: string, cha
 
 export function restoreProfileSlotValue(db: Db, namespace: string, factId: string, index: number): FactRow {
   const fact = requireFact(db, namespace, factId);
-  const payload = fact.structured_payload && typeof fact.structured_payload === 'object' ? { ...fact.structured_payload } : {};
-  const chain = Array.isArray(payload['superseded']) ? [...payload['superseded'] as unknown[]] : [];
-  const position = Math.trunc(Number(index));
+  const history = fact.structured_payload.superseded;
+  const chain = Array.isArray(history) ? [...history] : [];
+  const position = index;
   if (!Number.isInteger(position) || position < 0 || position >= chain.length) throw new ProfileAdminError('历史记录不存在。', 404);
   const entry = chain[position];
   const restored = entry && typeof entry === 'object' ? String((entry as Record<string, unknown>)['content'] ?? '').trim() : '';
   if (!restored) throw new ProfileAdminError('历史记录不存在。', 404);
-  if (normalizeFactClaim(restored) === normalizeFactClaim(fact.content)) return { ...fact, cross_slot_superseded_ids: [] };
+  if (restored === fact.content) return { ...fact, cross_slot_superseded_ids: [] };
   const now = utcNowSeconds();
-  const saved = applyManualValue(db, namespace, fact, restored, now);
-  const merged = saved.structured_payload && typeof saved.structured_payload === 'object' ? { ...saved.structured_payload } : {};
-  const mergedChain = Array.isArray(merged['superseded']) ? [...merged['superseded'] as unknown[]] : [];
-  const dropAt = position + 1;
-  if (dropAt >= 0 && dropAt < mergedChain.length) mergedChain.splice(dropAt, 1);
-  merged['superseded'] = mergedChain;
-  db.run('UPDATE profile_facts SET structured_payload = ?, updated_at = ? WHERE id = ?', [jsonText(merged), now, factId]);
-  const after = requireFact(db, namespace, factId);
-  insertAudit(db, { userId: namespace, action: 'restore_profile_slot_value', objectType: 'user_profile_facts', objectId: factId, beforeState: fact, afterState: { ...after, restored_from: position }, now });
-  return { ...after, cross_slot_superseded_ids: [...(saved.cross_slot_superseded_ids ?? [])] };
+  chain.splice(position, 1);
+  const saved = applyManualValue(db, namespace, fact, restored, now, chain);
+  insertAudit(db, { userId: namespace, action: 'restore_profile_slot_value', objectType: 'user_profile_facts', objectId: factId, beforeState: fact, afterState: { ...saved, restored_from: position }, now });
+  return saved;
 }
 
 export const EVIDENCE_DELETABLE_KINDS = ['event', 'memory_output', 'superseded'];
@@ -276,8 +271,7 @@ export function getProfileSlotEvidence(db: Db, namespace: string, factId: string
     evidence.push({ ref: `event:${eventId}`, kind: 'event', kind_label: kindLabel, title, content, occurred_at: occurredAt, synthetic: source === undefined });
   }
 
-  const outputIds = [...new Set(normalizeList(fact.active_source_memory_output_ids).length
-    ? normalizeList(fact.active_source_memory_output_ids) : normalizeList(fact.source_memory_output_ids))];
+  const outputIds = [...new Set(fact.active_source_memory_output_ids)];
   if (outputIds.length) {
     const placeholders = outputIds.map(() => '?').join(',');
     const rows = db.all<Record<string, unknown>>(
@@ -356,7 +350,9 @@ function backfillChatMessageEvidence(db: Db, evidence: ProfileEvidenceItem[]): v
   }
 }
 
-export function deleteProfileFactEvidence(db: Db, namespace: string, factId: string, ref: string): { fact_id: string; removed: string; evidence_count: number } {
+export function deleteProfileFactEvidence(db: Db, namespace: string, factId: string, ref: string): {
+  fact_id: string; removed: string; evidence_count: number; status: string;
+} {
   const text = String(ref ?? '');
   const colon = text.indexOf(':');
   const kind = colon === -1 ? '' : text.slice(0, colon);
@@ -385,14 +381,17 @@ export function deleteProfileFactEvidence(db: Db, namespace: string, factId: str
     payload['superseded'] = chain;
   }
   const now = utcNowSeconds();
+  const withdrawn = kind === 'memory_output' && fact.memory_pipeline_managed && fact.status === 'active'
+    && fact.active_source_memory_output_ids.includes(target) && !activeOutputs.length;
   db.run(
     `UPDATE profile_facts SET structured_payload = ?, source_event_ids = ?, source_memory_output_ids = ?,
-       active_source_memory_output_ids = ?, updated_at = ? WHERE id = ?`,
-    [jsonText(payload), jsonText(events), jsonText(outputs), jsonText(activeOutputs), now, factId],
+       active_source_memory_output_ids = ?, status = ?, injectable = ?, updated_at = ? WHERE id = ?`,
+    [jsonText(payload), jsonText(events), jsonText(outputs), jsonText(activeOutputs),
+      withdrawn ? 'outdated' : fact.status, withdrawn ? 0 : fact.injectable, now, factId],
   );
   const after = requireFact(db, namespace, factId);
   insertAudit(db, { userId: namespace, action: 'unlink_profile_evidence', objectType: 'user_profile_facts', objectId: factId, beforeState: before, afterState: { ...after, removed_evidence: ref }, now });
-  return { fact_id: factId, removed: ref, evidence_count: events.length };
+  return { fact_id: factId, removed: ref, evidence_count: events.length, status: after.status };
 }
 
 export function deleteMemoryChunk(db: Db, namespace: string, chunkId: string): MemoryChunkRow {

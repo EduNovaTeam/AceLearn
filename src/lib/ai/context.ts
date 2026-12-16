@@ -38,13 +38,22 @@ Answer the question using the current page and the relevant conversation directl
 Answer the question using the current page and the relevant conversation directly; do not force the full-page explanation template.`,
 };
 
-/** `tools`: whether read_pages is offered for this question (false = nearby pages are inlined instead). */
-const MEMORY_RULES_ZH = `需要记住「用户正在做什么」（课程/任务/进度/待办）时用 memory_save；改写或删除片段前先用 memory_recall 拿 id。
-需要长期「用户是谁」（身份、水平、稳定偏好、目标）时用 profile_remember；检索长期画像用 profile_recall，删除前先拿 fact_id。
-不要把一次性寒暄、模型推断或隐私敏感信息写入记忆；工具返回「未保存」时不要重试。`;
-const MEMORY_RULES_EN = `Use memory_save for "what the user is doing" (course, task, progress, todo); call memory_recall first to get ids before updating or forgetting a chunk.
-Use profile_remember for durable "who the user is" (background, level, stable preferences, goals); use profile_recall to retrieve long-term profile facts and get fact_id before forgetting one.
-Do not store small talk, model inferences or sensitive private data; do not retry when a tool reports that nothing was saved.`;
+const MEMORY_RULES = {
+  zh: {
+    write: `需要记住「用户正在做什么」（课程/任务/进度/待办）时用 memory_save；需要长期记住「用户是谁」（身份、水平、稳定偏好、目标）时用 profile_remember。
+不要把一次性寒暄、模型推断或隐私敏感信息写入记忆；工具返回「未保存」时不要重试。`,
+    recall: '用 memory_recall 检索任务和进度片段，用 profile_recall 检索长期画像。',
+    edit: '调用 memory_update 或 memory_forget 前先用 memory_recall 确认片段 id，调用 profile_forget 前先用 profile_recall 确认 fact_id。',
+    noRecall: '无法检索已有记忆。只有已知准确的片段 id 时才能调用 memory_update 或 memory_forget，已知准确的 fact_id 时才能调用 profile_forget；不要猜测标识。',
+  },
+  en: {
+    write: `Use memory_save for what the user is doing (course, task, progress, todo) and profile_remember for durable facts about the user (background, level, stable preferences, goals).
+Do not store small talk, model inferences or sensitive private data; do not retry when a tool reports that nothing was saved.`,
+    recall: 'Use memory_recall for tasks and progress, and profile_recall for long-term profile facts.',
+    edit: 'Before calling memory_update or memory_forget, confirm the chunk id with memory_recall. Before calling profile_forget, confirm the fact_id with profile_recall.',
+    noRecall: 'Existing memories cannot be retrieved. Use memory_update or memory_forget only with a known, exact chunk id, and profile_forget only with a known, exact fact_id. Never guess an id.',
+  },
+};
 
 const SEARCH_RULES_ZH = `需要课件之外的资料、最新信息或要核实事实时，调用 web_search 联网搜索（可与 read_pages 在同一轮一并调用，搜索结果只在这一轮可用）；课件和对话足以回答时不要搜索。搜索词要短而具体，不要带用户的个人信息，也不要整段复制课件原文。
 回答里用到搜索结果时，在对应句末用 Markdown 链接标明来源，例如 [标题](链接)；不要编造搜索结果里没有的链接或内容；搜索返回错误时如实告诉用户搜索失败，并仅凭已有内容作答。`;
@@ -60,7 +69,11 @@ export function teachingRules(
   const rules = language === 'en' ? KIND_RULES_EN : KIND_RULES_ZH;
   const kindRules = kind === 'explain' ? rules.explain : tools ? rules.questionWithTools : rules.questionInline;
   const parts = [language === 'en' ? SHARED_RULES_EN : SHARED_RULES_ZH, kindRules];
-  if (extras?.write || extras?.recall) parts.push(language === 'en' ? MEMORY_RULES_EN : MEMORY_RULES_ZH);
-  if (extras?.search) parts.push(language === 'en' ? SEARCH_RULES_EN : SEARCH_RULES_ZH);
+  if (kind === 'question' && tools && extras) {
+    const memory = MEMORY_RULES[language];
+    if (extras.write) parts.push(memory.write, extras.recall ? memory.edit : memory.noRecall);
+    if (extras.recall) parts.push(memory.recall);
+    if (extras.search) parts.push(language === 'en' ? SEARCH_RULES_EN : SEARCH_RULES_ZH);
+  }
   return parts.join('\n');
 }

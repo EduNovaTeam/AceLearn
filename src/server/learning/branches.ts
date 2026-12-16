@@ -145,8 +145,8 @@ export function hasRunningMessages(db: Db, conversationId: string): boolean {
 }
 
 /**
- * chat_messages 的筛选条件：讲解属于整个会话（conversation_id 为空，各分支共享）；
- * 提问只取当前分支的请求。对话没有分支树（NULL）时不过滤，保持旧库与直接 /api/chat 的线性行为。
+ * 讲解各对话共享，提问只取本对话当前分支。界面轮按自己的 request_id 筛选；直接请求按当时的
+ * 界面叶节点筛选，显式 null 表示在第一条界面提问之前。没有分支树时保留原有的线性行为。
  */
 export function threadRows(db: Db, sessionId: string, conversationId: string): ThreadRows {
   const path = readBranchPath(db, conversationId);
@@ -155,26 +155,66 @@ export function threadRows(db: Db, sessionId: string, conversationId: string): T
   }
   return {
     clause: `session_id = ? AND (conversation_id IS NULL OR (conversation_id = ? AND
-      CASE WHEN json_valid(content) THEN json_extract(content, '$.request_id') END IN (SELECT value FROM json_each(?))))`,
+      CASE WHEN json_valid(content) THEN
+        json_type(content, '$.branch_anchor') = 'null'
+        OR coalesce(json_extract(content, '$.branch_anchor'), json_extract(content, '$.request_id')) IN (SELECT value FROM json_each(?))
+      END))`,
     params: [sessionId, conversationId, JSON.stringify(path)],
   };
 }
 
+/** 旧线性对话尚无选中路径，按界面追加问题时的顺序寻找末轮。 */
+function linearLeaf(db: Db, conversationId: string): string | null {
+  return db.get<{ request_id: string }>(
+    `SELECT request_id FROM messages WHERE conversation_id = ? AND kind = 'question' AND role = 'user'
+     ORDER BY sequence DESC, id DESC LIMIT 1`, [conversationId],
+  )?.request_id ?? null;
+}
+
 /**
- * 直接经 /api/chat 送来的新轮（没有先经过界面消息写入）：对话已有分支树时把请求追加到当前叶，
- * 使它进入后续轮次的模型历史；没有分支树（旧库/旧客户端）时不动，保持线性。
+ * /api/chat 允许直接提问，requestId 也不一定是 UUID。它只在模型历史中延续，不能作为下一轮界面提问的父节点。
+ * 同轮问答共用同一个锚点；界面已写入的轮次不需要锚点，仍按自己的 requestId 决定分支归属。
  */
-export function ensureChatRequestInBranch(db: Db, sessionId: string, conversationId: string, requestId: string): string[] | null {
-  if (!conversationId || !requestId) return null;
-  const row = db.get<{ branch_path_json: string | null }>(
-    'SELECT branch_path_json FROM conversations WHERE id = ? AND session_id = ?', [conversationId, sessionId],
+export function chatBranchAnchor(db: Db, conversationId: string, requestId: string): string | null | undefined {
+  if (requestExists(db, conversationId, requestId)) return undefined;
+  return readBranchPath(db, conversationId)?.at(-1) ?? linearLeaf(db, conversationId);
+}
+
+/** v9/v10 曾将直接请求追加到界面路径末尾。升级事务里把它们改挂在最后一个真实节点上。 */
+export function migrateChatBranchAnchors(db: Db): void {
+  const tables = new Set(db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'").map(row => row.name));
+  if (!tables.has('conversations') || !tables.has('messages') || !tables.has('chat_messages')) return;
+  const rows = db.all<{ id: string; branch_path_json: string | null }>(
+    `SELECT id, branch_path_json FROM conversations c WHERE branch_path_json IS NOT NULL
+       OR EXISTS (SELECT 1 FROM chat_messages WHERE conversation_id = c.id)`,
   );
-  const path = row ? parseBranchPath(row.branch_path_json) : null;
-  if (!path) return null;
-  if (path.includes(requestId)) return path;
-  const next = [...path, requestId];
-  writeBranchPath(db, conversationId, next);
-  return next;
+  for (const row of rows) {
+    const path = parseBranchPath(row.branch_path_json);
+    if (path) {
+      let end = path.length;
+      while (end && !requestExists(db, row.id, path[end - 1])) end -= 1;
+      if (end === path.length) continue;
+      const direct = path.splice(end);
+      db.run(
+        `UPDATE chat_messages SET content = json_set(content, '$.branch_anchor', ?)
+         WHERE conversation_id = ? AND CASE WHEN json_valid(content) THEN json_extract(content, '$.request_id') END
+           IN (SELECT value FROM json_each(?))`,
+        [path.at(-1) ?? null, row.id, JSON.stringify(direct)],
+      );
+      writeBranchPath(db, row.id, path);
+    } else if (row.branch_path_json === null) {
+      // 线性旧对话没有记录直调时的叶节点。保留在原线末尾，不向编辑过的兄弟分支泄露；无界面轮时属于前置历史。
+      const { changes } = db.run(
+        `UPDATE chat_messages SET content = json_set(content, '$.branch_anchor', ?)
+         WHERE conversation_id = ? AND CASE WHEN json_valid(content) THEN
+           json_type(content, '$.request_id') = 'text' AND json_extract(content, '$.request_id') NOT IN (
+             SELECT request_id FROM messages WHERE conversation_id = ? AND kind = 'question') END`,
+        [linearLeaf(db, row.id), row.id, row.id],
+      );
+      if (!changes) continue;
+    } else continue;
+    if (tables.has('context_checkpoints')) invalidateConversationCheckpoint(db, row.id);
+  }
 }
 
 /** old 是 next 的前缀：追加一轮时旧检查点仍然覆盖同一段原文，不必失效。 */

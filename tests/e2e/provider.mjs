@@ -67,6 +67,16 @@ createServer(async (req, res) => {
   function chunk(content, finishReason = null) {
     res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test-vision', choices: [{ index: 0, delta: { content }, finish_reason: finishReason }] })}\n\n`);
   }
+  if (input.includes('分段续写') || input.includes('连续截断') || input.startsWith('请紧接上文继续写')) {
+    const continuation = input.startsWith('请紧接上文继续写');
+    const limited = JSON.stringify(payload.messages).includes('连续截断');
+    chunk(continuation ? '乙段' : '甲段');
+    chunk('', !continuation || limited ? 'length' : 'stop');
+    done = true;
+    state.completed++;
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   const slow = input.includes('慢速'), wait = input.includes('等待'), feedback = state.feedback;
   const splitMath = input.includes('分段公式');
   const mathOnly = input.includes('仅公式');

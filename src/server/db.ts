@@ -9,11 +9,12 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ImageMediaType } from '@/lib/images';
+import { migrateChatBranchAnchors } from './learning/branches';
 
 export type DbValue = string | number | bigint | null | Uint8Array;
 export type DbRow = Record<string, unknown>;
 
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -313,6 +314,60 @@ CREATE TABLE IF NOT EXISTS selection_snapshots (
 );
 `;
 
+/** v11: an empty extraction is still a successful scan; a pending job can still be cooling down. */
+const MEMORY_PROGRESS = `
+ALTER TABLE memory_jobs ADD COLUMN last_success_cursor INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE memory_jobs ADD COLUMN last_success_at TEXT;
+ALTER TABLE profile_facts ADD COLUMN user_disabled INTEGER NOT NULL DEFAULT 0;
+CREATE TRIGGER release_session_extraction AFTER DELETE ON sessions BEGIN
+  DELETE FROM memory_jobs WHERE kind = 'phase1' AND source_session_id = OLD.id;
+END;
+`;
+
+const RESTORE_MEMORY_STATE = `
+DELETE FROM memory_jobs WHERE kind = 'phase1'
+  AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = memory_jobs.source_session_id);
+UPDATE memory_jobs AS j SET last_success_cursor = o.source_cursor FROM session_memory_outputs AS o
+  WHERE j.kind = 'phase1' AND j.user_id = o.user_id AND j.source_session_id = o.source_session_id;
+UPDATE memory_jobs SET last_success_at = (
+  SELECT completed_at FROM consolidation_runs WHERE user_id = memory_jobs.user_id AND status = 'succeeded'
+  ORDER BY completed_at DESC, rowid DESC LIMIT 1
+) WHERE kind = 'phase2';
+UPDATE memory_jobs SET input_fingerprint = (
+  SELECT selection_fingerprint FROM consolidation_runs WHERE user_id = memory_jobs.user_id AND status = 'failed'
+  ORDER BY completed_at DESC, rowid DESC LIMIT 1
+) WHERE kind = 'phase2' AND status IN ('backoff', 'exhausted');
+
+-- Only the user's latest explicit status change counts. Automatic expiry, supersession and
+-- confidence adjustments are not decisions about whether to use a preference.
+WITH decisions AS (
+  SELECT user_id, object_id, json_extract(after_state, '$.status') AS status,
+    ROW_NUMBER() OVER (PARTITION BY user_id, object_id ORDER BY rowid DESC) AS rank
+  FROM memory_audit_logs WHERE object_type = 'user_profile_facts' AND action = 'manage_profile_slot'
+    AND json_valid(after_state) AND EXISTS (SELECT 1 FROM json_each(after_state, '$.changed') WHERE value = 'status')
+)
+UPDATE profile_facts AS f SET user_disabled = 1, status = 'outdated', injectable = 0 FROM decisions AS d
+WHERE f.user_id = d.user_id AND f.id = d.object_id AND d.rank = 1 AND d.status = 'outdated' AND f.status <> 'deleted';
+WITH edits AS (
+  SELECT user_id, object_id, json_extract(after_state, '$.content') AS content,
+    ROW_NUMBER() OVER (PARTITION BY user_id, object_id ORDER BY rowid DESC) AS rank
+  FROM memory_audit_logs WHERE object_type = 'user_profile_facts'
+    AND action IN ('edit_profile_slot', 'restore_profile_slot_value') AND json_valid(after_state)
+)
+UPDATE profile_facts AS f SET memory_pipeline_managed = 0, active_source_memory_output_ids = '[]' FROM edits AS e
+WHERE f.user_id = e.user_id AND f.id = e.object_id AND e.rank = 1 AND f.content = e.content;
+`;
+
+/** Older clients could allocate the same sequence while an edit and an explanation were both saving. */
+function repairMessageOrder(db: Db): void {
+  db.exec(`WITH affected AS (
+    SELECT session_id FROM messages GROUP BY session_id, sequence HAVING COUNT(*) > 1
+  ), ranked AS MATERIALIZED (
+    SELECT id, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY sequence, rowid) - 1 AS ordinal
+    FROM messages WHERE session_id IN (SELECT session_id FROM affected)
+  ) UPDATE messages SET sequence = ranked.ordinal FROM ranked WHERE messages.id = ranked.id`);
+}
+
 /** 课件「一键翻译」的译文缓存（v4）：按（会话、页、目标语言）存一页译文，随会话级联删除。 */
 const TRANSLATIONS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS translations (
@@ -396,6 +451,7 @@ const MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
     'CREATE INDEX sessions_position ON sessions (position, id)',
     "ALTER TABLE learning_settings ADD COLUMN sidebar_position TEXT NOT NULL DEFAULT 'left' CHECK (sidebar_position IN ('left', 'top'))",
   ],
+  11: [MEMORY_SCHEMA, MEMORY_PROGRESS, RESTORE_MEMORY_STATE],
 };
 
 export interface RunResult { changes: number; lastInsertRowid: number }
@@ -441,20 +497,21 @@ export class Db {
 
   /** 嵌套调用用 SAVEPOINT，异常回滚。 */
   transaction<T>(work: () => T): T {
-    const savepoint = `deckrush_sp_${this.depth}`;
-    this.raw.exec(this.depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${savepoint}`);
-    this.depth += 1;
+    const depth = this.depth;
+    const savepoint = `deckrush_sp_${depth}`;
+    this.raw.exec(depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${savepoint}`);
+    this.depth++;
     try {
       const value = work();
-      this.depth -= 1;
-      this.raw.exec(this.depth === 0 ? 'COMMIT' : `RELEASE ${savepoint}`);
+      this.raw.exec(depth === 0 ? 'COMMIT' : `RELEASE ${savepoint}`);
       return value;
     } catch (cause) {
-      this.depth -= 1;
       try {
-        this.raw.exec(this.depth === 0 ? 'ROLLBACK' : `ROLLBACK TO ${savepoint}`);
-      } catch { /* 回滚失败时保留原始异常 */ }
+        this.raw.exec(depth === 0 ? 'ROLLBACK' : `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`);
+      } catch { /* SQLite may already have rolled back the transaction. Preserve the original error. */ }
       throw cause;
+    } finally {
+      this.depth = depth;
     }
   }
 
@@ -500,11 +557,16 @@ export function openDatabase(dataDir: string): Db {
           db.exec(CONVERSATIONS_SCHEMA);
           db.exec(CHECKPOINTS_SCHEMA);
           db.exec(MEMORY_SCHEMA);
+          db.exec(MEMORY_PROGRESS);
           db.exec(TRANSLATIONS_SCHEMA);
           db.exec(ATTACHMENTS_SCHEMA);
         } else {
           for (let next = version + 1; next <= SCHEMA_VERSION; next += 1) {
             for (const statement of MIGRATIONS[next] ?? []) db.exec(statement);
+            if (next === 11 && version >= 9 && db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'")) {
+              migrateChatBranchAnchors(db);
+              repairMessageOrder(db);
+            }
           }
         }
         db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);

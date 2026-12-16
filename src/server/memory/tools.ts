@@ -14,6 +14,7 @@ const MEMORY_MAX_CHARS = 600;
 
 function skipMessage(reason: string): string {
   if (reason === 'memory_disabled') return '用户已关闭学习记忆，本次未保存';
+  if (reason === 'profile_slot_disabled') return '用户已停用该画像条目，本次未保存';
   if (reason === 'empty_summary' || reason === 'empty_content') return '内容为空，未保存';
   if (reason === 'fact_type_not_agent_writable') return '该类型不属于「用户是什么样的人」，请改用记忆片段记录';
   return `未保存（${reason}）`;
@@ -31,12 +32,19 @@ export interface MemoryToolOptions {
   db: Db;
   callId?: string;
   chatSessionId?: string;
+  personalization?: boolean;
 }
 
 export function createMemoryTools(options: MemoryToolOptions) {
   const { db } = options;
   const root = LOCAL_ROOT_NAMESPACE;
   const callId = options.callId;
+  const chunkIdSource = options.personalization === false
+    ? '仅使用用户明确提供或本轮 memory_save 返回的片段 ID，不得猜测'
+    : '先用 memory_recall 获取确切的片段 ID，不得猜测';
+  const factIdSource = options.personalization === false
+    ? '仅使用用户明确提供或本轮 profile_remember 返回的画像 ID，不得猜测'
+    : '先用 profile_recall 获取确切的画像 ID，不得猜测';
 
   return {
     memory_save: tool({
@@ -57,7 +65,7 @@ export function createMemoryTools(options: MemoryToolOptions) {
       },
     }),
     memory_recall: tool({
-      description: '按当前话题检索用户的记忆片段（只读）。当回答需要接上用户正在做的事，或用户问「你记得我在做什么」时调用；查询用当前话题的关键词，不要粘贴整段对话。返回空列表表示没有相关记忆，不要编造。要改写或删除某条记忆时先用本工具拿到 id。',
+      description: '按当前话题检索用户的记忆片段（只读）。当回答需要接上用户正在做的事，或用户问「你记得我在做什么」时调用；查询用当前话题的关键词，不要粘贴整段对话。返回空列表表示没有相关记忆，不要编造。',
       inputSchema: z.object({
         query: z.string().describe('检索用的关键词或短句，建议 2 至 60 字'),
         limit: z.number().int().min(1).max(20).optional().describe('最多返回条数，默认 5'),
@@ -71,9 +79,9 @@ export function createMemoryTools(options: MemoryToolOptions) {
       },
     }),
     memory_update: tool({
-      description: '改写一条记忆片段（任务推进、状态变化时用）。先用 memory_recall 拿到 id，再传新的 summary / tags；未传的字段保持不变。',
+      description: `改写一条记忆片段（任务推进、状态变化时用）。${chunkIdSource}。传入新的 summary / tags；未传的字段保持不变。`,
       inputSchema: z.object({
-        chunk_id: z.string().describe('memory_recall 返回的 id'),
+        chunk_id: z.string().describe(chunkIdSource),
         summary: z.string().min(MEMORY_MIN_CHARS).max(MEMORY_MAX_CHARS).optional(),
         tags: z.array(z.string()).max(6).optional(),
       }),
@@ -86,8 +94,8 @@ export function createMemoryTools(options: MemoryToolOptions) {
       },
     }),
     memory_forget: tool({
-      description: '删除一条已经过期或记错的记忆片段。先用 memory_recall 拿到 id；只删确实不该保留的那一条，不要批量清理。删除不可撤销。',
-      inputSchema: z.object({ chunk_id: z.string().describe('memory_recall 返回的 id') }),
+      description: `删除一条已经过期或记错的记忆片段。${chunkIdSource}。只删确实不该保留的那一条，不要批量清理。删除不可撤销。`,
+      inputSchema: z.object({ chunk_id: z.string().describe(chunkIdSource) }),
       execute: (args) => {
         try {
           hardDeleteMemoryChunk(db, root, args.chunk_id);
@@ -116,7 +124,7 @@ export function createMemoryTools(options: MemoryToolOptions) {
       },
     }),
     profile_recall: tool({
-      description: '按查询检索用户的画像条目（只读）。当回答要沿用用户是谁（水平、偏好、长期目标），或用户问「你记得我什么」时调用；查询用关键词，不要粘贴整段对话。要删除某条画像前先用本工具拿到 fact_id。',
+      description: '按查询检索用户的画像条目（只读）。当回答要沿用用户是谁（水平、偏好、长期目标），或用户问「你记得我什么」时调用；查询用关键词，不要粘贴整段对话。',
       inputSchema: z.object({
         query: z.string().describe('检索关键词或短句，建议 2 至 60 字'),
         limit: z.number().int().min(1).max(20).optional().describe('最多返回条数，默认 5'),
@@ -127,8 +135,8 @@ export function createMemoryTools(options: MemoryToolOptions) {
       },
     }),
     profile_forget: tool({
-      description: '删除一条已经不准或用户要求忘掉的画像条目（软删除，保留审计）。先用 profile_recall 拿到 fact_id；只删用户明确否定/纠正的那一条，不要批量清理。',
-      inputSchema: z.object({ fact_id: z.string().describe('profile_recall 返回的 id') }),
+      description: `删除一条已经不准或用户要求忘掉的画像条目（软删除，保留审计）。${factIdSource}。只删用户明确否定/纠正的那一条，不要批量清理。`,
+      inputSchema: z.object({ fact_id: z.string().describe(factIdSource) }),
       execute: (args) => {
         try {
           softDeleteProfileFact(db, root, args.fact_id);

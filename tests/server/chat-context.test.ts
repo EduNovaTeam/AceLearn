@@ -1,17 +1,21 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { teachingRules } from '@/lib/ai/context';
 import type { ChatRequest } from '@/lib/learning/types';
-import { ensureCheckpointRow } from '@/server/chat/compaction';
-import { prepareChatContext, toModelMessages, type ChatCapabilities, type PreparedContext } from '@/server/chat/context';
+import { ChatContextBudgetError } from '@/server/chat/compaction';
+import { prepareChatContext, toModelMessages, type ChatCapabilities, type PrepareChatContextOptions, type PreparedContext } from '@/server/chat/context';
 import { appendChatMessage } from '@/server/chat/store';
+import { estimateMessages } from '@/server/chat/tokens';
 import { createSession, newSessionInput } from '@/server/learning/store';
 import { createTestServer, pdfBytes, type TestServer } from './helpers';
 
 let server: TestServer;
 beforeEach(() => { server = createTestServer(); });
-afterEach(() => server.cleanup());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  server.cleanup();
+});
 
 const png = 'data:image/png;base64,iVBORw0KGgo=';
 const jpeg = 'data:image/jpeg;base64,/9j/';
@@ -45,7 +49,10 @@ const capabilities = (overrides: Partial<ChatCapabilities> = {}): ChatCapabiliti
   imageInput: true, toolCalls: true, contextCompaction: true, ...overrides,
 });
 
-async function prepare(payload: ChatRequest, capabilityOverrides: Partial<ChatCapabilities> = {}): Promise<PreparedContext> {
+async function prepare(
+  payload: ChatRequest, capabilityOverrides: Partial<ChatCapabilities> = {},
+  options: Partial<Pick<PrepareChatContextOptions, 'contextWindowTokens' | 'forceCompaction' | 'screenshots' | 'memorySection'>> = {},
+): Promise<PreparedContext> {
   const currentUserMessageId = appendChatMessage(server.db, {
     sessionId: payload.sessionId, conversationId: payload.kind === 'question' ? payload.conversationId : null,
     role: 'user', text: payload.input, kind: payload.kind, page: payload.pageNumber, requestId: payload.requestId, status: 'done',
@@ -62,8 +69,9 @@ async function prepare(payload: ChatRequest, capabilityOverrides: Partial<ChatCa
     compaction: {
       modelName: 'compaction-model',
       contextWindowTokens: 131_072,
-      runner: async () => ({ text: '压缩后的检查点', reportedInputTokens: 0 }),
+      runner: async () => ({ text: '压缩后的检查点', finishReason: 'stop', reportedInputTokens: 0 }),
     },
+    ...options,
   });
 }
 
@@ -130,6 +138,78 @@ describe('question context assembly', () => {
     expect(prepared.current.text).toContain('临近三');
     expect(prepared.current.text).toContain('临近九');
     expect(prepared.current.text.indexOf('临近九')).toBeLessThan(prepared.current.text.indexOf(payload.input));
+  });
+
+  it.each([true, false])('fits the closest text into the actual window with compaction=%s', async contextCompaction => {
+    const { sessionId, documentId } = newSession();
+    addTurn(sessionId, 8, '为什么？', '已有完整回答');
+    const payload = request(sessionId, documentId, {
+      kind: 'question', input: '结合前页解释',
+      nearbyPages: [{ pageNumber: 5, text: '更远一页' }, { pageNumber: 7, text: '𐐀'.repeat(3000) }],
+    });
+    const prepared = await prepare(payload, { contextCompaction, imageInput: false, toolCalls: false }, {
+      contextWindowTokens: 8192, memorySection: '用户偏好'.repeat(50),
+    });
+    expect(prepared.current.text).toContain('用户偏好');
+    expect(prepared.current.text).toContain('𐐀');
+    expect(prepared.current.text).not.toMatch(/[\uD800-\uDFFF]/u);
+    expect(prepared.current.text).not.toContain('更远一页');
+    expect(prepared.current.text.endsWith(payload.input)).toBe(true);
+    expect(prepared.history.at(-1)?.text).toContain('已有完整回答');
+    const { system, messages } = toModelMessages(prepared);
+    expect(prepared.estimatedTokens).toBe(estimateMessages([{ role: 'system', content: system }, ...messages]));
+    expect(prepared.estimatedTokens).toBeLessThanOrEqual(prepared.inputBudget);
+  });
+
+  it('omits an optional memory section that would crowd out the current page', async () => {
+    const { sessionId, documentId } = newSession();
+    const payload = request(sessionId, documentId, { kind: 'question', input: '本次提问', nearbyPages: [] });
+    const prepared = await prepare(payload, { imageInput: false, toolCalls: false }, {
+      memorySection: '画像'.repeat(1100), contextWindowTokens: 8192,
+    });
+    expect(prepared.current.text).toContain('本次提问');
+    expect(prepared.current.text).toContain('当前页文字');
+    expect(prepared.current.text).not.toContain('画像');
+    expect(prepared.estimatedTokens).toBeLessThanOrEqual(prepared.inputBudget);
+  });
+
+  it('does not clip mandatory material to make an undersized window appear usable', async () => {
+    const { sessionId, documentId } = newSession();
+    const payload = request(sessionId, documentId, {
+      kind: 'question', currentPage: { pageNumber: 8, text: '必读'.repeat(1100) },
+    });
+    await expect(prepare(payload, { toolCalls: false }, { contextWindowTokens: 8192 })).rejects.toThrow(ChatContextBudgetError);
+  });
+
+  it('uses one consistent image reservation for mandatory and optional images', async () => {
+    vi.stubEnv('MODEL_IMAGE_TOKENS', 'not-a-budget');
+    const { sessionId, documentId } = newSession();
+    const payload = request(sessionId, documentId, { nearbyPages: [{ pageNumber: 9, image: jpeg, text: '' }] });
+    const prepared = await prepare(payload, {}, { contextWindowTokens: 28_000 });
+    expect(prepared.current.image).toBe(png);
+    expect(prepared.current.extraImages).toEqual([]);
+    expect(prepared.current.text).not.toContain('【图片 2】');
+    const { system, messages } = toModelMessages(prepared);
+    expect(prepared.estimatedTokens).toBe(estimateMessages([{ role: 'system', content: system }, ...messages]));
+    expect(prepared.estimatedTokens).toBeLessThanOrEqual(prepared.inputBudget);
+  });
+
+  it('numbers screenshots from the first actual image when the page is moved into the history', async () => {
+    for (const pageImage of [undefined, png]) {
+      const { sessionId, documentId } = newSession();
+      addTurn(sessionId, 8, '上个问题', '上个回答');
+      const payload = request(sessionId, documentId, {
+        kind: 'question', currentPage: { pageNumber: 8, text: '同一节', image: pageImage },
+      });
+      const prepared = await prepare(payload, {}, { screenshots: [jpeg, jpeg] });
+      expect(prepared.history[0].image).toBe(pageImage);
+      expect(prepared.current.image).toBeNull();
+      expect(prepared.current.text).toContain(pageImage ? '截图 1 见图片 2；截图 2 见图片 3' : '截图 1 见图片 1；截图 2 见图片 2');
+      const { system, messages } = toModelMessages(prepared);
+      expect(prepared.estimatedTokens).toBe(estimateMessages([{ role: 'system', content: system }, ...messages]));
+      const last = messages.at(-1)?.content as Array<{ type: string }>;
+      expect(last.filter(part => part.type === 'file')).toHaveLength(2);
+    }
   });
 
   it('sends no image parts anywhere when image input is disabled', async () => {
@@ -208,17 +288,9 @@ describe('nearby page reference deduplication', () => {
 
   it('resends the material when the run start was already compacted', async () => {
     const { sessionId, documentId } = newSession();
-    const first = addTurn(sessionId, 8, '旧问题一', '旧回答一');
-    addTurn(sessionId, 8, '旧问题二', '旧回答二');
-    ensureCheckpointRow(server.db, sessionId, sessionId);
-    server.db.run(
-      `UPDATE context_checkpoints SET checkpoint_text = '早前对话已压缩', covered_from_message_id = ?,
-         covered_through_message_id = ?, source_message_count = 2, source_hash = 'hash', format_version = 2
-       WHERE conversation_id = ?`,
-      [first.user, first.answer, sessionId],
-    );
+    for (let index = 1; index <= 4; index += 1) addTurn(sessionId, 8, `旧问题${index}`, `旧回答${index}`);
     const payload = request(sessionId, documentId, { kind: 'question', input: '继续问第八页。' });
-    const prepared = await prepare(payload);
+    const prepared = await prepare(payload, {}, { forceCompaction: true });
     expect(prepared.history[0].text.startsWith('[EARLIER CONVERSATION CHECKPOINT]')).toBe(true);
     expect(prepared.current.text).toContain('【课件材料：第 8 页】');
     expect(prepared.current.image).toBe(png);

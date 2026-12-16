@@ -92,8 +92,75 @@ const MODEL_CONTEXT_TABLES = `
   );
 `;
 
-/** 旧库逐版本升级到当前结构（v8）：补列、补表且保留已有数据。 */
+/** 旧库逐版本升级到当前结构：补列、补表且保留已有数据。 */
 describe('database migration', () => {
+  it('can write again after a deferred commit fails and after a nested rollback', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'acelearn-transaction-'));
+    const db = openDatabase(dataDir);
+    try {
+      db.exec(`CREATE TABLE parent(id INTEGER PRIMARY KEY);
+        CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)`);
+      expect(() => db.transaction(() => db.run('INSERT INTO child VALUES (1)'))).toThrow(/FOREIGN KEY/);
+      expect(db.raw.isTransaction).toBe(false);
+      db.transaction(() => {
+        db.run('INSERT INTO parent VALUES (2)');
+        expect(() => db.transaction(() => {
+          db.run('INSERT INTO child VALUES (3)');
+          throw new Error('cancel nested');
+        })).toThrow('cancel nested');
+        db.transaction(() => db.run('INSERT INTO child VALUES (2)'));
+      });
+      expect(db.all('SELECT * FROM child')).toEqual([{ id: 2 }]);
+    } finally { db.close(); rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
+  it('upgrades v10 job progress, manual decisions and duplicate message sequences without dropping evidence', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'acelearn-memory-migration-'));
+    try {
+      const old = openDatabase(dataDir);
+      try {
+        old.exec(`DROP TRIGGER release_session_extraction;
+          ALTER TABLE memory_jobs DROP COLUMN last_success_cursor;
+          ALTER TABLE memory_jobs DROP COLUMN last_success_at;
+          ALTER TABLE profile_facts DROP COLUMN user_disabled;
+          PRAGMA user_version = 10;
+          INSERT INTO sessions (id,title,document_id,file_name,file_type,file_size,total_pages,created_at,updated_at,last_used_at)
+            VALUES ('s','Title','d','a.pdf','pdf',1,1,1,1,1);
+          INSERT INTO messages (id,session_id,sequence,role,page_number,kind,content,status,request_id,updated_at) VALUES
+            ('a','s',1,'user',1,'explain','A','completed','one',1), ('b','s',1,'user',1,'explain','B','completed','two',1);
+          INSERT INTO memory_jobs (kind,user_id,job_key,source_session_id,status,created_at,updated_at) VALUES
+            ('phase1','u','s','s','succeeded','1','1'), ('phase1','u','old','old','pending','1','1'),
+            ('phase2','u','u',NULL,'exhausted','1','1');
+          INSERT INTO session_memory_outputs (id,user_id,source_session_id,source_cursor,source_fingerprint,source_updated_at,outcome,generated_at)
+            VALUES ('out','u','s',43,'fp','1','success','1');
+          INSERT INTO consolidation_runs (id,user_id,status,ownership_token,selection_fingerprint,created_at,completed_at) VALUES
+            ('r1','u','succeeded','token','prev','1','2'), ('r2','u','failed','token','failed-set','2','3');
+          INSERT INTO profile_facts (id,user_id,fact_type,content,memory_pipeline_managed,created_at,updated_at) VALUES
+            ('f','u','language','zh',1,'1','1'), ('g','u','language','en',1,'1','1');
+          INSERT INTO memory_audit_logs (id,user_id,action,object_type,object_id,after_state,created_at) VALUES
+            ('a','u','manage_profile_slot','user_profile_facts','f','{"changed":["status"],"status":"outdated"}','1'),
+            ('b','u','manage_profile_slot','user_profile_facts','f','{"changed":["confidence"],"status":"active"}','1'),
+            ('c','u','manage_profile_slot','user_profile_facts','g','{"changed":["status"],"status":"outdated"}','1'),
+            ('d','u','manage_profile_slot','user_profile_facts','g','{"changed":["status"],"status":"active"}','1'),
+            ('e','u','edit_profile_slot','user_profile_facts','g','{"content":"en"}','1');`);
+      } finally { old.close(); }
+      const db = openDatabase(dataDir);
+      try {
+        expect(db.all('SELECT content, sequence FROM messages ORDER BY sequence')).toEqual([{ content: 'A', sequence: 0 }, { content: 'B', sequence: 1 }]);
+        expect(db.all("SELECT last_success_cursor FROM memory_jobs WHERE kind='phase1'")).toEqual([{ last_success_cursor: 43 }]);
+        expect(db.get("SELECT input_fingerprint,last_success_at FROM memory_jobs WHERE kind='phase2'"))
+          .toEqual({ input_fingerprint: 'failed-set', last_success_at: '2' });
+        expect(db.get("SELECT status,user_disabled,injectable FROM profile_facts WHERE id='f'"))
+          .toEqual({ status: 'outdated', user_disabled: 1, injectable: 0 });
+        expect(db.get("SELECT status,user_disabled,memory_pipeline_managed FROM profile_facts WHERE id='g'"))
+          .toEqual({ status: 'active', user_disabled: 0, memory_pipeline_managed: 0 });
+        db.run("DELETE FROM sessions WHERE id='s'");
+        expect(db.all('SELECT kind FROM memory_jobs')).toEqual([{ kind: 'phase2' }]);
+        expect(db.get('SELECT id FROM session_memory_outputs')).toEqual({ id: 'out' });
+      } finally { db.close(); }
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
   it('upgrades a v1 database to the current schema without touching existing rows', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'deckrush-migration-'));
     try {
@@ -124,7 +191,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'profile_facts'")?.name)
           .toBe('profile_facts');
         expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'translations'")?.name)
@@ -160,7 +227,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
         expect(db.get<{ title: string }>("SELECT title FROM sessions WHERE id = 'session-1'")?.title).toBe('旧会话');
         expect(db.get<{ sidebar_pinned: number; chat_panel_json: string; translation_json: string | null }>(
           'SELECT sidebar_pinned, chat_panel_json, translation_json FROM learning_settings WHERE id = 1',
@@ -199,7 +266,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
         expect(db.get<{ content: string; attachments_json: string | null }>("SELECT content, attachments_json FROM messages WHERE id = 'message-1'"))
           .toEqual({ content: '旧问题', attachments_json: null });
         db.run("INSERT INTO attachments (id, session_id, media_type, byte_size, created_at) VALUES ('shot-1', 'session-1', 'image/png', 10, 5)");
@@ -240,7 +307,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
         expect(db.all('SELECT id, session_id, position, created_at FROM conversations')).toEqual([
           { id: 'session-1', session_id: 'session-1', position: 0, created_at: 1 },
         ]);
@@ -291,7 +358,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
         expect(db.get('SELECT id, file_name, file_path FROM sessions')).toEqual({ id: 'session-1', file_name: '旧课件.pdf', file_path: null });
         expect(db.get('SELECT sidebar_pinned, chat_panel_json, last_session_id FROM learning_settings')).toEqual({
           sidebar_pinned: 0, chat_panel_json: '{"collapsed":true,"width":512}', last_session_id: null,
@@ -348,7 +415,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
         expect(db.all('SELECT id, parent_request_id FROM messages ORDER BY sequence')).toEqual([
           { id: 'q1-user', parent_request_id: null }, { id: 'q1-answer', parent_request_id: null },
           { id: 'q2-user', parent_request_id: 'q1' }, { id: 'q2-answer', parent_request_id: 'q1' },
@@ -390,7 +457,7 @@ describe('database migration', () => {
 
       const db = openDatabase(dataDir);
       try {
-        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(10);
+        expect(db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(11);
         expect(db.get('SELECT content, reasoning, tools_json FROM messages')).toEqual({ content: '旧回答', reasoning: '旧思考', tools_json: null });
       } finally {
         db.close();

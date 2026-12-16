@@ -4,7 +4,7 @@ import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CHAT_LIMITS } from '@/lib/settings';
-import { createSession, newSessionInput } from '@/server/learning/store';
+import { createSession, deleteConversation, newSessionInput } from '@/server/learning/store';
 import { createTestServer, pdfBytes, type TestServer } from './helpers';
 
 const PNG = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
@@ -125,6 +125,46 @@ describe('question screenshots', () => {
     expect((await putMessages(sessionId, [question({ kind: 'explain', attachments: [own[0].id] })])).status).toBe(400);
     expect((await putMessages(sessionId, [question({ attachments: own.map(item => item.id) })])).status).toBe(400);
     expect((await putMessages(sessionId, [question({ attachments: own.slice(0, limit).map(item => item.id) })])).status).toBe(200);
+  });
+
+  it('removes a shared screenshot only after the last conversation referencing it closes', async () => {
+    const first = randomUUID(), second = randomUUID();
+    const base = `/api/learning/sessions/${sessionId}/conversations`;
+    for (const id of [first, second]) {
+      expect((await server.app.request(base, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }),
+      })).status).toBe(200);
+    }
+    const shared = await uploaded(), owned = await uploaded(), unsent = await uploaded();
+    expect((await putMessages(sessionId, [
+      question({ conversationId: first, attachments: [owned.id, shared.id] }),
+      question({ conversationId: second, sequence: 1, attachments: [shared.id] }),
+    ])).status).toBe(200);
+    const close = (id: string) => server.app.request(`${base}/${id}`, { method: 'DELETE' });
+    expect((await close(first)).status).toBe(200);
+    expect(files()).toEqual([`${shared.id}.png`, `${unsent.id}.png`].sort());
+    const image = await server.app.request(`${attachmentsPath(sessionId)}/${shared.id}`);
+    expect(image.status).toBe(200);
+    expect(new Uint8Array(await image.arrayBuffer())).toEqual(PNG);
+    expect((await server.app.request(`${attachmentsPath(sessionId)}/${shared.id}`, { method: 'DELETE' })).status).toBe(409);
+    expect((await close(second)).status).toBe(200);
+    expect(files()).toEqual([`${unsent.id}.png`]);
+    expect((await server.app.request(`${attachmentsPath(sessionId)}/${shared.id}`)).status).toBe(404);
+  });
+
+  it('does not delete screenshot files or records when closing the conversation fails', async () => {
+    const id = randomUUID();
+    const base = `/api/learning/sessions/${sessionId}/conversations`;
+    expect((await server.app.request(base, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }),
+    })).status).toBe(200);
+    const shot = await uploaded();
+    expect((await putMessages(sessionId, [question({ conversationId: id, attachments: [shot.id] })])).status).toBe(200);
+    server.db.exec("CREATE TRIGGER prevent_close BEFORE DELETE ON conversations BEGIN SELECT RAISE(ABORT, 'still open'); END;");
+    expect(() => deleteConversation(server.db, server.dataDir, sessionId, id)).toThrow('still open');
+    expect(files()).toEqual([`${shot.id}.png`]);
+    expect((await server.app.request(`${attachmentsPath(sessionId)}/${shot.id}`)).status).toBe(200);
+    expect((await server.app.request(`${attachmentsPath(sessionId)}/${shot.id}`, { method: 'DELETE' })).status).toBe(409);
   });
 
   it('deleting a session removes its screenshot files and records', async () => {

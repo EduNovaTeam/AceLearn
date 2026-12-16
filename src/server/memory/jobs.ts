@@ -1,13 +1,14 @@
 /** 两阶段作业、会话输出、Phase-2 入选快照与合并提交。 */
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Db } from '@/server/db';
 import {
-  AUTOMATIC_DURABLE_FACT_TYPES, AUTHORITATIVE_PROFILE_PAYLOAD_KEYS, ownEntry,
+  AUTOMATIC_DURABLE_FACT_TYPES, AUTHORITATIVE_PROFILE_PAYLOAD_KEYS, ownEntry, slotKeyForFact,
 } from './catalog';
-import type { PlannedOperation } from './consolidation';
+import { isProtectedProfileFact, sameProfileClaim, type PlannedOperation } from './consolidation';
 import {
   decodeFact, decodeJob, decodeSessionOutput, enqueuePhase2Job, getMemorySummary, insertAudit,
-  upsertProfileFact, writeSummary, type FactRow, type MemoryJobRow, type SessionMemoryOutputRow,
+  listProfileFacts, upsertProfileFact, writeSummary, type FactRow, type MemoryJobRow, type SessionMemoryOutputRow,
 } from './repository';
 import {
   canonicalJson, jsonDecode, jsonText, normalizeList, parseUtc, sha256Hex,
@@ -16,10 +17,6 @@ import {
 
 export function phase1EnqueueWatermark(hint?: string | null): string {
   return `${utcNowMicros()}:${randomUUID()}:${String(hint ?? '').slice(0, 200)}`;
-}
-
-export function phase2EnqueueWatermark(hint?: string | null): string {
-  return `${utcNowMicros()}:phase2:${randomUUID()}:${String(hint ?? '').slice(0, 200)}`;
 }
 
 export interface ClaimResult {
@@ -63,6 +60,8 @@ export function claimPhase1Job(db: Db, input: ClaimPhase1Input): ClaimResult {
     const now = utcNowSeconds(nowDate);
     const lease = utcNowSeconds(new Date(nowDate.getTime() + leaseSeconds * 1000));
     const key = String(input.sourceSessionId);
+    // 会话可能在扫描后、排在它前面的提取请求期间被关闭。
+    if (!db.get('SELECT 1 FROM sessions WHERE id = ?', [key])) return { outcome: 'skipped', reason: 'session_missing' };
     let job = readJob(db, 'phase1', input.userId, key);
     if (!job) {
       db.run(
@@ -72,7 +71,10 @@ export function claimPhase1Job(db: Db, input: ClaimPhase1Input): ClaimResult {
       );
       job = readJob(db, 'phase1', input.userId, key);
     } else {
-      const incoming = String(input.inputWatermark ?? '');
+      // 讲解和在途回答写入不会另发学习事件；成功作业仍须识别游标后的消息。
+      const advanced = job.status === 'succeeded' && db.get(
+        'SELECT 1 FROM chat_messages WHERE session_id = ? AND id > ? LIMIT 1', [key, job.last_success_cursor]);
+      const incoming = input.inputWatermark || (advanced ? phase1EnqueueWatermark('new_messages') : '');
       const terminal = ['succeeded', 'backoff', 'exhausted', 'failed'].includes(job.status);
       if (incoming && incoming !== String(job.input_watermark ?? '') && terminal) {
         db.run(
@@ -170,7 +172,9 @@ export function heartbeatPhase1Job(db: Db, userId: string, sourceSessionId: stri
   ).changes === 1;
 }
 
-export function completePhase1JobUpToDate(db: Db, userId: string, sourceSessionId: string, ownershipToken: string, sourceFingerprint: string): { outcome: string; reason?: string; pending_newer_input?: boolean } {
+export function completePhase1JobUpToDate(
+  db: Db, userId: string, sourceSessionId: string, ownershipToken: string, sourceFingerprint: string, sourceCursor: number,
+): { outcome: string; reason?: string; pending_newer_input?: boolean } {
   const now = utcNowSeconds();
   return db.transaction(() => {
     const key = String(sourceSessionId);
@@ -184,10 +188,10 @@ export function completePhase1JobUpToDate(db: Db, userId: string, sourceSessionI
     db.run(
       `UPDATE memory_jobs SET status = ?, last_outcome = 'up_to_date', worker_id = NULL, ownership_token = NULL,
          finished_at = ?, lease_expires_at = NULL, next_retry_at = NULL, retry_remaining = 3, last_error = NULL,
-         last_success_watermark = ?, last_success_fingerprint = ?, claimed_input_generation = NULL,
-         claimed_input_watermark = NULL, claimed_input_fingerprint = NULL, updated_at = ?
+         last_success_watermark = ?, last_success_fingerprint = ?, last_success_cursor = ?, last_success_at = ?,
+         claimed_input_generation = NULL, claimed_input_watermark = NULL, claimed_input_fingerprint = NULL, updated_at = ?
        WHERE kind = 'phase1' AND user_id = ? AND job_key = ?`,
-      [hasNewerInput ? 'pending' : 'succeeded', now, String(job.claimed_input_watermark ?? ''), sourceFingerprint, now, userId, key],
+      [hasNewerInput ? 'pending' : 'succeeded', now, String(job.claimed_input_watermark ?? ''), sourceFingerprint, sourceCursor, now, now, userId, key],
     );
     return { outcome: 'up_to_date', pending_newer_input: hasNewerInput };
   });
@@ -240,12 +244,12 @@ export function finishPhase1Job(db: Db, input: FinishPhase1Input): { outcome: st
     db.run(
       `UPDATE memory_jobs SET status = ?, last_outcome = ?, worker_id = NULL, ownership_token = NULL,
          finished_at = ?, lease_expires_at = NULL, next_retry_at = NULL, last_error = NULL, retry_remaining = 3,
-         last_success_watermark = ?, last_success_fingerprint = ?,
+         last_success_watermark = ?, last_success_fingerprint = ?, last_success_cursor = ?, last_success_at = ?,
          input_fingerprint = CASE WHEN input_generation = ? THEN ? ELSE input_fingerprint END,
          claimed_input_generation = NULL, claimed_input_watermark = NULL, claimed_input_fingerprint = NULL, updated_at = ?
        WHERE kind = 'phase1' AND user_id = ? AND job_key = ?`,
       [hasNewerInput ? 'pending' : 'succeeded', outcome, now, claimedWatermark, input.inputFingerprint,
-        claimedGeneration, input.inputFingerprint, now, input.userId, key],
+        Math.trunc(input.sourceCursor), now, claimedGeneration, input.inputFingerprint, now, input.userId, key],
     );
     if (prior !== null || outcome === 'succeeded') enqueuePhase2Job(db, input.userId, phase2Watermark);
     return { outcome, output_id: outcome === 'succeeded' ? outputId : null, pending_newer_input: hasNewerInput };
@@ -291,6 +295,27 @@ export function listSessionMemoryJobs(db: Db, userId: string): MemoryJobRow[] {
   return db.all<Record<string, unknown>>('SELECT * FROM memory_jobs WHERE user_id = ? ORDER BY kind, job_key', [userId]).map(decodeJob);
 }
 
+/** 用户暂停或进程退出不等于模型失败，保留预算和在途新增的输入。 */
+export function pauseMemoryJob(db: Db, kind: 'phase1' | 'phase2', userId: string, key: string, token: string): {
+  outcome: string; reason?: string;
+} {
+  return db.transaction(() => {
+    const now = utcNowSeconds();
+    const result = db.run(
+      `UPDATE memory_jobs SET status = 'pending', last_outcome = 'paused', worker_id = NULL, ownership_token = NULL,
+         finished_at = ?, lease_expires_at = NULL, claimed_input_generation = NULL,
+         claimed_input_watermark = NULL, claimed_input_fingerprint = NULL, updated_at = ?
+       WHERE kind = ? AND user_id = ? AND job_key = ? AND status = 'running' AND ownership_token = ?`,
+      [now, now, kind, userId, key, token]);
+    if (!result.changes) return { outcome: 'failed', reason: 'ownership_lost' };
+    if (kind === 'phase2') {
+      db.run("UPDATE consolidation_runs SET status = 'paused', completed_at = ? WHERE user_id = ? AND ownership_token = ? AND status = 'running'",
+        [now, userId, token]);
+    }
+    return { outcome: 'paused' };
+  });
+}
+
 export function listRecoverableJobs(db: Db, limit = 200): MemoryJobRow[] {
   if (limit <= 0) return [];
   const now = utcNowSeconds();
@@ -307,7 +332,26 @@ export function listRecoverableJobs(db: Db, limit = 200): MemoryJobRow[] {
 // ---------------------------------------------------------------------------
 // Phase-2
 // ---------------------------------------------------------------------------
-export interface ClaimPhase2Input { userId: string; workerId: string; leaseSeconds?: number; cooldownSeconds?: number }
+interface Phase2Selection { limit?: number; retentionDays?: number }
+export interface ClaimPhase2Input {
+  userId: string; workerId: string; leaseSeconds?: number; cooldownSeconds?: number; selection?: Phase2Selection;
+}
+
+/** 通知只表示「需要复查」，使用奖励或重复通知本身不重置失败预算。 */
+function refreshFailedSelection(db: Db, job: MemoryJobRow, fingerprint: string): boolean {
+  if (!job.input_fingerprint) {
+    // 老库没有可追溯的失败快照时，首次恢复只绑定当前选择，不重新发放次数。
+    db.run("UPDATE memory_jobs SET input_fingerprint = ? WHERE kind = 'phase2' AND user_id = ? AND job_key = ?",
+      [fingerprint, job.user_id, job.job_key]);
+    return false;
+  }
+  if (job.input_fingerprint === fingerprint) return false;
+  db.run(
+    `UPDATE memory_jobs SET status = 'pending', input_fingerprint = ?, retry_remaining = 3,
+       next_retry_at = NULL, last_error = NULL, updated_at = ? WHERE kind = 'phase2' AND user_id = ? AND job_key = ?`,
+    [fingerprint, utcNowSeconds(), job.user_id, job.job_key]);
+  return true;
+}
 
 export function claimPhase2Job(db: Db, input: ClaimPhase2Input): ClaimResult {
   return db.transaction(() => {
@@ -325,12 +369,23 @@ export function claimPhase2Job(db: Db, input: ClaimPhase2Input): ClaimResult {
     if (!job) throw new Error('Phase-2 job could not be materialised.');
     const leaseAt = parseUtc(job.lease_expires_at);
     if (job.status === 'running' && leaseAt && leaseAt.getTime() > nowDate.getTime()) return { outcome: 'running', job };
+    if (job.status === 'running') {
+      db.run("UPDATE consolidation_runs SET status = 'failed', failure = 'lease_expired', completed_at = ? WHERE user_id = ? AND ownership_token = ? AND status = 'running'",
+        [now, input.userId, job.ownership_token]);
+    }
+    // 中途暂停、租约过期也可能留下部分重试预算，须按这次真正要处理的选择集复核。
+    if (job.retry_remaining < 3) {
+      const selected = selectPhase2Inputs(db, input.userId, input.selection);
+      if (refreshFailedSelection(db, job, selectionFingerprint(selected.map(outputSnapshot)))) {
+        job = readJob(db, 'phase2', input.userId, input.userId)!;
+      }
+    }
     const retryAt = parseUtc(job.next_retry_at);
     if (retryAt && retryAt.getTime() > nowDate.getTime()) return { outcome: 'backoff', job };
     if (job.retry_remaining <= 0) return { outcome: 'exhausted', job };
     if (job.status === 'succeeded' && job.last_success_watermark === job.input_watermark) return { outcome: 'up_to_date', job };
-    if (cooldownSeconds && job.finished_at && job.status === 'succeeded') {
-      const finished = parseUtc(job.finished_at);
+    if (cooldownSeconds && job.last_success_at) {
+      const finished = parseUtc(job.last_success_at);
       if (finished && finished.getTime() + cooldownSeconds * 1000 > nowDate.getTime()) return { outcome: 'up_to_date', reason: 'cooldown', job };
     }
     const token = randomUUID();
@@ -338,7 +393,7 @@ export function claimPhase2Job(db: Db, input: ClaimPhase2Input): ClaimResult {
     db.run(
       `UPDATE memory_jobs SET status = 'running', last_outcome = 'claimed', worker_id = ?, ownership_token = ?,
          started_at = ?, finished_at = NULL, lease_expires_at = ?, next_retry_at = NULL, last_error = NULL,
-         claimed_input_watermark = ?, updated_at = ?
+         claimed_input_generation = input_generation, claimed_input_watermark = ?, updated_at = ?
        WHERE kind = 'phase2' AND user_id = ? AND job_key = ?`,
       [input.workerId, token, now, lease, claimedWatermark, now, input.userId, input.userId],
     );
@@ -430,11 +485,15 @@ export function selectionDiff(current: ReadonlyArray<Record<string, unknown>>, b
 export function enqueueIfSelectionChanged(db: Db, userId: string, options: { limit?: number; retentionDays?: number } = {}): { outcome: string; selection_diff?: unknown; job?: MemoryJobRow } {
   return db.transaction(() => {
     const job = readJob(db, 'phase2', userId, userId);
-    if (job && ['pending', 'running', 'backoff'].includes(job.status)) return { outcome: 'already_enqueued', job };
+    if (job && ['pending', 'running'].includes(job.status)) return { outcome: 'already_enqueued', job };
     const selected = selectPhase2Inputs(db, userId, options);
     const current = selected.map(outputSnapshot);
+    if (job && (job.status === 'backoff' || job.status === 'exhausted')) {
+      if (!refreshFailedSelection(db, job, selectionFingerprint(current))) return { outcome: job.status, job };
+      return { outcome: 'enqueued', job: readJob(db, 'phase2', userId, userId) ?? undefined };
+    }
     const baselineRow = db.get<{ id: string }>(
-      "SELECT id FROM consolidation_runs WHERE user_id = ? AND status = 'succeeded' ORDER BY completed_at DESC, id DESC LIMIT 1", [userId]);
+      "SELECT id FROM consolidation_runs WHERE user_id = ? AND status = 'succeeded' ORDER BY completed_at DESC, rowid DESC LIMIT 1", [userId]);
     let diff: SelectionDiff;
     if (!baselineRow) {
       diff = selectionDiff(current, []);
@@ -454,7 +513,7 @@ export function enqueueIfSelectionChanged(db: Db, userId: string, options: { lim
 export interface BeginRunResult {
   outcome: string; reason?: string; run_id?: string; changed?: boolean;
   selection_fingerprint?: string; input_watermark?: string; baseline_run_id?: string | null;
-  selection_diff?: Record<string, unknown>;
+  selection_diff?: SelectionDiff;
 }
 
 export function beginConsolidationRun(db: Db, userId: string, ownershipToken: string, selected: SessionMemoryOutputRow[]): BeginRunResult {
@@ -467,9 +526,13 @@ export function beginConsolidationRun(db: Db, userId: string, ownershipToken: st
       [userId, userId, ownershipToken]);
     if (!owned) return { outcome: 'failed', reason: 'ownership_lost' };
     const ownedJob = decodeJob(owned);
+    db.run(
+      `UPDATE memory_jobs SET claimed_input_fingerprint = ?,
+         input_fingerprint = CASE WHEN input_generation = claimed_input_generation THEN ? ELSE input_fingerprint END
+       WHERE kind = 'phase2' AND user_id = ? AND job_key = ?`, [fingerprint, fingerprint, userId, userId]);
     const watermark = String(ownedJob.claimed_input_watermark ?? '') || selected.map(row => row.source_updated_at).sort().pop() || '';
     const baselineRow = db.get<Record<string, unknown>>(
-      "SELECT id, selection_fingerprint FROM consolidation_runs WHERE user_id = ? AND status = 'succeeded' ORDER BY completed_at DESC, id DESC LIMIT 1",
+      "SELECT id, selection_fingerprint FROM consolidation_runs WHERE user_id = ? AND status = 'succeeded' ORDER BY completed_at DESC, rowid DESC LIMIT 1",
       [userId]);
     const baselineRunId = baselineRow ? String(baselineRow['id']) : null;
     let baselineValid = false;
@@ -507,7 +570,7 @@ export function beginConsolidationRun(db: Db, userId: string, ownershipToken: st
           output.source_updated_at, jsonText(outputSnapshot(output)), now],
       );
     }
-    return { outcome: 'claimed', run_id: runId, changed, selection_fingerprint: fingerprint, input_watermark: watermark, baseline_run_id: baselineRunId, selection_diff: diff as unknown as Record<string, unknown> };
+    return { outcome: 'claimed', run_id: runId, changed, selection_fingerprint: fingerprint, input_watermark: watermark, baseline_run_id: baselineRunId, selection_diff: diff };
   });
 }
 
@@ -519,28 +582,62 @@ function verifyPhase2Owner(db: Db, userId: string, ownershipToken: string, runId
     [runId, userId, userId, ownershipToken, ownershipToken]));
 }
 
+/** 模型推理期间用户可编辑、删证据或调整置信度；秒级 updated_at 不能充当版本号。 */
+function currentOperations(
+  db: Db, root: string, operations: PlannedOperation[], existingFacts: Record<string, Array<Record<string, unknown>>>,
+): PlannedOperation[] {
+  const blocked = new Set<string>();
+  const blockedSlots = new Set<string>();
+  for (const [namespace, expected] of Object.entries(existingFacts)) {
+    const previous = new Map(expected.map(row => [String(row['id']), row]));
+    for (const live of listProfileFacts(db, namespace)) {
+      const before = previous.get(live.id);
+      previous.delete(live.id);
+      if (!isProtectedProfileFact(live) && before && isDeepStrictEqual(live, {
+        ...before, usage_count: live.usage_count, last_usage: live.last_usage,
+      })) continue;
+      blocked.add(live.id);
+      if (live.slot_key) blockedSlots.add(live.slot_key);
+    }
+    // 本轮读取后被删除：不得把指向它的操作退化成 add，也不能再补一条同槽记录。
+    for (const [id, row] of previous) {
+      blocked.add(id);
+      if (row['slot_key']) blockedSlots.add(String(row['slot_key']));
+    }
+  }
+  return operations.filter(operation => {
+    if (operation.target_fact_ids.some(id => blocked.has(id))) return false;
+    if (operation.target_profile_id !== root) return true;
+    const slot = slotKeyForFact(String(operation.candidate['fact_type'] ?? ''));
+    return !slot || !blockedSlots.has(slot);
+  });
+}
+
 function applyConsolidationOperations(db: Db, rootUserId: string, operations: PlannedOperation[], runId: string, now: string): FactRow[] {
   const touched: FactRow[] = [];
   for (const operation of operations) {
     const candidate = { ...(operation.candidate ?? {}) } as Record<string, unknown>;
     const targetUserId = String(operation.target_profile_id || rootUserId);
     const action = String(operation.action ?? 'skip').toLowerCase();
-    let targetIds = uniqueSorted(normalizeList(operation.target_fact_ids));
-    if (targetIds.length) {
-      const placeholders = targetIds.map(() => '?').join(',');
-      const rows = db.all<{ id: string }>(
-        `SELECT id FROM profile_facts WHERE user_id = ? AND id IN (${placeholders})`, [targetUserId, ...targetIds]);
-      targetIds = rows.map(row => String(row.id));
-    }
-    if (action === 'merge' && targetIds.length) {
-      touched.push(mergeCandidateIntoFact(db, targetUserId, targetIds[0] ?? '', candidate, now));
+    if (action === 'skip') continue;
+    const targetIds = uniqueSorted(normalizeList(operation.target_fact_ids));
+    const targets = targetIds.length ? db.all<Record<string, unknown>>(
+      `SELECT * FROM profile_facts WHERE user_id = ? AND id IN (${targetIds.map(() => '?').join(',')})`,
+      [targetUserId, ...targetIds]).map(decodeFact) : [];
+    if (targets.length !== targetIds.length || targets.some(isProtectedProfileFact)) continue;
+    if (action === 'merge') {
+      const target = targets[0];
+      if (!target) continue;
+      // 同一批中的前一操作也可能已经替换了本槽，不能把原值的支撑归给新值。
+      if (target.slot_key && !sameProfileClaim(target.fact_type, target.content, String(candidate['claim'] ?? ''))) continue;
+      touched.push(mergeCandidateIntoFact(db, target, candidate, now));
       continue;
     }
     if (['replace', 'deprecate', 'conflict', 'archive', 'decay'].includes(action)) {
       if (action === 'decay') {
-        for (const factId of targetIds) {
-          const before = decodeFact(db.get<Record<string, unknown>>('SELECT * FROM profile_facts WHERE id = ?', [factId]) ?? {});
-          const decayed = Math.max(0.2, num(before.confidence, 0.5) * 0.9);
+        for (const before of targets) {
+          const factId = before.id;
+          const decayed = Math.min(before.confidence, Math.max(0.2, before.confidence * 0.9));
           db.run('UPDATE profile_facts SET confidence = ?, updated_at = ? WHERE id = ? AND user_id = ?', [decayed, now, factId, targetUserId]);
           const after = decodeFact(db.get<Record<string, unknown>>('SELECT * FROM profile_facts WHERE id = ?', [factId]) ?? {});
           insertAudit(db, { userId: targetUserId, action: 'memory_decay', objectType: 'user_profile_facts', objectId: factId, beforeState: before, afterState: after, now });
@@ -550,8 +647,8 @@ function applyConsolidationOperations(db: Db, rootUserId: string, operations: Pl
       }
       const nextStatus: Record<string, string> = { replace: 'outdated', deprecate: 'deprecated', conflict: 'conflicted', archive: 'archived' };
       const conflictGroupId = action === 'conflict' ? String(operation.conflict_group_id || `memory-conflict-${runId.slice(0, 12)}`) : null;
-      for (const factId of targetIds) {
-        const before = decodeFact(db.get<Record<string, unknown>>('SELECT * FROM profile_facts WHERE id = ?', [factId]) ?? {});
+      for (const before of targets) {
+        const factId = before.id;
         db.run(
           `UPDATE profile_facts SET status = ?, injectable = 0, conflict_group_id = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
           [nextStatus[action] ?? before.status, conflictGroupId, now, factId, targetUserId],
@@ -561,7 +658,7 @@ function applyConsolidationOperations(db: Db, rootUserId: string, operations: Pl
         touched.push(after);
       }
     }
-    if (['skip', 'deprecate', 'archive', 'decay'].includes(action)) continue;
+    if (['deprecate', 'archive', 'decay'].includes(action)) continue;
     const factType = String(candidate['fact_type'] ?? '');
     if (!ownEntry(AUTOMATIC_DURABLE_FACT_TYPES, factType)) throw new Error(`Automatic memory fact type is not allowed: ${factType}`);
     const payload = candidate['structured_payload'] && typeof candidate['structured_payload'] === 'object' ? { ...candidate['structured_payload'] as Record<string, unknown> } : {};
@@ -574,7 +671,7 @@ function applyConsolidationOperations(db: Db, rootUserId: string, operations: Pl
     const status = action === 'conflict' ? 'conflicted' : (expired ? 'outdated' : 'active');
     touched.push(upsertProfileFact(db, {
       userId: targetUserId, factType, content: String(candidate['claim'] ?? ''),
-      structuredPayload: payload, confidence: Number(candidate['confidence'] ?? 0.5) || 0.5,
+      structuredPayload: payload, confidence: num(candidate['confidence'] ?? 0.5, 0.5),
       sensitivity: String(candidate['sensitivity'] || 'low') as string,
       sourceEventIds: normalizeList(candidate['source_event_ids']), status, validUntil,
       sourceMemoryOutputIds: normalizeList(candidate['source_memory_output_ids']),
@@ -588,10 +685,8 @@ function applyConsolidationOperations(db: Db, rootUserId: string, operations: Pl
   return touched;
 }
 
-function mergeCandidateIntoFact(db: Db, targetUserId: string, targetFactId: string, candidate: Record<string, unknown>, now: string): FactRow {
-  const row = db.get<Record<string, unknown>>("SELECT * FROM profile_facts WHERE id = ? AND user_id = ? AND status <> 'deleted'", [targetFactId, targetUserId]);
-  if (!row) throw new Error('Semantic merge target does not exist in the requested scope.');
-  const before = decodeFact(row);
+function mergeCandidateIntoFact(db: Db, before: FactRow, candidate: Record<string, unknown>, now: string): FactRow {
+  const { id: targetFactId, user_id: targetUserId } = before;
   const factType = String(candidate['fact_type'] ?? '');
   if (!ownEntry(AUTOMATIC_DURABLE_FACT_TYPES, factType)) throw new Error(`Automatic memory fact type is not allowed: ${factType}`);
   const claim = String(candidate['claim'] ?? '').trim();
@@ -604,8 +699,9 @@ function mergeCandidateIntoFact(db: Db, targetUserId: string, targetFactId: stri
   const mergedOutputs = uniqueSorted([...priorOutputs, ...incomingOutputs]);
   const mergedActive = uniqueSorted([...normalizeList(before.active_source_memory_output_ids), ...incomingOutputs]);
   const hasNewEvidence = mergedEvents.length > new Set(priorEvents).size || mergedOutputs.length > new Set(priorOutputs).size;
-  let confidence = Math.max(num(before.confidence), Number(candidate['confidence'] ?? 0.5) || 0);
-  if (hasNewEvidence) confidence = Math.min(0.99, confidence + (1 - confidence) * 0.08);
+  const incomingConfidence = num(candidate['confidence'] ?? 0.5, 0.5);
+  let confidence = Math.max(before.confidence, incomingConfidence);
+  if (hasNewEvidence && incomingConfidence > 0) confidence = Math.min(0.99, confidence + (1 - confidence) * 0.08);
   const validUntil = candidate['valid_until'] === null || candidate['valid_until'] === undefined ? before.valid_until : String(candidate['valid_until']);
   const expiresAt = parseUtc(validUntil);
   const expired = Boolean(expiresAt && expiresAt.getTime() < Date.now());
@@ -634,14 +730,16 @@ function num(value: unknown, fallback = 0): number {
 
 export function commitConsolidation(db: Db, input: {
   userId: string; ownershipToken: string; runId: string; operations: PlannedOperation[];
+  existingFacts: Record<string, Array<Record<string, unknown>>>;
   summaryText: string; summaryTokenCount: number; summaryTokenBudget?: number;
 }): { outcome: string; reason?: string; facts?: FactRow[]; summary?: Record<string, unknown>; run_id?: string; pending_newer_input?: boolean } {
   const now = utcNowSeconds();
   return db.transaction(() => {
     if (!verifyPhase2Owner(db, input.userId, input.ownershipToken, input.runId)) return { outcome: 'failed', reason: 'ownership_lost' };
     const run = db.get<Record<string, unknown>>('SELECT input_watermark, selection_fingerprint, selection_diff FROM consolidation_runs WHERE id = ?', [input.runId]) ?? {};
+    const operations = currentOperations(db, input.userId, input.operations, input.existingFacts);
     awaitWithdrawChangedSupport(db, input.userId, jsonDecode<Record<string, unknown>>(run['selection_diff'], { added: [], modified: [], removed: [] }), now);
-    const facts = applyConsolidationOperations(db, input.userId, input.operations, input.runId, now);
+    const facts = applyConsolidationOperations(db, input.userId, operations, input.runId, now);
     facts.push(...finalizeWithdrawnSupport(db, input.userId, now));
     const summary = writeSummary(db, input.userId, {
       sourceRunId: input.runId,
@@ -668,11 +766,11 @@ export function commitConsolidation(db: Db, input: {
     db.run(
       `UPDATE memory_jobs SET status = ?, last_outcome = 'succeeded', worker_id = NULL, ownership_token = NULL,
          finished_at = ?, lease_expires_at = NULL, next_retry_at = NULL, retry_remaining = 3, last_error = NULL,
-         last_success_watermark = ?, last_success_fingerprint = ?,
+         last_success_watermark = ?, last_success_fingerprint = ?, last_success_at = ?,
          input_watermark = CASE WHEN input_watermark IS NULL OR input_watermark = '' THEN ? ELSE input_watermark END,
-         claimed_input_watermark = NULL, updated_at = ?
+         claimed_input_generation = NULL, claimed_input_watermark = NULL, claimed_input_fingerprint = NULL, updated_at = ?
        WHERE kind = 'phase2' AND user_id = ? AND job_key = ?`,
-      [hasNewerInput ? 'pending' : 'succeeded', now, runWatermark, String(run['selection_fingerprint'] ?? ''), runWatermark, now, input.userId, input.userId],
+      [hasNewerInput ? 'pending' : 'succeeded', now, runWatermark, String(run['selection_fingerprint'] ?? ''), now, runWatermark, now, input.userId, input.userId],
     );
     return { outcome: 'succeeded', facts, summary: summary as unknown as Record<string, unknown>, run_id: input.runId, pending_newer_input: hasNewerInput };
   });
@@ -696,6 +794,7 @@ function awaitWithdrawChangedSupport(db: Db, rootUserId: string, selectionDiff: 
   );
   for (const row of rows) {
     const fact = decodeFact(row);
+    if (isProtectedProfileFact(fact)) continue;
     const active = normalizeList(fact.active_source_memory_output_ids);
     const retained = active.filter(value => !withdrawn.has(value));
     if (retained.length === active.length) continue;
@@ -713,7 +812,7 @@ function finalizeWithdrawnSupport(db: Db, rootUserId: string, now: string): Fact
   );
   for (const row of rows) {
     const before = decodeFact(row);
-    if (normalizeList(before.active_source_memory_output_ids).length) continue;
+    if (isProtectedProfileFact(before) || normalizeList(before.active_source_memory_output_ids).length) continue;
     db.run("UPDATE profile_facts SET status = 'outdated', injectable = 0, updated_at = ? WHERE id = ? AND user_id = ?", [now, before.id, before.user_id]);
     const after = decodeFact(db.get<Record<string, unknown>>('SELECT * FROM profile_facts WHERE id = ?', [before.id]) ?? {});
     insertAudit(db, { userId: before.user_id, action: 'memory_support_withdrawn', objectType: 'user_profile_facts', objectId: before.id, beforeState: before, afterState: after, now });
@@ -749,17 +848,20 @@ export function completeUnchangedConsolidation(db: Db, userId: string, ownership
     db.run(
       `UPDATE memory_jobs SET status = ?, last_outcome = 'up_to_date', worker_id = NULL, ownership_token = NULL,
          finished_at = ?, lease_expires_at = NULL, next_retry_at = NULL, retry_remaining = 3, last_error = NULL,
-         last_success_watermark = ?, last_success_fingerprint = ?,
+         last_success_watermark = ?, last_success_fingerprint = ?, last_success_at = ?,
          input_watermark = CASE WHEN input_watermark IS NULL OR input_watermark = '' THEN ? ELSE input_watermark END,
-         claimed_input_watermark = NULL, updated_at = ?
+         claimed_input_generation = NULL, claimed_input_watermark = NULL, claimed_input_fingerprint = NULL, updated_at = ?
        WHERE kind = 'phase2' AND user_id = ? AND job_key = ?`,
-      [hasNewerInput ? 'pending' : 'succeeded', now, runWatermark, String(run['selection_fingerprint'] ?? ''), runWatermark, now, userId, userId],
+      [hasNewerInput ? 'pending' : 'succeeded', now, runWatermark, String(run['selection_fingerprint'] ?? ''), now, runWatermark, now, userId, userId],
     );
     return { outcome: 'up_to_date', run_id: runId, summary: summary as unknown as Record<string, unknown>, pending_newer_input: hasNewerInput };
   });
 }
 
-export function failConsolidation(db: Db, userId: string, ownershipToken: string, runId: string | null, error: string, backoffSeconds = 30): { outcome: string; reason?: string; job_status?: string; retry_remaining?: number } {
+export function failConsolidation(
+  db: Db, userId: string, ownershipToken: string, runId: string | null, error: string, backoffSeconds = 30,
+  selection?: Phase2Selection,
+): { outcome: string; reason?: string; job_status?: string; retry_remaining?: number; pending_newer_input?: boolean } {
   const nowDate = new Date(Math.floor(Date.now() / 1000) * 1000);
   const now = utcNowSeconds(nowDate);
   return db.transaction(() => {
@@ -768,21 +870,26 @@ export function failConsolidation(db: Db, userId: string, ownershipToken: string
       [userId, userId, ownershipToken]);
     if (!row) return { outcome: 'failed', reason: 'ownership_lost' };
     const job = decodeJob(row);
-    const remaining = Math.max(0, job.retry_remaining - 1);
-    const status = remaining === 0 ? 'exhausted' : 'backoff';
-    const retryAt = remaining ? utcNowSeconds(new Date(nowDate.getTime() + Math.max(1, backoffSeconds) * 1000)) : null;
+    const notified = job.input_generation > (job.claimed_input_generation ?? 0);
+    const fingerprint = notified ? selectionFingerprint(selectPhase2Inputs(db, userId, selection).map(outputSnapshot))
+      : job.claimed_input_fingerprint ?? job.input_fingerprint;
+    const changed = notified && fingerprint !== job.claimed_input_fingerprint;
+    const remaining = changed ? 3 : Math.max(0, job.retry_remaining - 1);
+    const status = changed ? 'pending' : remaining === 0 ? 'exhausted' : 'backoff';
+    const retryAt = status === 'backoff' ? utcNowSeconds(new Date(nowDate.getTime() + Math.max(1, backoffSeconds) * 1000)) : null;
     db.run(
       `UPDATE memory_jobs SET status = ?, last_outcome = 'failed', worker_id = NULL, ownership_token = NULL,
          finished_at = ?, lease_expires_at = NULL, next_retry_at = ?, retry_remaining = ?, last_error = ?,
-         claimed_input_watermark = NULL, updated_at = ?
+         input_fingerprint = ?, claimed_input_generation = NULL, claimed_input_watermark = NULL,
+         claimed_input_fingerprint = NULL, updated_at = ?
        WHERE kind = 'phase2' AND user_id = ? AND job_key = ?`,
-      [status, now, retryAt, remaining, String(error).slice(0, 1000), now, userId, userId],
+      [status, now, retryAt, remaining, changed ? null : String(error).slice(0, 1000), fingerprint, now, userId, userId],
     );
     if (runId) {
       db.run("UPDATE consolidation_runs SET status = 'failed', failure = ?, completed_at = ? WHERE id = ? AND status = 'running' AND ownership_token = ?",
         [String(error).slice(0, 1000), now, runId, ownershipToken]);
     }
-    return { outcome: 'failed', job_status: status, retry_remaining: remaining };
+    return { outcome: 'failed', job_status: status, retry_remaining: remaining, pending_newer_input: changed };
   });
 }
 

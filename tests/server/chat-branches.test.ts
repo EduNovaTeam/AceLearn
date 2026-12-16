@@ -1,16 +1,17 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { appendChatMessage, seedChatSessionFromClient } from '@/server/chat/store';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_MODEL } from '@/lib/settings';
+import { appendChatMessage, parseMessageContent, seedChatSessionFromClient } from '@/server/chat/store';
 import { loadCheckpointSnapshot } from '@/server/chat/compaction';
 import { prepareChatContext } from '@/server/chat/context';
 import type { EditedQuestion, MessageView } from '@/server/learning/store';
 import {
-  createSession, editQuestion, newSessionInput, openSession, saveMessages, selectBranch,
+  createSession, editQuestion, newSessionInput, openSession, saveMessages, selectBranch, setTotalPages,
 } from '@/server/learning/store';
-import { readBranchPath } from '@/server/learning/branches';
+import { migrateChatBranchAnchors, readBranchPath, writeBranchPath } from '@/server/learning/branches';
 import { deleteAttachment, readAttachment, saveAttachment } from '@/server/learning/attachments';
-import { createTestServer, pdfBytes, type TestServer } from './helpers';
+import { chunk, createTestServer, DONE, pdfBytes, startModelStub, textChunk, writeSse, type TestServer } from './helpers';
 
 let server: TestServer;
 let sessionId: string;
@@ -42,6 +43,7 @@ interface TurnOptions {
   requestId: string;
   parent?: string | null;
   sequence: number;
+  pageNumber?: number;
   question: string;
   answer: string;
   quote?: { id: string; text: string; kind: 'page' | 'answer' | 'explanation'; page: number; start: number; length: number };
@@ -52,7 +54,7 @@ interface TurnOptions {
 function turn(options: TurnOptions): { userId: string; answerId: string; messages: MessageView[] } {
   const userId = randomUUID();
   const answerId = randomUUID();
-  const base = { documentId, pageNumber: 1, kind: 'question' as const, requestId: options.requestId, conversationId: conversationId() };
+  const base = { documentId, pageNumber: options.pageNumber ?? 1, kind: 'question' as const, requestId: options.requestId, conversationId: conversationId() };
   const parent = options.parent === undefined ? {} : { parentRequestId: options.parent };
   const messages: MessageView[] = [
     {
@@ -93,6 +95,34 @@ describe('question branches', () => {
     finish(edited);
     expect(selectBranch(server.db, sessionId, conversationId(), edited.user!.id, REQ.q2)).toEqual([REQ.q1, REQ.q2]);
     expect(messages().filter(message => message.role === 'user').map(message => message.requestId)).toEqual([REQ.q1, REQ.q2, edited.requestId]);
+  });
+
+  it('refuses edits on pages lost after relinking, without leaving a pending turn or changing branches', async () => {
+    const last = turn({ requestId: REQ.q1, parent: null, sequence: 0, pageNumber: 2, question: '末页问题', answer: '末页回答' });
+    const lost = turn({ requestId: REQ.q2, parent: REQ.q1, sequence: 2, pageNumber: 3, question: '旧问题', answer: '旧回答' });
+    const original = messages();
+    setTotalPages(server.db, sessionId, 2);
+    const response = await server.app.request(`/api/learning/sessions/${sessionId}/conversations/${conversationId()}/questions/${lost.userId}/edit`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '修改旧问题' }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: '页码无效。' });
+    expect(path()).toEqual([REQ.q1, REQ.q2]);
+    expect(messages()).toEqual(original);
+    const edited = editQuestion(server.db, sessionId, conversationId(), last.userId, '仍可提问');
+    expect(edited.user?.pageNumber).toBe(2);
+    finish(edited);
+    expect(selectBranch(server.db, sessionId, conversationId(), edited.user!.id, REQ.q1)).toEqual([REQ.q1, REQ.q2]);
+  });
+
+  it('refuses to create an edited turn if its answer sequence could not be saved', () => {
+    const first = turn({ requestId: REQ.q1, parent: null, sequence: 999_997, question: '原问题', answer: '原回答' });
+    const last = editQuestion(server.db, sessionId, conversationId(), first.userId, '可保存的修改');
+    finish(last);
+    expect(messages().at(-1)).toMatchObject({ status: 'completed', sequence: 1_000_000 });
+    expect(() => editQuestion(server.db, sessionId, conversationId(), first.userId, '无法保存的修改')).toThrow('消息内容无效。');
+    expect(path()).toEqual([last.requestId]);
+    expect(selectBranch(server.db, sessionId, conversationId(), last.user!.id, REQ.q1)).toEqual([REQ.q1]);
   });
 
   it('rejects editing while the model is still running instead of merely relabelling the old stream', () => {
@@ -292,6 +322,111 @@ describe('question branches', () => {
     expect(extended).not.toContain('旧问题一');
     expect(extended).not.toContain('旧回答二');
     expect(follow.messages).toHaveLength(2);
+  });
+
+  it('keeps direct /api/chat turns in their model branch without exposing a non-resumable UI parent', async () => {
+    const stub = await startModelStub((_body, index, res) => writeSse(res, [textChunk(`答复-${index}`), chunk({}, 'stop'), DONE]));
+    try {
+      server.settings.patch({
+        models: [{ ...DEFAULT_MODEL, baseUrl: stub.url, apiKey: 'test-key', model: 'test-model', toolCalls: false }],
+        capabilities: { memory: false, personalization: false },
+      });
+      const post = (requestId: string, input: string, history: unknown[] = []) => server.app.request('/api/chat', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sessionId, conversationId: conversationId(), documentId, requestId, pageNumber: 1, totalPages: 8, kind: 'question', input,
+          currentPage: { pageNumber: 1, text: '课件原文' }, nearbyPages: [], history,
+        }),
+      });
+      const ask = async (requestId: string, input: string, history?: unknown[]) => {
+        const response = await post(requestId, input, history);
+        expect(response.status).toBe(200);
+        expect(await response.text()).toContain('答复-');
+        await vi.waitFor(() => expect(server.db.get('SELECT role, status FROM chat_messages ORDER BY id DESC LIMIT 1'))
+          .toEqual({ role: 'assistant', status: 'done' }));
+        return JSON.stringify(stub.requests.at(-1)!.body['messages']);
+      };
+      await ask('before-ui', '第一条直问', [{
+        id: 'seed', documentId, sequence: 0, role: 'user', kind: 'question', pageNumber: 1,
+        requestId: 'imported', content: '首轮带入的历史', status: 'completed',
+      }]);
+      const root = turn({ requestId: REQ.q1, parent: null, sequence: 0, question: '原问题', answer: '原回答' });
+      await ask('external', '旧分支直问');
+      await ask(REQ.draft, '合法 UUID 直问');
+      const reopened = openSession(server.db, server.dataDir, sessionId)!;
+      const selected = reopened.conversations[0].branchPath!;
+      expect(selected).toEqual([REQ.q1]);
+      turn({ requestId: REQ.q2, parent: selected.at(-1), sequence: 2, question: '界面追问', answer: '界面回答' });
+      const followUp = await ask(REQ.q2, '界面追问');
+      expect(path()).toEqual([REQ.q1, REQ.q2]);
+      for (const text of ['首轮带入的历史', '第一条直问', '旧分支直问', '合法 UUID 直问', '答复-1', '答复-2']) {
+        expect(followUp).toContain(text);
+      }
+      const edited = editQuestion(server.db, sessionId, conversationId(), root.userId, '另一个分支');
+      finish(edited);
+      expect((await post(REQ.q2, '迟到的隐藏分支请求')).status).toBe(409);
+      expect(stub.requests).toHaveLength(4);
+      const sibling = await ask('external', '新分支直问');
+      expect(sibling).toContain('第一条直问');
+      for (const text of ['旧分支直问', '合法 UUID 直问', '答复-1', '答复-2', '界面追问']) expect(sibling).not.toContain(text);
+      expect(selectBranch(server.db, sessionId, conversationId(), edited.user!.id, REQ.q1)).toEqual([REQ.q1, REQ.q2]);
+      const restored = await ask('after-switch', '切回后追问');
+      expect(restored).toContain('旧分支直问');
+      expect(restored).toContain('答复-2');
+      expect(restored).not.toContain('新分支直问');
+      expect(restored).not.toContain('答复-4');
+    } finally {
+      await stub.close();
+    }
+  });
+
+  it('keeps direct-only legacy history when the first UI question starts a branch', () => {
+    const common = { sessionId, conversationId: conversationId(), kind: 'question' as const, page: 1 };
+    appendChatMessage(server.db, { ...common, role: 'user', requestId: 'direct', text: '从前的问题' });
+    appendChatMessage(server.db, { ...common, role: 'assistant', requestId: 'direct', text: '从前的回答' });
+    server.db.transaction(() => migrateChatBranchAnchors(server.db));
+    turn({ requestId: REQ.q1, parent: null, sequence: 0, question: '界面提问', answer: '界面回答' });
+    const next = appendChatMessage(server.db, { ...common, role: 'user', requestId: REQ.q1, text: '界面提问' });
+    expect(loadCheckpointSnapshot(server.db, sessionId, conversationId(), next).rows.map(row => parseMessageContent(row.content).text))
+      .toEqual(['从前的问题', '从前的回答']);
+  });
+
+  it('keeps direct turns from an old linear chat on the original line after editing', () => {
+    const first = turn({ requestId: REQ.q1, sequence: 0, question: '首问', answer: '首答' });
+    const common = { sessionId, conversationId: conversationId(), kind: 'question' as const, page: 1 };
+    appendChatMessage(server.db, { ...common, role: 'user', requestId: REQ.q1, text: '首问' });
+    appendChatMessage(server.db, { ...common, role: 'user', requestId: 'direct', text: '直接追问' });
+    server.db.transaction(() => migrateChatBranchAnchors(server.db));
+    const edited = editQuestion(server.db, sessionId, conversationId(), first.userId, '新问题');
+    finish(edited);
+    const current = appendChatMessage(server.db, { ...common, role: 'user', requestId: edited.requestId, text: '新问题' });
+    expect(loadCheckpointSnapshot(server.db, sessionId, conversationId(), current).rows).toEqual([]);
+    selectBranch(server.db, sessionId, conversationId(), edited.user!.id, REQ.q1);
+    const next = appendChatMessage(server.db, { ...common, role: 'user', requestId: REQ.next, text: '继续原分支' });
+    expect(loadCheckpointSnapshot(server.db, sessionId, conversationId(), next).rows.map(row => parseMessageContent(row.content).text))
+      .toEqual(['首问', '直接追问']);
+  });
+
+  it('repairs legacy context-only leaves and keeps their history isolated when the UI resumes', () => {
+    const root = turn({ requestId: REQ.q1, parent: null, sequence: 0, question: '原问题', answer: '原回答' });
+    const common = { sessionId, conversationId: conversationId(), kind: 'question' as const, page: 1 };
+    for (const requestId of ['old-external', REQ.draft]) {
+      appendChatMessage(server.db, { ...common, role: 'user', requestId, text: `历史-${requestId}` });
+      appendChatMessage(server.db, { ...common, role: 'assistant', requestId, text: `回答-${requestId}` });
+    }
+    writeBranchPath(server.db, conversationId(), [REQ.q1, 'old-external', REQ.draft]);
+    server.db.transaction(() => migrateChatBranchAnchors(server.db));
+    const parent = openSession(server.db, server.dataDir, sessionId)!.conversations[0].branchPath!.at(-1);
+    expect(parent).toBe(REQ.q1);
+    turn({ requestId: REQ.q2, parent, sequence: 2, question: '继续提问', answer: '回答' });
+    const next = appendChatMessage(server.db, { ...common, role: 'user', text: '继续提问', requestId: REQ.q2 });
+    const history = () => loadCheckpointSnapshot(server.db, sessionId, conversationId(), next).rows.map(row => parseMessageContent(row.content).text);
+    expect(history()).toEqual(['历史-old-external', '回答-old-external', `历史-${REQ.draft}`, `回答-${REQ.draft}`]);
+    const edited = editQuestion(server.db, sessionId, conversationId(), root.userId, '新分支');
+    finish(edited);
+    expect(history()).toEqual([]);
+    expect(selectBranch(server.db, sessionId, conversationId(), edited.user!.id, REQ.q1)).toEqual([REQ.q1, REQ.q2]);
+    expect(history()).toContain('回答-old-external');
   });
 
   it('invalidates the checkpoint with a version bump when switching branches, so old summaries cannot leak', () => {

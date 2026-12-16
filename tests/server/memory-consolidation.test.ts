@@ -120,6 +120,8 @@ describe('slot writes', () => {
     expect(replaced.id).toBe(first.id);
     expect(replaced._slot_outcome).toBe('replaced');
     expect(replaced.content).toBe('请用英文讲解');
+    expect(replaced.source_memory_output_ids).toEqual(['o1', 'o2', 'o3']);
+    expect(replaced.active_source_memory_output_ids).toEqual(['o3']);
     expect((replaced.structured_payload['superseded'] as Array<Record<string, unknown>>)[0])
       .toMatchObject({ content: '使用中文（简体）进行教学和交流', reason: 'slot_replaced' });
 
@@ -205,8 +207,10 @@ describe('catalog prototype guards', () => {
     const output = normalizeStageOneOutput(JSON.stringify({
       session_summary: '', source_outcome: 'success',
       candidates: [
-        { scope: 'global', fact_type: 'constructor', claim: '伪造类型', sensitivity: 'low', source_event_ids: ['chat_message:1'] },
-        { scope: 'global', fact_type: 'learning_goal', claim: '准备期末', sensitivity: 'low', source_event_ids: ['chat_message:1'] },
+        { scope: 'global', fact_type: 'constructor', claim: '伪造类型', sensitivity: 'low', source_event_ids: ['chat_message:1'],
+          structured_payload: {}, confidence: 0.8, source_session_id: 's', valid_until: null },
+        { scope: 'global', fact_type: 'learning_goal', claim: '准备期末', sensitivity: 'low', source_event_ids: ['chat_message:1'],
+          structured_payload: {}, confidence: 0.8, source_session_id: 's', valid_until: null },
       ],
     }), source);
     expect(output.candidates.map(item => item.fact_type)).toEqual(['learning_goal']);

@@ -1,10 +1,13 @@
 /** 两阶段模型输出的归一化与确定性合并规则（模型只给建议，落库由这里裁决）。 */
-import { AUTOMATIC_DURABLE_FACT_TYPES, PROFILE_FACT_CATALOG, ownEntry } from './catalog';
+import { z } from 'zod';
+import {
+  AUTOMATIC_DURABLE_FACT_TYPES, FACT_SIMILARITY_THRESHOLD, PROFILE_FACT_CATALOG, ownEntry, slotKeyForFact,
+} from './catalog';
 import { sessionProfileUserId } from './namespaces';
 import type { SessionLearningSource } from './phase1';
 import {
-  clamp, detectSensitivity, estimateTextTokens, normalizeFactClaim, normalizeList,
-  parseUtc, redactPayloadValue, redactUntrustedText, stripCodeFence,
+  claimSimilarity, clamp, detectSensitivity, estimateTextTokens, hasContrastingTerms, languageClaimIsNegated,
+  normalizeFactClaim, normalizeList, parseUtc, redactPayloadValue, redactUntrustedText, semanticCanonicalKey,
 } from './text';
 
 export interface StageOneCandidate {
@@ -16,58 +19,56 @@ export interface StageOneCandidate {
 
 export interface StageOneOutput { candidates: StageOneCandidate[]; session_summary: string; source_outcome: string }
 
-function parseJsonObject(raw: unknown, label: string): Record<string, unknown> {
-  let value = raw;
-  if (typeof value === 'string') value = JSON.parse(stripCodeFence(value)) as unknown;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be a JSON object.`);
-  return value as Record<string, unknown>;
-}
+const confidenceSchema = z.number().min(0).max(1);
+const idSchema = z.string().min(1);
+const stageOneSchema = z.strictObject({
+  session_summary: z.string(), source_outcome: z.enum(['success', 'partial', 'uncertain', 'fail']),
+  candidates: z.array(z.unknown()).max(24),
+});
+const candidateSchema = z.object({
+  scope: z.enum(['global', 'course', 'session']), fact_type: z.string(), claim: z.string(),
+  structured_payload: z.record(z.string(), z.unknown()), confidence: confidenceSchema,
+  sensitivity: z.enum(['low', 'medium']), source_event_ids: z.array(idSchema).min(1),
+  source_session_id: idSchema, valid_until: z.string().min(1).nullable(),
+});
 
 export function normalizeStageOneOutput(raw: unknown, source: SessionLearningSource): StageOneOutput {
-  const parsed = parseJsonObject(raw, 'Phase-1 output');
+  const result = stageOneSchema.safeParse(typeof raw === 'string' ? JSON.parse(raw) : raw);
+  if (!result.success || result.data.source_outcome === 'fail') throw new Error('Invalid or failed Phase-1 output.');
+  const parsed = result.data;
   const evidenceIds = new Set(source.evidence_ids);
-  const sourceSessionId = String(source.source_session_id);
-  const rawCandidates = Array.isArray(parsed['candidates']) ? parsed['candidates'] : [];
   const candidates: StageOneCandidate[] = [];
-  for (const [index, item] of rawCandidates.slice(0, 24).entries()) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const entry = item as Record<string, unknown>;
-    const factType = String(entry['fact_type'] ?? '').trim();
-    const claim = redactUntrustedText(entry['claim'], 800).trim();
-    const scope = String(entry['scope'] ?? '').trim().toLowerCase();
-    const confidence = clamp(Number(entry['confidence'] ?? 0) || 0);
-    const sensitivity = String(entry['sensitivity'] ?? 'low').toLowerCase();
-    const refs = [...new Set(normalizeList(entry['source_event_ids']))].sort();
-    const rawPayload = entry['structured_payload'] && typeof entry['structured_payload'] === 'object'
-      && !Array.isArray(entry['structured_payload']) ? entry['structured_payload'] as Record<string, unknown> : {};
-    const allowedPayloadKeys = new Set(ownEntry(PROFILE_FACT_CATALOG, factType)?.payloadKeys ?? []);
+  for (const [index, item] of parsed.candidates.entries()) {
+    const candidate = candidateSchema.safeParse(item);
+    if (!candidate.success) continue;
+    const entry = candidate.data;
+    const factType = entry.fact_type;
+    const claim = redactUntrustedText(entry.claim, 800).trim();
+    const validUntil = parseUtc(entry.valid_until);
+    if (!ownEntry(AUTOMATIC_DURABLE_FACT_TYPES, factType) || !claim
+      || entry.source_session_id !== source.source_session_id
+      || !entry.source_event_ids.every(ref => evidenceIds.has(ref))
+      || detectSensitivity(claim) !== 'low' || (entry.valid_until !== null && !validUntil)) continue;
+    const allowedKeys = ownEntry(PROFILE_FACT_CATALOG, factType)?.payloadKeys ?? [];
     const payload: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(rawPayload)) {
-      if (allowedPayloadKeys.has(String(key))) payload[String(key)] = redactPayloadValue(value);
+    for (const [key, value] of Object.entries(entry.structured_payload)) {
+      if (allowedKeys.includes(key)) payload[key] = redactPayloadValue(value);
     }
-    const rawValidUntil = entry['valid_until'];
-    const parsedValidUntil = rawValidUntil === null || rawValidUntil === undefined ? null : parseUtc(rawValidUntil);
-    if (!ownEntry(AUTOMATIC_DURABLE_FACT_TYPES, factType)
-      || !['global', 'course', 'session'].includes(scope) || !claim
-      || !['low', 'medium'].includes(sensitivity)
-      || ['high', 'restricted'].includes(detectSensitivity(claim))
-      || !refs.length || !refs.every(ref => evidenceIds.has(ref))
-      || ['high', 'restricted'].includes(detectSensitivity(JSON.stringify(payload)))
-      || (rawValidUntil !== null && rawValidUntil !== undefined && !parsedValidUntil)) continue;
+    if (detectSensitivity(JSON.stringify(payload)) !== 'low') continue;
     candidates.push({
-      candidate_id: `session-${sourceSessionId}-candidate-${index + 1}`,
-      scope, fact_type: factType, claim, structured_payload: payload, confidence, sensitivity,
-      source_event_ids: refs, source_session_id: sourceSessionId,
-      valid_until: parsedValidUntil ? parsedValidUntil.toISOString().replace(/\.\d{3}Z$/, 'Z') : null,
-      course_profile_id: source.course_profile_id ?? null,
+      candidate_id: `session-${source.source_session_id}-candidate-${index + 1}`,
+      scope: entry.scope, fact_type: factType, claim, structured_payload: payload,
+      confidence: entry.confidence, sensitivity: entry.sensitivity,
+      source_event_ids: [...new Set(entry.source_event_ids)].sort(), source_session_id: source.source_session_id,
+      valid_until: validUntil ? validUntil.toISOString().replace(/\.\d{3}Z$/, 'Z') : null,
+      course_profile_id: source.course_profile_id,
     });
   }
-  let sourceOutcome = String(parsed['source_outcome'] ?? 'uncertain').toLowerCase();
-  if (!['success', 'partial', 'uncertain', 'fail'].includes(sourceOutcome)) sourceOutcome = 'uncertain';
+  // 只有模型明确返回空数组，才允许用空结果撤回此前的提取产物。
+  if (parsed.candidates.length && !candidates.length) throw new Error('Phase-1 output contains no valid candidates.');
   return {
-    candidates,
-    session_summary: redactUntrustedText(parsed['session_summary'], 2500).trim(),
-    source_outcome: sourceOutcome,
+    candidates, session_summary: redactUntrustedText(parsed.session_summary, 2500).trim(),
+    source_outcome: parsed.source_outcome,
   };
 }
 
@@ -77,27 +78,67 @@ export interface ConsolidationDecision {
 }
 export interface ConsolidationOutput { decisions: ConsolidationDecision[]; memory_summary: string }
 
-export function normalizeConsolidationOutput(raw: unknown, candidates: ReadonlyArray<Record<string, unknown>>): ConsolidationOutput {
-  const parsed = parseJsonObject(raw, 'Phase-2 output');
-  const candidateIds = new Set(candidates.map(candidate => String(candidate['candidate_id'] ?? '')));
-  const decisions: ConsolidationDecision[] = [];
-  const rawDecisions = Array.isArray(parsed['decisions']) ? parsed['decisions'] : [];
-  for (const item of rawDecisions) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const entry = item as Record<string, unknown>;
-    const candidateId = String(entry['candidate_id'] ?? '');
-    const action = String(entry['action'] ?? '').toLowerCase();
-    if (!candidateIds.has(candidateId)) continue;
-    if (!['add', 'merge', 'replace', 'deprecate', 'conflict', 'skip'].includes(action)) continue;
-    decisions.push({
-      candidate_id: candidateId, action,
-      target_fact_ids: [...new Set(normalizeList(entry['target_fact_ids']))].sort(),
-      reason: String(entry['reason'] ?? '').slice(0, 240),
-      confidence: clamp(Number(entry['confidence'] ?? 0) || 0),
-      conflict_group_id: String(entry['conflict_group_id'] ?? '') || null,
-    });
+type ExistingFacts = Record<string, Array<Record<string, unknown>>>;
+const consolidationSchema = z.strictObject({
+  memory_summary: z.string(),
+  decisions: z.array(z.object({
+    candidate_id: idSchema, action: z.enum(['add', 'merge', 'replace', 'deprecate', 'conflict', 'skip']),
+    target_fact_ids: z.array(idSchema), reason: z.string(), confidence: confidenceSchema,
+    conflict_group_id: idSchema.nullable(),
+  })),
+});
+
+export function normalizeConsolidationOutput(
+  raw: unknown, candidates: ReadonlyArray<Record<string, unknown>>,
+  context: { rootUserId: string; existingFacts: ExistingFacts },
+): ConsolidationOutput {
+  const result = consolidationSchema.safeParse(typeof raw === 'string' ? JSON.parse(raw) : raw);
+  if (!result.success || result.data.decisions.length !== candidates.length) throw new Error('Invalid or incomplete Phase-2 output.');
+  const remaining = new Map(candidates.map(candidate => [String(candidate['candidate_id']), candidate]));
+  for (const decision of result.data.decisions) {
+    const candidate = remaining.get(decision.candidate_id);
+    if (!candidate) throw new Error('Unknown or repeated Phase-2 candidate.');
+    remaining.delete(decision.candidate_id);
+    const facts = context.existingFacts[targetProfileId(context.rootUserId, candidate)] ?? [];
+    const ids = decision.target_fact_ids;
+    if ((decision.action === 'merge' && ids.length !== 1)
+      || (decision.action === 'add' && ids.length !== 0)
+      || (['replace', 'deprecate', 'conflict'].includes(decision.action) && !ids.length)
+      || new Set(ids).size !== ids.length || ids.some(id => !facts.some(fact => fact['id'] === id))) {
+      throw new Error('Invalid or out-of-scope Phase-2 target.');
+    }
+    decision.reason = decision.reason.slice(0, 240);
   }
-  return { decisions, memory_summary: String(parsed['memory_summary'] ?? '').trim() };
+  return { decisions: result.data.decisions, memory_summary: result.data.memory_summary.trim() };
+}
+
+/** 用户停用和人工/工具管理的槽不能由后台整理恢复、改写或撤销。 */
+export function isProtectedProfileFact(fact: {
+  user_disabled?: unknown; memory_pipeline_managed?: unknown; slot_key?: unknown; status?: unknown;
+}): boolean {
+  return Boolean(fact.user_disabled) || fact.status === 'deleted'
+    || Boolean(fact.slot_key && fact.memory_pipeline_managed === 0);
+}
+
+export function sameProfileClaim(factType: string, current: string, incoming: string): boolean {
+  if (factType === 'language_preference' && languageClaimIsNegated(incoming)) return false;
+  if (normalizeFactClaim(current) === normalizeFactClaim(incoming)) return true;
+  if (hasContrastingTerms(current, incoming)) return false;
+  if (claimSimilarity(current, incoming) >= FACT_SIMILARITY_THRESHOLD) return true;
+  const key = semanticCanonicalKey(factType, incoming);
+  return key !== null && semanticCanonicalKey(factType, current) === key;
+}
+
+/** 已被替换的旧来源重新入选时，只有实际更新过的证据才能再修改同槽值。 */
+function isSupersededSource(fact: Record<string, unknown>, candidate: Record<string, unknown>): boolean {
+  const sourceTime = parseUtc(candidate['source_updated_at']);
+  const factTime = parseUtc(fact['source_updated_at']);
+  if (!sourceTime || !factTime || sourceTime >= factTime) return false;
+  const sources = normalizeList(candidate['source_memory_output_ids']);
+  if (!sources.length) return false;
+  const historical = normalizeList(fact['source_memory_output_ids']);
+  const active = normalizeList(fact['active_source_memory_output_ids']);
+  return sources.every(id => historical.includes(id) && !active.includes(id));
 }
 
 export interface PlannedOperation {
@@ -110,7 +151,7 @@ const EXPLICIT_DENIAL_RE = /(?:不再|不要|不需要|停止|取消|拒绝|no\s
 export function planConsolidation(input: {
   rootUserId: string;
   candidates: ReadonlyArray<Record<string, unknown>>;
-  existingFacts: Record<string, Array<Record<string, unknown>>>;
+  existingFacts: ExistingFacts;
   decisions: ReadonlyArray<ConsolidationDecision>;
   now?: Date; decayDays?: number; archiveDays?: number;
 }): PlannedOperation[] {
@@ -124,17 +165,25 @@ export function planConsolidation(input: {
   for (const rawCandidate of input.candidates) {
     const candidate = { ...rawCandidate } as Record<string, unknown>;
     const candidateId = String(candidate['candidate_id'] ?? '');
-    const scope = String(candidate['scope'] ?? 'global').toLowerCase();
-    const sourceSessionId = candidate['source_session_id'];
-    let target: string;
-    if (scope === 'global') target = input.rootUserId;
-    else if (scope === 'session') target = sessionProfileUserId(input.rootUserId, String(sourceSessionId ?? ''));
-    else target = String(candidate['course_profile_id'] || sessionProfileUserId(input.rootUserId, String(sourceSessionId ?? '')));
+    const target = targetProfileId(input.rootUserId, candidate);
     visitedTargets.add(target);
     const facts = (input.existingFacts[target] ?? []).filter(fact => fact['status'] !== 'deleted');
     const advice = decisionMap.get(candidateId);
     const advisedTargetIds = normalizeList(advice?.target_fact_ids ?? []).filter(factId => facts.some(fact => String(fact['id']) === factId));
-    const explicitDenial = EXPLICIT_DENIAL_RE.test(String(candidate['claim'] ?? ''));
+    const type = String(candidate['fact_type'] ?? '');
+    const claim = String(candidate['claim'] ?? '');
+    const slot = slotKeyForFact(type);
+    const protectedTarget = facts.some(fact => isProtectedProfileFact(fact) && (
+      advisedTargetIds.includes(String(fact['id'])) || (slot && fact['slot_key'] === slot)
+      || sameProfileClaim(type, String(fact['content'] ?? ''), claim)
+    ));
+    const superseded = slot && facts.some(fact => fact['slot_key'] === slot && isSupersededSource(fact, candidate));
+    if (protectedTarget || superseded || advice?.action === 'skip') {
+      const reason = protectedTarget ? 'protected_profile_fact' : superseded ? 'superseded_source' : advice?.reason ?? '';
+      operations.push({ action: 'skip', candidate, target_profile_id: target, target_fact_ids: [], reason });
+      continue;
+    }
+    const explicitDenial = EXPLICIT_DENIAL_RE.test(claim);
     const sameTypeIds = facts.filter(fact => fact['fact_type'] === candidate['fact_type']).map(fact => String(fact['id']));
     if (explicitDenial && (advisedTargetIds.length || sameTypeIds.length === 1)) {
       operations.push({ action: 'deprecate', candidate, target_profile_id: target, target_fact_ids: advisedTargetIds.length ? advisedTargetIds : sameTypeIds, reason: 'explicit_user_denial' });
@@ -161,13 +210,22 @@ export function planConsolidation(input: {
     if (['replace', 'deprecate', 'conflict'].includes(action) && !targetIds.length) action = 'skip';
     operations.push({ action, candidate, target_profile_id: target, target_fact_ids: targetIds, conflict_group_id: advice?.conflict_group_id ?? null, reason: String(advice?.reason ?? 'model_consolidation').slice(0, 240) });
   }
+  // 模型基于同一份快照作出所有决策。旧值的合并不能在同一行完成替换后再执行。
+  const replaced = new Set(operations.filter(operation => operation.action === 'replace').flatMap(operation => operation.target_fact_ids));
+  for (const operation of operations) {
+    if (operation.action === 'merge' && operation.target_fact_ids.some(id => replaced.has(id))) {
+      operation.action = 'skip';
+      operation.target_fact_ids = [];
+      operation.reason = 'target_replaced';
+    }
+  }
   const plannedTargetIds = new Set(operations.flatMap(operation => normalizeList(operation.target_fact_ids)));
   for (const target of visitedTargets) {
     for (const fact of input.existingFacts[target] ?? []) {
       if (fact['status'] !== 'active') continue;
       const factId = String(fact['id'] ?? '');
       if (plannedTargetIds.has(factId)) continue;
-      if (fact['slot_key'] && !fact['memory_pipeline_managed']) continue;
+      if (isProtectedProfileFact(fact)) continue;
       const reference = parseUtc(fact['last_usage'] ?? fact['source_updated_at'] ?? fact['updated_at']);
       if (!reference) continue;
       const ageDays = (now.getTime() - reference.getTime()) / 86_400_000;

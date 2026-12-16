@@ -119,6 +119,23 @@ describe('static teaching rules', () => {
     }
     expect(teachingRules('question', 'zh', true, { search: true })).toContain('[标题](链接)');
   });
+  it.each(['zh', 'en'] as const)('only describes the enabled memory operations in %s', language => {
+    const write = teachingRules('question', language, true, { write: true });
+    expect(write).toContain('memory_save');
+    expect(write).toContain('profile_remember');
+    expect(write).toContain('fact_id');
+    expect(write).not.toMatch(/memory_recall|profile_recall/);
+    const recall = teachingRules('question', language, true, { recall: true });
+    expect(recall).toContain('memory_recall');
+    expect(recall).toContain('profile_recall');
+    expect(recall).not.toMatch(/memory_save|memory_update|memory_forget|profile_remember|profile_forget/);
+    const extras = { write: true, recall: true, search: true };
+    const both = teachingRules('question', language, true, extras);
+    expect(both).toMatch(/memory_update.*memory_recall/);
+    expect(both).toMatch(/profile_forget.*profile_recall/);
+    expect(teachingRules('question', language, false, extras)).toBe(teachingRules('question', language, false));
+    expect(teachingRules('explain', language, true, extras)).toBe(teachingRules('explain', language));
+  });
   it('carries no product persona or branding', () => {
     for (const language of ['zh', 'en'] as const) {
       for (const kind of ['explain', 'question'] as const) {

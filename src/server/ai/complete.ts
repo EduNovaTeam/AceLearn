@@ -45,9 +45,10 @@ export async function completeText(model: ResolvedModel, options: CompletionOpti
   };
 }
 
-/** 压缩 runner：功能模型未配置时抛压缩错误（调用方按「本轮不压缩」降级）。 */
-export function createCompactionRunner(resolve: () => ResolvedModel | null): CompactionRunner {
+/** 每批压缩沿用本轮的取消与超时信号，不重新开始计时。 */
+export function createCompactionRunner(resolve: () => ResolvedModel | null, signal?: AbortSignal): CompactionRunner {
   return async (prompt: CompactionPrompt) => {
+    signal?.throwIfAborted();
     const model = resolve();
     if (!model) throw new ChatContextCompactionError('尚未配置用于上下文压缩的模型。');
     let result: CompletionResult;
@@ -57,10 +58,13 @@ export function createCompactionRunner(resolve: () => ResolvedModel | null): Com
         messages: prompt.messages,
         maxOutputTokens: prompt.maxTokens,
         temperature: 0.1,
+        abortSignal: signal,
       });
     } catch (cause) {
+      signal?.throwIfAborted();
       throw new ChatContextCompactionError(`上下文压缩模型调用失败：${cause instanceof Error ? cause.message : String(cause)}`);
     }
-    return { text: result.text, reportedInputTokens: result.usage?.inputTokens ?? 0 };
+    signal?.throwIfAborted();
+    return { text: result.text, finishReason: result.finishReason, reportedInputTokens: result.usage?.inputTokens ?? 0 };
   };
 }

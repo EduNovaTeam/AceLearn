@@ -16,12 +16,23 @@ export interface EstimableMessage {
   content?: unknown;
 }
 
-const encoder = new TextEncoder();
-
 export function estimateText(text: unknown): number {
   const raw = typeof text === 'string' ? text : String(text ?? '');
-  if (!raw) return 0;
-  return Math.max(1, Math.ceil(encoder.encode(raw).length / 3));
+  return Math.ceil(Buffer.byteLength(raw, 'utf8') / 3);
+}
+
+/** 最长可容纳的 UTF-8 前缀；不能在一个代理对中间截断。 */
+export function truncateToTokens(text: string, tokens: number): string {
+  if (tokens <= 0) return '';
+  if (estimateText(text) <= tokens) return text;
+  let low = 0, high = Math.min(text.length, tokens * 3);
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (estimateText(text.slice(0, middle)) <= tokens) low = middle;
+    else high = middle - 1;
+  }
+  const last = text.charCodeAt(low - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? low - 1 : low);
 }
 
 /** 稳定 JSON：对象键排序，保证同样的内容永远得到同样的估算与哈希。 */

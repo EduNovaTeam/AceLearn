@@ -21,6 +21,19 @@ test.beforeEach(async ({ page }) => {
   await uploadDocument(page, { name: 'features.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Features') });
 });
 
+test('a continued answer stays in one bubble; an exhausted answer retains its text and stopped state on reload', async ({ page }) => {
+  await ask(page, '分段续写');
+  await expect(answers(page).first().getByTestId('message-content')).toHaveText('甲段乙段');
+  const input = page.getByRole('textbox', { name: '你的问题', exact: true });
+  await input.fill('连续截断');
+  await input.press('Enter');
+  await expect(answers(page)).toHaveCount(2);
+  await expect(answers(page).last()).toHaveAttribute('data-status', 'stopped');
+  await page.reload();
+  await expect(answers(page).last()).toHaveAttribute('data-status', 'stopped');
+  await expect(answers(page).last().getByTestId('message-content')).toHaveText('甲段乙段乙段');
+});
+
 test('copies input and output, shows context occupancy and restores it', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await ask(page, '预算与复制原文');

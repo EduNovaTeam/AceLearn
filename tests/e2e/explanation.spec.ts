@@ -22,6 +22,19 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/');
 });
 
+test('keeps the explanation through a continuation and saves it as a single completed answer', async ({ page }) => {
+  await page.request.get(`http://127.0.0.1:4010/explanation?mode=${encodeURIComponent('分段续写')}`);
+  await uploadDocument(page, { name: '续写.pdf', mimeType: 'application/pdf', buffer: await lesson(false, 'Continue') });
+  await page.locator('.pdf-page').first().hover();
+  await page.getByTestId('explain-page').click();
+  const answer = panel(page).getByTestId('explanation-message');
+  await expect(answer).toHaveAttribute('data-status', 'completed');
+  await expect(answer).toContainText('甲段乙段');
+  await page.reload();
+  await expect(answer).toHaveAttribute('data-status', 'completed');
+  await expect(answer).toContainText('甲段乙段');
+});
+
 test('hovering a page explains it into the left panel: spinner, content, kept after a refresh', async ({ page }) => {
   // 让替身等待首 token，才能观察到讲解区中央的 spinner。
   await page.request.get('http://127.0.0.1:4010/feedback');

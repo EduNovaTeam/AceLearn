@@ -2,14 +2,14 @@
  * 对话上下文检查点：按历史预算（CHAT_HISTORY_TOKEN_BUDGET）触发压缩，把旧原文重写成
  * 单个 checkpoint；原文始终保留在 chat_messages，任何时刻都能从原文重建。
  *
- * 正确性只依赖数据库里的 version（CAS）：没有进程内锁参与，单连接 SQLite 与多进程
- * 语义一致。
+ * 重用时校验可见原文前缀的指纹，提交时在同一事务内重查来源并用 version 执行 CAS。
  */
 import { createHash } from 'node:crypto';
 import type { ModelMessage } from 'ai';
 import { envInt } from '@/server/config';
 import type { Db, DbRow } from '@/server/db';
 import { threadRows } from '@/server/learning/branches';
+import { parseMessageContent, type ParsedChatMessage } from './store';
 import {
   CHAT_CONTEXT_CHECKPOINT_PREFIX,
   CHAT_CONTEXT_COMPACTION_SYSTEM,
@@ -19,9 +19,11 @@ import {
 } from './prompts';
 import {
   TOKEN_ESTIMATOR_VERSION,
+  estimateMessage,
   estimateMessages,
   estimateText,
   promptHash,
+  truncateToTokens,
   type EstimableMessage,
 } from './tokens';
 
@@ -55,8 +57,15 @@ export interface StoredMessage {
   id: number;
   role: string;
   content: string;
-  /** 只有 loadCheckpointSnapshot 填充；raw_source_hash 不包含它。 */
   status?: string;
+  /** 同轮的 user 行（兼容早期交错写入的问答）。 */
+  turnStartId?: number;
+}
+
+export interface HistoryRow extends StoredMessage {
+  role: 'user' | 'assistant';
+  parsed: ParsedChatMessage;
+  turnStartId: number;
 }
 
 export interface CheckpointSnapshot {
@@ -74,7 +83,7 @@ export interface CheckpointSnapshot {
   lastPromptModel: string | null;
   lastPromptEstimatedTokens: number | null;
   lastPromptReportedTokens: number | null;
-  /** false = 快照覆盖了在飞消息（只读的内存视图，不参与 CAS）。 */
+  /** false = 只读原文视图（关闭压缩或快照已覆盖本轮），不可回退持久化游标。 */
   canUpdate: boolean;
 }
 
@@ -87,6 +96,7 @@ export interface GeneratedCheckpoint {
 
 export interface CompactionCallResult {
   text: string;
+  finishReason: string;
   reportedInputTokens: number;
 }
 
@@ -99,30 +109,15 @@ export interface CompactionPrompt {
 
 export type CompactionRunner = (prompt: CompactionPrompt) => Promise<CompactionCallResult>;
 
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const record = value as Record<string, unknown>;
-  return `{${Object.keys(record).sort().map(key => `${JSON.stringify(key)}:${stableStringify(record[key])}`).join(',')}}`;
+/** 摘要只对生成时可见的前缀有效。逐行哈希，包含会改变提示词含义的终态。 */
+function sourceHashThrough(rows: readonly HistoryRow[], count: number): string {
+  const hash = createHash('sha256');
+  for (let index = 0; index < count; index += 1) {
+    const { id, role, status, content } = rows[index];
+    hash.update(JSON.stringify([id, role, status, content.length])).update(content);
+  }
+  return hash.digest('hex');
 }
-
-export function rawSourceHash(rows: readonly StoredMessage[]): string {
-  const payload = rows.map(row => ({ id: row.id, role: row.role, content: row.content }));
-  return createHash('sha256').update(stableStringify(payload), 'utf8').digest('hex');
-}
-
-function extendSourceHash(previousHash: string | null, rows: readonly StoredMessage[]): string | null {
-  if (!rows.length) return previousHash;
-  return createHash('sha256').update(stableStringify({
-    previous_hash: previousHash ?? '',
-    segment_hash: rawSourceHash(rows),
-    segment_from: rows[0].id,
-    segment_through: rows[rows.length - 1].id,
-    segment_count: rows.length,
-  }), 'utf8').digest('hex');
-}
-
-/** 一个对话的模型上下文原文：整个会话的讲解（conversation_id 为空）+ 本对话当前分支的问答。 */
 
 /** 幂等建 checkpoint 行；对话不属于该会话时抛错。 */
 export function ensureCheckpointRow(db: Db, sessionId: string, conversationId: string): void {
@@ -141,18 +136,70 @@ export function ensureCheckpointRow(db: Db, sessionId: string, conversationId: s
   );
 }
 
-function sourceMetadataValid(db: Db, checkpoint: CheckpointSnapshot): boolean {
+interface VisibleHistory {
+  rows: HistoryRow[];
+  /** 最早未终态的轮首；即使它尚不可见，覆盖游标也不能越过它。 */
+  pendingFrom: number | null;
+}
+
+/** 先在完整分支上选正式讲解及其后最新的已结束草稿，再划分摘要和原文。 */
+function visibleHistory(db: Db, sessionId: string, conversationId: string, before: number, page: number, completeOnly = false): VisibleHistory {
+  const thread = threadRows(db, sessionId, conversationId);
+  const raw = db.all<{ id: number; role: string; content: string; status: string }>(
+    `SELECT id, role, content, status FROM chat_messages WHERE ${thread.clause} AND id < ? ORDER BY id ASC`,
+    [...thread.params, before],
+  );
+  const rows: HistoryRow[] = [];
+  const users = new Map<string, number>();
+  const pending = new Set<number>();
+  const answered = completeOnly ? new Set<number>() : null;
+  const formal = new Map<number, number>();
+  const draft = new Map<number, number>();
+  let pendingFrom: number | null = null;
+  let lastUser: number | undefined;
+  for (const item of raw) {
+    const { id, role, content, status } = item;
+    if (role !== 'user' && role !== 'assistant') continue;
+    const parsed = parseMessageContent(content);
+    const key = parsed.requestId && `${parsed.kind}:${parsed.requestId}`;
+    if (role === 'user') {
+      lastUser = id;
+      if (key) users.set(key, id);
+    }
+    const turnStartId = (key ? users.get(key) : lastUser) ?? id;
+    if (status === 'streaming' || status === 'pending') {
+      pending.add(turnStartId);
+      pendingFrom = Math.min(pendingFrom ?? turnStartId, turnStartId);
+      continue;
+    }
+    if (parsed.page && parsed.page > page) continue;
+    if (role === 'assistant') answered?.add(turnStartId);
+    if (parsed.kind === 'explain' && parsed.page && role === 'assistant') {
+      if (status === 'done') {
+        formal.set(parsed.page, turnStartId);
+        draft.delete(parsed.page);
+      } else draft.set(parsed.page, turnStartId);
+    }
+    rows.push({ id, role, content, status, parsed, turnStartId });
+  }
+  return {
+    rows: rows.filter(({ parsed, turnStartId }) => !pending.has(turnStartId)
+      && (!answered || answered.has(turnStartId))
+      && (parsed.kind !== 'explain' || !parsed.page
+        || formal.get(parsed.page) === turnStartId || draft.get(parsed.page) === turnStartId)),
+    pendingFrom,
+  };
+}
+
+function sourceMetadataValid(history: VisibleHistory, checkpoint: CheckpointSnapshot): boolean {
   const through = checkpoint.coveredThroughMessageId;
   if (through === null) return !checkpoint.checkpointText && checkpoint.sourceMessageCount === 0;
-  if (!checkpoint.sourceHash) return false;
-  const thread = threadRows(db, checkpoint.sessionId, checkpoint.conversationId);
-  const row = db.get<{ count: number; first_id: number | null; last_id: number | null }>(
-    `SELECT count(*) AS count, min(id) AS first_id, max(id) AS last_id FROM chat_messages WHERE ${thread.clause} AND id <= ?`,
-    [...thread.params, through],
-  );
-  return Number(row?.count ?? 0) === checkpoint.sourceMessageCount
-    && (row?.first_id ?? null) === checkpoint.coveredFromMessageId
-    && (row?.last_id ?? null) === through;
+  if (history.pendingFrom !== null && through >= history.pendingFrom) return false;
+  const count = checkpoint.sourceMessageCount;
+  return Boolean(checkpoint.checkpointText) && count > 0
+    && history.rows[0]?.id === checkpoint.coveredFromMessageId
+    && history.rows[count - 1]?.id === through
+    && sourceHashThrough(history.rows, count) === checkpoint.sourceHash;
 }
 
 function rawRebuildSnapshot(checkpoint: CheckpointSnapshot, canUpdate: boolean): CheckpointSnapshot {
@@ -169,20 +216,18 @@ function rawRebuildSnapshot(checkpoint: CheckpointSnapshot, canUpdate: boolean):
   };
 }
 
-export interface LoadedCheckpoint {
+export interface LoadedCheckpoint extends VisibleHistory {
   checkpoint: CheckpointSnapshot;
-  /** 尚未被 checkpoint 覆盖的原文行（id 升序）。 */
-  rows: StoredMessage[];
 }
 
-/**
- * 载入一个对话的 checkpoint 快照与未覆盖的原文行：`id < 当前消息` 且 `id > covered_through`。
- * 源元数据与 chat_messages 对不上（并发/手工改动）时退回「从头重建」。
- */
-export function loadCheckpointSnapshot(db: Db, sessionId: string, conversationId: string, currentUserMessageId: number): LoadedCheckpoint {
+/** 旧哈希无法证明可见性、页码回退、讲解被替换或状态变化时，从保留的原文重建。 */
+export function loadCheckpointSnapshot(
+  db: Db, sessionId: string, conversationId: string, currentUserMessageId: number,
+  options: { pageNumber?: number; rawOnly?: boolean } = {},
+): LoadedCheckpoint {
   ensureCheckpointRow(db, sessionId, conversationId);
-  const owner = db.get<{ session_id: string; conversation_id: string | null }>(
-    'SELECT session_id, conversation_id FROM chat_messages WHERE id = ?', [currentUserMessageId],
+  const owner = db.get<{ session_id: string; conversation_id: string | null; content: string }>(
+    'SELECT session_id, conversation_id, content FROM chat_messages WHERE id = ?', [currentUserMessageId],
   );
   if (!owner || owner.session_id !== sessionId || (owner.conversation_id !== null && owner.conversation_id !== conversationId)) {
     throw new ChatContextError('当前用户消息不属于该对话会话。');
@@ -216,62 +261,52 @@ export function loadCheckpointSnapshot(db: Db, sessionId: string, conversationId
     lastPromptReportedTokens: row.last_prompt_reported_tokens === null ? null : Number(row.last_prompt_reported_tokens),
     canUpdate: true,
   };
-  if (checkpoint.coveredThroughMessageId !== null && checkpoint.coveredThroughMessageId >= currentUserMessageId) {
+  const page = options.pageNumber ?? parseMessageContent(owner.content).page ?? Infinity;
+  const history = visibleHistory(db, sessionId, conversationId, currentUserMessageId, page, options.rawOnly);
+  if (options.rawOnly || (checkpoint.coveredThroughMessageId !== null && checkpoint.coveredThroughMessageId >= currentUserMessageId)) {
     checkpoint = rawRebuildSnapshot(checkpoint, false);
-  } else if (!sourceMetadataValid(db, checkpoint)) {
+  } else if (!sourceMetadataValid(history, checkpoint)) {
     checkpoint = rawRebuildSnapshot(checkpoint, true);
   }
-  const thread = threadRows(db, sessionId, conversationId);
-  const active = checkpoint.coveredThroughMessageId === null
-    ? db.all<{ id: number; role: string; content: string; status: string }>(
-      `SELECT id, role, content, status FROM chat_messages WHERE ${thread.clause} AND id < ? ORDER BY id ASC`,
-      [...thread.params, currentUserMessageId],
-    )
-    : db.all<{ id: number; role: string; content: string; status: string }>(
-      `SELECT id, role, content, status FROM chat_messages WHERE ${thread.clause} AND id < ? AND id > ? ORDER BY id ASC`,
-      [...thread.params, currentUserMessageId, checkpoint.coveredThroughMessageId],
-    );
   return {
     checkpoint,
-    rows: active.map(item => ({
-      id: Number(item.id), role: String(item.role), content: String(item.content), status: String(item.status ?? ''),
-    })),
+    rows: checkpoint.sourceMessageCount ? history.rows.slice(checkpoint.sourceMessageCount) : history.rows,
+    pendingFrom: history.pendingFrom,
   };
 }
 
 export interface CommitCheckpointInput {
   checkpoint: CheckpointSnapshot;
-  /** 被压缩进 checkpoint 的原文行（必须与数据库里的区间逐字一致）。 */
-  sourceRows: readonly StoredMessage[];
+  currentUserMessageId: number;
+  pageNumber: number;
+  /** 本次追加的可见原文；旧前缀另由 checkpoint.sourceHash 校验。 */
+  sourceRows: readonly HistoryRow[];
   targetThrough: number;
   generated: GeneratedCheckpoint;
   targetModel: string;
   targetContextLimit: number;
 }
 
-/** CAS 写入：只有 version 仍等于读到的版本才提交；同区间同哈希视为已赢下竞争。 */
+/** 重新投影、校验与 CAS 同一短事务完成；模型调用不持锁。 */
 export function commitCheckpoint(db: Db, input: CommitCheckpointInput): void {
+  db.transaction(() => writeCheckpoint(db, input));
+}
+
+function writeCheckpoint(db: Db, input: CommitCheckpointInput): void {
   const { checkpoint, sourceRows, targetThrough, generated } = input;
-  const previousThrough = checkpoint.coveredThroughMessageId;
-  const thread = threadRows(db, checkpoint.sessionId, checkpoint.conversationId);
-  const current = previousThrough === null
-    ? db.all<{ id: number; role: string; content: string }>(
-      `SELECT id, role, content FROM chat_messages WHERE ${thread.clause} AND id <= ? ORDER BY id ASC`,
-      [...thread.params, targetThrough],
-    )
-    : db.all<{ id: number; role: string; content: string }>(
-      `SELECT id, role, content FROM chat_messages WHERE ${thread.clause} AND id <= ? AND id > ? ORDER BY id ASC`,
-      [...thread.params, targetThrough, previousThrough],
-    );
-  const currentRows: StoredMessage[] = current.map(item => ({
-    id: Number(item.id), role: String(item.role), content: String(item.content),
-  }));
-  if (rawSourceHash(currentRows) !== rawSourceHash(sourceRows)) {
+  const current = visibleHistory(db, checkpoint.sessionId, checkpoint.conversationId, input.currentUserMessageId, input.pageNumber);
+  const sourceMessageCount = checkpoint.sourceMessageCount + sourceRows.length;
+  if (!checkpoint.canUpdate || !sourceMetadataValid(current, checkpoint)
+    || (current.pendingFrom !== null && targetThrough >= current.pendingFrom)
+    || current.rows[sourceMessageCount - 1]?.id !== targetThrough
+    || !sourceRows.every((row, index) => {
+      const actual = current.rows[checkpoint.sourceMessageCount + index];
+      return actual?.id === row.id && actual.role === row.role && actual.content === row.content && actual.status === row.status;
+    })) {
     throw new ChatContextConflictError('压缩期间检查点原文区间发生变化。');
   }
-  const sourceHash = extendSourceHash(checkpoint.sourceHash, currentRows);
-  const coveredFrom = checkpoint.coveredFromMessageId ?? currentRows[0]?.id ?? null;
-  const sourceMessageCount = checkpoint.sourceMessageCount + currentRows.length;
+  const sourceHash = sourceHashThrough(current.rows, sourceMessageCount);
+  const coveredFrom = current.rows[0].id;
   const { changes } = db.run(
     `UPDATE context_checkpoints SET
        version = version + 1,
@@ -307,32 +342,40 @@ export function commitCheckpoint(db: Db, input: CommitCheckpointInput): void {
  * 压缩裁剪点：保护最近 N 个用户轮 + 最后一个「已配对回答」的用户轮，返回它们之前那一行的 id。
  * 没有可压缩内容时返回 null。
  */
-export function selectCompactionCutoff(rows: readonly StoredMessage[], recentTurns: number): number | null {
-  if (!rows.length) return null;
-  const userPositions: number[] = [];
-  rows.forEach((row, index) => { if (row.role === 'user') userPositions.push(index); });
-  if (!userPositions.length) return rows[rows.length - 1].id;
-
-  const completeUserPositions: number[] = [];
-  userPositions.forEach((position, index) => {
-    const nextUserPosition = index + 1 < userPositions.length ? userPositions[index + 1] : rows.length;
-    if (rows.slice(position + 1, nextUserPosition).some(row => row.role === 'assistant')) {
-      completeUserPositions.push(position);
+export function selectCompactionCutoff(rows: readonly StoredMessage[], recentTurns: number, pendingFrom: number | null = null): number | null {
+  const userIds: number[] = [];
+  let lastUser: number | undefined;
+  let protect = pendingFrom ?? Infinity;
+  let lastComplete: number | undefined;
+  for (const row of rows) {
+    if (row.role === 'user') {
+      lastUser = row.id;
+      userIds.push(row.id);
     }
-  });
+    const user = row.turnStartId ?? lastUser;
+    if (row.status === 'pending' || row.status === 'streaming') protect = Math.min(protect, user ?? row.id);
+    else if (row.role === 'assistant' && user !== undefined) lastComplete = user;
+  }
+  const recent = userIds[Math.max(0, userIds.length - Math.max(1, recentTurns))];
+  protect = Math.min(protect, recent ?? Infinity, lastComplete ?? Infinity);
+  // 早期版本可能交错写入不同请求的 user、assistant，不在同一轮内截断。
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (row.id < protect) return row.id;
+    protect = Math.min(protect, row.turnStartId ?? row.id);
+  }
+  return null;
+}
 
-  const protectedPositions = new Set(userPositions.slice(-Math.max(1, recentTurns)));
-  if (completeUserPositions.length) protectedPositions.add(completeUserPositions[completeUserPositions.length - 1]);
-  const earliest = Math.min(...protectedPositions);
-  if (earliest <= 0) return null;
-  return rows[earliest - 1].id;
+/** 摘要最多使用历史预算的三分之一，也不能挤掉保留的原文和摘要外框。 */
+function checkpointLimitFor(budget: number, remaining = Infinity): number {
+  return Math.min(checkpointMaxTokens(), Math.max(1, Math.floor(budget / 3)), remaining);
 }
 
 /** checkpoint 文本超限或格式过旧时需要重写（即使历史没超预算）。 */
-export function checkpointNeedsRewrite(checkpoint: CheckpointSnapshot, inputBudget: number): boolean {
-  if (!checkpoint.checkpointText) return false;
-  const limit = Math.min(checkpointMaxTokens(), Math.max(1, Math.floor(inputBudget / 3)));
-  return checkpoint.formatVersion < 2 || estimateText(checkpoint.checkpointText) > limit;
+export function checkpointNeedsRewrite(checkpoint: CheckpointSnapshot, inputBudget: number, remaining?: number): boolean {
+  return Boolean(checkpoint.checkpointText) && (checkpoint.formatVersion < 2
+    || estimateText(checkpoint.checkpointText) > checkpointLimitFor(inputBudget, remaining));
 }
 
 export function checkpointPrefix(checkpointText: string): string {
@@ -362,20 +405,10 @@ function estimatePromptTokens(prompt: { system: string; messages: readonly Model
   return estimateMessages([{ role: 'system', content: prompt.system }, ...prompt.messages as EstimableMessage[]]);
 }
 
-export function splitText(text: string, tokenBudget: number): [string, string] {
-  if (!text || tokenBudget <= 0) return ['', text];
-  let low = 1, high = text.length, best = 0;
-  while (low <= high) {
-    const middle = Math.floor((low + high) / 2);
-    if (estimateText(text.slice(0, middle)) <= tokenBudget) { best = middle; low = middle + 1; }
-    else high = middle - 1;
-  }
-  return best <= 0 ? ['', text] : [text.slice(0, best), text.slice(best)];
-}
-
 function splitSourceMessage(message: PromptSourceMessage, tokenBudget: number): [PromptSourceMessage | null, PromptSourceMessage | null] {
-  const overhead = estimateMessages([{ role: message.role, content: '' }]);
-  const [head, tail] = splitText(message.content, Math.max(0, tokenBudget - overhead));
+  const overhead = estimateMessage({ role: message.role, content: '' });
+  const head = truncateToTokens(message.content, tokenBudget - overhead);
+  const tail = message.content.slice(head.length);
   return [
     head ? { role: message.role, content: head } : null,
     tail ? { role: message.role, content: tail } : null,
@@ -383,10 +416,13 @@ function splitSourceMessage(message: PromptSourceMessage, tokenBudget: number): 
 }
 
 export interface CompactCheckpointOptions {
+  signal?: AbortSignal;
   priorCheckpoint: string;
   sourceMessages: readonly PromptSourceMessage[];
   /** 触发方的输入预算（历史预算），checkpoint 上限取其 1/3。 */
   targetInputBudget: number;
+  /** 扣除必需材料、保留原文和摘要外框后的空间。 */
+  remainingTokens?: number;
   /** 压缩模型（功能模型）的上下文窗口。 */
   compactorContextLimit: number;
   modelName: string;
@@ -399,65 +435,54 @@ export interface CompactCheckpointOptions {
  * 单条原文放不进压缩模型预算时二分切分。
  */
 export async function compactCheckpoint(options: CompactCheckpointOptions): Promise<GeneratedCheckpoint> {
-  const checkpointLimit = Math.min(checkpointMaxTokens(), Math.max(1, Math.floor(options.targetInputBudget / 3)));
-  const compactorBudget = Math.max(1024, options.compactorContextLimit - checkpointLimit - safetyMarginTokens());
-  const run = options.runner;
-
-  let rolling = options.priorCheckpoint.trim();
-  const pending = options.sourceMessages.map(message => ({ ...message }));
-  if (rolling && estimatePromptTokens(buildCompactionPrompt(rolling, [], checkpointLimit)) > compactorBudget) {
-    pending.unshift({ role: 'user', content: renderPrompt(CHAT_CONTEXT_EXISTING_CHECKPOINT, { checkpoint: rolling }) });
-    rolling = '';
-  }
-  if (!pending.length && !rolling) throw new ChatContextCompactionError('没有可压缩的上下文内容。');
-
-  let totalInputTokens = 0;
-  let madeCall = false;
-  while (pending.length) {
+  const checkpointLimit = checkpointLimitFor(options.targetInputBudget, options.remainingTokens);
+  const compactorBudget = options.compactorContextLimit - checkpointLimit - safetyMarginTokens();
+  const source = options.sourceMessages;
+  const prior = options.priorCheckpoint.trim();
+  if (!source.length && !prior) throw new ChatContextCompactionError('没有可压缩的上下文内容。');
+  // 旧摘要作为第一条来源，和新原文共用分批及结束原因校验，包括只有旧摘要的重写。
+  let remainder: PromptSourceMessage | null = prior
+    ? { role: 'user', content: renderPrompt(CHAT_CONTEXT_EXISTING_CHECKPOINT, { checkpoint: prior }) }
+    : null;
+  let rolling = '';
+  let index = 0, totalInputTokens = 0, checkpointTokens = 0;
+  while (remainder || index < source.length) {
+    options.signal?.throwIfAborted();
     const batch: PromptSourceMessage[] = [];
-    while (pending.length) {
-      const next = pending[0];
-      const candidate = [...batch, next];
-      if (estimatePromptTokens(buildCompactionPrompt(rolling, candidate, checkpointLimit)) <= compactorBudget) {
+    let estimatedInput = estimatePromptTokens(buildCompactionPrompt(rolling, [], checkpointLimit));
+    if (estimatedInput > compactorBudget) {
+      if (rolling || !source.length) throw new ChatContextCompactionError('已有 checkpoint 放不进压缩模型上下文。');
+      throw new ChatContextCompactionError('压缩提示词超出模型输入预算。');
+    }
+    while (remainder || index < source.length) {
+      const next: PromptSourceMessage = remainder ?? source[index];
+      const cost = estimateMessage(next);
+      if (estimatedInput + cost > compactorBudget && batch.length) break;
+      if (remainder) remainder = null;
+      else index += 1;
+      if (estimatedInput + cost <= compactorBudget) {
         batch.push(next);
-        pending.shift();
+        estimatedInput += cost;
         continue;
       }
-      if (batch.length) break;
-      pending.shift();
-      const base = estimatePromptTokens(buildCompactionPrompt(rolling, [], checkpointLimit));
-      const [head, tail] = splitSourceMessage(next, compactorBudget - base);
+      const [head, tail] = splitSourceMessage(next, compactorBudget - estimatedInput);
       if (!head) throw new ChatContextCompactionError('单条原文无法放入压缩模型上下文。');
       batch.push(head);
-      if (tail) pending.unshift(tail);
+      estimatedInput += estimateMessage(head);
+      remainder = tail;
       break;
     }
     const prompt = buildCompactionPrompt(rolling, batch, checkpointLimit);
-    const estimatedInput = estimatePromptTokens(prompt);
-    if (estimatedInput > compactorBudget) throw new ChatContextCompactionError('压缩提示词超出模型输入预算。');
-    const result = await run({ modelName: options.modelName, system: prompt.system, messages: prompt.messages, maxTokens: checkpointLimit });
-    const next = String(result.text ?? '').trim();
-    if (!next) throw new ChatContextCompactionError('压缩模型返回了空 checkpoint。');
-    const checkpointTokens = estimateText(next);
+    const result = await options.runner({ modelName: options.modelName, ...prompt, maxTokens: checkpointLimit });
+    options.signal?.throwIfAborted();
+    if (result.finishReason !== 'stop') throw new ChatContextCompactionError('压缩模型返回了非法 checkpoint。');
+    rolling = result.text.trim();
+    if (!rolling) throw new ChatContextCompactionError('压缩模型返回了空 checkpoint。');
+    checkpointTokens = estimateText(rolling);
     if (checkpointTokens > checkpointLimit) throw new ChatContextCompactionError('压缩模型返回的 checkpoint 超过上限。');
     totalInputTokens += Math.max(estimatedInput, Math.trunc(result.reportedInputTokens || 0));
-    rolling = next;
-    madeCall = true;
   }
-
-  // 只有旧 checkpoint、没有新原文时，也可能需要按新格式/预算重写。
-  if (!options.sourceMessages.length && !madeCall) {
-    const prompt = buildCompactionPrompt('', [{ role: 'user', content: renderPrompt(CHAT_CONTEXT_EXISTING_CHECKPOINT, { checkpoint: rolling }) }], checkpointLimit);
-    const estimatedInput = estimatePromptTokens(prompt);
-    if (estimatedInput > compactorBudget) throw new ChatContextCompactionError('已有 checkpoint 放不进压缩模型上下文。');
-    const result = await run({ modelName: options.modelName, system: prompt.system, messages: prompt.messages, maxTokens: checkpointLimit });
-    const rewritten = String(result.text ?? '').trim();
-    if (!rewritten || estimateText(rewritten) > checkpointLimit) throw new ChatContextCompactionError('压缩模型返回了非法 checkpoint。');
-    totalInputTokens += Math.max(estimatedInput, Math.trunc(result.reportedInputTokens || 0));
-    rolling = rewritten;
-  }
-
-  return { text: rolling, modelName: options.modelName, inputTokens: totalInputTokens, checkpointTokens: estimateText(rolling) };
+  return { text: rolling, modelName: options.modelName, inputTokens: totalInputTokens, checkpointTokens };
 }
 
 export interface ProviderUsageInput {

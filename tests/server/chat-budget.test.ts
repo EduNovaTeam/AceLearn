@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createContextBudgetReporter, type ContextBudget } from '@/server/chat/budget';
+import { createContextBudgetReporter, promptSample, stepContextBudget, type ContextBudget } from '@/server/chat/budget';
 import { estimateMessages, estimateText } from '@/server/chat/tokens';
 
 describe('context occupancy estimation', () => {
@@ -17,6 +17,18 @@ describe('context occupancy estimation', () => {
     const prompt = estimateMessages([messages[0], { role: 'assistant', content: [{ type: 'text', text: '' }, { type: 'tool-calls', calls }] }])
       + estimateText(JSON.stringify(tools));
     expect(seen.at(-1)).toEqual({ usedTokens: prompt + estimateMessages([{ role: 'assistant', content: output }]), contextWindow: 131072, estimated: true });
+  });
+
+  it('does not mistake adapter zeroes and derived totals for measurements', () => {
+    const inputOnly = { inputTokens: 100, outputTokens: 0, totalTokens: 100, raw: { prompt_tokens: 100 } };
+    const outputOnly = { inputTokens: 0, outputTokens: 12, totalTokens: 12, raw: { completion_tokens: 12 } };
+    expect(stepContextBudget(inputOnly, 200, 'answer', 8192)).toMatchObject({ usedTokens: 102, estimated: true });
+    expect(stepContextBudget(outputOnly, 200, 'answer', 8192)).toMatchObject({ usedTokens: 212, estimated: true });
+    expect(stepContextBudget({ ...inputOnly, raw: { prompt_tokens: 100, completion_tokens: 0 } }, 200, '', 8192))
+      .toMatchObject({ usedTokens: 100, estimated: false });
+    expect(stepContextBudget({ raw: { total_tokens: 97 } }, 200, '', 8192)).toMatchObject({ usedTokens: 97, estimated: false });
+    expect(promptSample(outputOnly, { messages: [] })).toBeUndefined();
+    expect(promptSample(inputOnly, undefined)).toBeUndefined();
   });
 
   it('does not inspect large request metadata when complete provider usage is available', () => {
