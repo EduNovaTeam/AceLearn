@@ -12,18 +12,19 @@ import { composeInput, storedQuotes } from './quotes.js'
  * 提问属于发送时打开的对话（消息带 conversationId），模型只看到本对话的问答与整个会话的讲解；
  * 讲解属于整个会话，各对话共享。
  *
- * @typedef {'idle'|'preparing'|'submitted'|'streaming'} Phase
- * @typedef {{ id: string, createdAt: number }} Conversation
+ * @typedef {'idle'|'switching'|'preparing'|'submitted'|'streaming'} Phase
+ * @typedef {{ id: string, createdAt: number, branchPath?: string[] }} Conversation
  * @typedef {{ workspace: import('./types.js').Workspace|null, messages: import('./types.js').LearningMessage[],
  *   conversations: Conversation[], conversationId: string|null,
  *   phase: Phase, phases: { explain: Phase, question: Phase }, explainPhases: Record<number, Phase>,
  *   questionPhases: Record<string, Phase>, error: string, ready: boolean, settling: boolean }} LearningSnapshot
  *   `phase` 是汇总（任一通道在忙即非 idle）；`phases.explain` 是任一页的讲解状态，`explainPhases` 列出正在讲解的页；
- *   `phases.question` 是打开的对话的提问状态，`questionPhases` 列出所有正在回答的对话。
+ *   `phases.question` 是打开的对话的提问状态，`questionPhases` 列出占用的对话（`switching` 仅切分支或关闭，不是生成）。
  *   `settling`：优雅检查点正在等待在途生成自然结束与落库；切换课件期间仍显示旧视图与「等待完成」提示。
  * @typedef {{ prepare(snapshot: Pick<import('./types.js').ChatRequest, 'documentId'|'pageNumber'|'totalPages'|'input'|'kind'>, signal: AbortSignal, range: { before: number, after: number }): Promise<Pick<import('./types.js').ChatRequest, 'currentPage'|'nearbyPages'|'getPageImage'>>,
  *   stream(request: import('./types.js').ChatRequest, signal: AbortSignal, text: (content: string) => void,
- *     reasoning?: (text: string) => void, tools?: (calls: import('./types.js').ToolCall[]) => void): Promise<void>,
+ *     reasoning?: (text: string) => void, tools?: (calls: import('./types.js').ToolCall[]) => void,
+ *     budget?: (value: import('./types.js').ContextBudget) => void): Promise<void|'stopped'>,
  *   session?(): { id: string, title?: string }|null }} GenerationDependencies
  */
 
@@ -50,6 +51,13 @@ function phaseFields(explainPhases, questionPhases, conversationId) {
 
 /** A request's lane: one per explained page, one per conversation. */
 const laneOf = (kind, key) => (kind === 'explain' ? `explain:${key}` : key)
+
+function generationRequest(kind, conversationId, page, documentId) {
+  return {
+    kind, conversationId, page, documentId, lane: laneOf(kind, kind === 'explain' ? page : conversationId),
+    abort: new AbortController(), valid: true, content: '',
+  }
+}
 
 /** A conversation's selected branch (root → leaf request ids), or null for a linear conversation. */
 export function conversationBranchPath(conversation) {
@@ -120,7 +128,7 @@ export class LearningController {
     this.writes = Promise.resolve()
     /** @type {Set<Promise<unknown>>} 在途的生成（提问、讲解、编辑提问）：优雅检查点等它们自然结束并落库。 */
     this.operations = new Set()
-    /** @type {Map<string, any>} 每条通道在途的请求：键为 'explain' 或对话 id。 */
+    /** @type {Map<string, any>} 每条通道的占用者：键为 'explain:页码' 或对话 id。 */
     this.active = new Map()
     this.locked = false
     this.unsaved = false
@@ -162,7 +170,8 @@ export class LearningController {
     /** 停止一条通道：某一页的讲解（`key` 为页码），或某个对话（默认打开的对话）的提问；不影响其它通道。 */
     this.stop = (kind = 'question', key = this.snapshot.conversationId) => {
       const request = this.active.get(laneOf(kind, key))
-      if (!request) return Promise.resolve()
+      // 切分支和关闭只占用通道，不是可停止的生成。
+      if (!request?.abort) return Promise.resolve()
       request.valid = false
       request.abort.abort()
       return this.finalize(request, 'stopped')
@@ -322,27 +331,52 @@ export class LearningController {
   }
 
   /**
-   * 关闭一个对话：先停止它正在生成的回答，再删除它的问答；打开的对话被关闭时改开它右边的（没有就左边的）。
-   * 会话至少保留一个对话。
+   * 先占住本对话再等写入。已有生成的停止落盘和本次变更按顺序入队，中间不开放发送。
+   * 编辑或切分支尚未确认时不接受第二次变更；关闭可以排到它们之后，并停止待启动的编辑回答。
    */
-  async closeConversation(conversationId) {
-    if (this.locked || this.snapshot.conversations.length <= 1 || !this.snapshot.conversations.some(item => item.id === conversationId)) return
-    await this.stop('question', conversationId)
+  async changeConversation(conversationId, change, write, generation) {
+    const current = this.active.get(conversationId)
+    if (current?.change && (change !== 'close' || current.change === 'close')) return false
+    if (current) void this.stop('question', conversationId)
+    const request = generation ?? { kind: 'question', lane: conversationId, conversationId }
+    request.change = change
+    this.active.set(conversationId, request)
+    const saving = this.sequence(write)
+    this.publishLane(request, generation ? 'preparing' : 'switching', { error: '' })
     try {
-      await this.sequence(() => this.store.deleteConversation(conversationId))
+      return await saving
     } catch (cause) {
-      this.reportError(cause instanceof Error && cause.message ? cause.message : t('chat.conversationCloseFailed'))
-      return
+      const fallback = change === 'close' ? 'chat.conversationCloseFailed' : 'workbench.storageFailed'
+      this.reportError(cause instanceof Error && cause.message ? cause.message : t(fallback))
+      return false
+    } finally {
+      // 只有已创建新分支的编辑继续持有通道，直到回答最终落盘。
+      if (request.id) request.change = null
+      else this.releaseLane(request)
     }
-    const index = this.snapshot.conversations.findIndex(item => item.id === conversationId)
-    const conversations = this.snapshot.conversations.filter(item => item.id !== conversationId)
-    const open = this.snapshot.conversationId === conversationId
-      ? (conversations[index] ?? conversations[index - 1]).id
-      : this.snapshot.conversationId
-    this.records = this.records.filter(message => message.conversationId !== conversationId)
-    this.publish({
-      conversations, conversationId: open, messages: [...this.records],
-      ...phaseFields(this.snapshot.explainPhases, this.snapshot.questionPhases, open),
+  }
+
+  releaseLane(request) {
+    if (this.active.get(request.lane) !== request) return
+    this.active.delete(request.lane)
+    this.publishLane(request, 'idle', { messages: this.records })
+  }
+
+  /** 关闭后打开右边的对话（没有就左边的）；会话至少保留一个对话。 */
+  async closeConversation(conversationId) {
+    if (this.locked || this.snapshot.conversations.length <= 1 || !this.conversation(conversationId)) return
+    await this.changeConversation(conversationId, 'close', async () => {
+      await this.store.deleteConversation(conversationId)
+      const index = this.snapshot.conversations.findIndex(item => item.id === conversationId)
+      const conversations = this.snapshot.conversations.filter(item => item.id !== conversationId)
+      const open = this.snapshot.conversationId === conversationId
+        ? (conversations[index] ?? conversations[index - 1]).id
+        : this.snapshot.conversationId
+      this.records = this.records.filter(message => message.conversationId !== conversationId)
+      this.publish({
+        conversations, conversationId: open, messages: this.records,
+        ...phaseFields(this.snapshot.explainPhases, this.snapshot.questionPhases, open),
+      })
     })
   }
 
@@ -389,24 +423,31 @@ export class LearningController {
     }
   }
 
+  nextSequence() {
+    return this.records.reduce((max, message) => Math.max(max, message.sequence), -1) + 1
+  }
+
   finalize(request, status, error) {
     if (request.final) return request.final
     request.valid = false
     clearTimeout(request.timer)
-    const answer = this.replaceAnswer(request, status, error)
-    const round = this.records.filter(message => message.requestId === request.id)
-      .map(message => (message.id === answer.id ? answer : message))
-    request.final = this.enqueue(() => this.store.messages(round)).catch(() => {
+    // 可能在首次写入完成前就点了停止。等那次写入合入消息、路径与编辑获得的 id，再保存终态。
+    request.final = this.enqueue(async () => {
+      if (!request.id) return // 编辑未建分支，没有待收尾的回答。
+      // 首次保存失败后，排在终态写入之前的编辑可能已占用这对序号。
+      if (request.unwritten) {
+        const { user, answer } = request.unwritten
+        const sequence = this.nextSequence()
+        this.records = [...this.records, { ...user, sequence }, { ...answer, sequence: sequence + 1 }]
+      }
+      this.replaceAnswer(request, status, error)
+      await this.store.messages(this.records.filter(message => message.requestId === request.id))
+      if (request.unwritten?.branch) this.setBranchPath(request.conversationId, [...request.unwritten.branch, request.id])
+    }).catch(() => {
       // A failed final write must never promote a regenerated lecture to the formal answer.
       this.replaceAnswer(request, status === 'completed' ? 'error' : status, t('workbench.messageSaveFailedIncomplete'))
       this.reportError(t('workbench.answerSaveFinalFailed'))
-    }).then(() => {
-      // 通道在最终保存完成后才释放：保存期间不能在同一通道再发起请求。
-      if (this.active.get(request.lane) === request) {
-        this.active.delete(request.lane)
-        this.publishLane(request, 'idle', { messages: [...this.records] })
-      }
-    })
+    }).then(() => this.releaseLane(request))
     return request.final
   }
 
@@ -418,7 +459,7 @@ export class LearningController {
   setBranchPath(conversationId, path) {
     const conversations = this.snapshot.conversations.map(item => (
       item.id === conversationId ? { ...item, branchPath: [...path] } : item))
-    this.publish({ conversations })
+    this.publish({ conversations, messages: this.records })
   }
 
   /** Model history payload: only the caller-selected messages (visible branch) reach the transport. */
@@ -450,7 +491,7 @@ export class LearningController {
       if (!this.isCurrent(request)) return
       this.publishLane(request, 'submitted')
       const session = this.dependencies.session?.() ?? this.session
-      await this.dependencies.stream({
+      const outcome = await this.dependencies.stream({
         sessionId: session?.id ?? '', conversationId: request.conversationId,
         ...(session?.title ? { sessionTitle: session.title } : {}),
         ...snapshot, requestId: request.id, ...material, history, ...(attachments.length ? { attachments } : {}),
@@ -476,7 +517,7 @@ export class LearningController {
         }
         this.scheduleFlush(request)
       })
-      if (this.isCurrent(request)) await this.finalize(request, 'completed')
+      if (this.isCurrent(request)) await this.finalize(request, outcome === 'stopped' ? 'stopped' : 'completed')
     } catch (cause) {
       if (this.isCurrent(request)) {
         request.abort.abort()
@@ -501,8 +542,11 @@ export class LearningController {
       && message.kind === 'question' && message.role === 'user')
     const conversationId = original?.conversationId
     if (!original || !conversationId) return false
-    const conversation = this.conversation(conversationId)
-    if (!conversation) return false
+    if (!this.conversation(conversationId)) return false
+    if (validPage(original.pageNumber, workspace.totalPages) === null) {
+      this.reportError(t('chat.editPageMissing'))
+      return false
+    }
     const question = String(text ?? '').trim()
     if (!question || question.length > 4000) {
       this.reportError(t('workbench.invalidQuestion'))
@@ -512,34 +556,28 @@ export class LearningController {
     const selectedAttachments = options.attachments ?? original.attachments ?? []
     if (question === original.content.trim() && JSON.stringify(quotes) === JSON.stringify(storedQuotes(original.quotes))
       && JSON.stringify(selectedAttachments) === JSON.stringify(original.attachments ?? [])) return false
-    await this.stop('question', conversationId)
-    let result
-    try {
-      result = await this.sequence(() => this.store.editQuestion(conversationId, original.id, question,
-        { quotes, attachments: selectedAttachments }))
-    } catch (cause) {
-      this.reportError(cause instanceof Error && cause.message ? cause.message : t('workbench.storageFailed'))
-      return false
-    }
-    if (!result?.changed || !result.requestId || !result.user || !result.answer) return false
-    const branchPath = Array.isArray(result.branchPath) && result.branchPath.length ? result.branchPath : [result.requestId]
+    const request = generationRequest('question', conversationId, original.pageNumber, workspace.documentId)
+    const edited = await this.changeConversation(conversationId, 'edit', async () => {
+      const result = await this.store.editQuestion(conversationId, original.id, question, { quotes, attachments: selectedAttachments })
+      if (!result?.changed || !result.requestId || !result.user || !result.answer) return false
+      const branchPath = Array.isArray(result.branchPath) && result.branchPath.length ? result.branchPath : [result.requestId]
+      request.id = result.requestId
+      request.answerId = result.answer.id
+      // 服务端已分配序号；在同一写队列里合入它们，后面的讲解和其它对话才能接着分配。
+      this.records = [...this.records, result.user, result.answer]
+      this.setBranchPath(conversationId, branchPath)
+      return { user: result.user, branchPath }
+    }, request)
+    if (!edited) return false
     options.onAccepted?.()
-    this.records = [...this.records, result.user, result.answer]
-    this.setBranchPath(conversationId, branchPath)
-    const request = {
-      id: result.requestId, kind: 'question', lane: conversationId, page: result.user.pageNumber, conversationId,
-      documentId: workspace.documentId, answerId: result.answer.id, valid: true,
-      abort: new AbortController(), content: '', reasoning: '', tools: [], budget: undefined,
-    }
-    this.active.set(request.lane, request)
-    this.publish({ messages: [...this.records], error: '' })
+    if (!this.isCurrent(request)) return true
     // 新分支的祖先才是模型历史：被编辑的旧轮与隐藏分支都不带（根提问的祖先为空）。
-    const ancestorIds = new Set(branchPath.slice(0, -1))
+    const ancestorIds = new Set(edited.branchPath.slice(0, -1))
     const thread = this.records.filter(message => message.kind === 'explain'
       || (message.conversationId === conversationId && ancestorIds.has(message.requestId)))
     const history = this.historyFor(thread, workspace, request.page)
-    const attachments = [...(result.user.attachments ?? [])]
-    const input = composeInput(question, result.user.quotes ?? [])
+    const attachments = edited.user.attachments ?? []
+    const input = composeInput(question, edited.user.quotes ?? [])
     await this.streamRequest(request, { input, range: options.range, history, attachments })
     return true
   }
@@ -553,18 +591,12 @@ export class LearningController {
     const message = this.records.find(item => item.id === messageId && item.kind === 'question' && item.role === 'user')
     const conversationId = message?.conversationId
     if (!message || !conversationId || !this.conversation(conversationId)) return false
-    await this.stop('question', conversationId)
-    try {
-      const result = await this.sequence(() => this.store.selectBranch(conversationId, message.id, requestId))
+    return this.changeConversation(conversationId, 'select', async () => {
+      const result = await this.store.selectBranch(conversationId, message.id, requestId)
       if (!Array.isArray(result?.branchPath) || !result.branchPath.length) return false
-      const conversations = this.snapshot.conversations.map(item => (
-        item.id === conversationId ? { ...item, branchPath: [...result.branchPath] } : item))
-      this.publish({ conversations, error: '' })
+      this.setBranchPath(conversationId, result.branchPath)
       return true
-    } catch (cause) {
-      this.reportError(cause instanceof Error && cause.message ? cause.message : t('workbench.storageFailed'))
-      return false
-    }
+    })
   }
 
   /**
@@ -592,40 +624,42 @@ export class LearningController {
       this.reportError(t('workbench.invalidQuestion'))
       return
     }
-    const conversation = this.conversation(conversationId)
-    const branch = kind === 'question' ? conversationBranchPath(conversation)
-      ?? this.records.filter(message => message.kind === 'question' && message.role === 'user' && message.conversationId === conversationId).map(message => message.requestId) : null
-    const parentRequestId = branch ? branch.at(-1) ?? null : undefined
-    const id = crypto.randomUUID()
-    const request = {
-      id, kind, lane, page, conversationId, documentId: workspace.documentId, answerId: crypto.randomUUID(), valid: true,
-      abort: new AbortController(), content: '', reasoning: '', tools: [], budget: undefined,
-    }
+    const request = generationRequest(kind, conversationId, page, workspace.documentId)
     this.active.set(lane, request)
-    // The model sees this conversation's selected branch and the session's explanations.
-    const thread = visibleConversationMessages(this.records, conversation)
-      .filter(message => message.kind === 'explain' || message.conversationId === conversationId)
-    const history = this.historyFor(thread, workspace, page)
-    const sequence = this.records.reduce((max, message) => Math.max(max, message.sequence), -1) + 1
-    const common = {
-      documentId: workspace.documentId, pageNumber: page, kind, requestId: id,
-      ...(kind === 'question'
-        ? { conversationId, ...(parentRequestId !== undefined ? { parentRequestId } : {}) }
-        : {}),
-    }
-    const user = {
-      ...common, id: crypto.randomUUID(), sequence, role: 'user', content: text, status: 'completed',
-      ...(quotes.length ? { quotes } : {}), ...(attachments.length ? { attachments } : {}),
-    }
-    const answer = { ...common, id: request.answerId, sequence: sequence + 1, role: 'assistant', content: '', status: 'pending' }
-    this.records = [...this.records, user, answer]
+    const saving = this.enqueue(async () => {
+      const conversation = this.conversation(conversationId)
+      const thread = visibleConversationMessages(this.records, conversation)
+      const history = this.historyFor(thread, workspace, page)
+      const branch = kind === 'question' ? conversationBranchPath(conversation)
+        ?? thread.filter(message => message.kind === 'question' && message.role === 'user').map(message => message.requestId) : null
+      const sequence = this.nextSequence()
+      request.id = crypto.randomUUID()
+      request.answerId = crypto.randomUUID()
+      const common = {
+        documentId: workspace.documentId, pageNumber: page, kind, requestId: request.id,
+        ...(branch ? { conversationId, parentRequestId: branch.at(-1) ?? null } : {}),
+      }
+      const user = {
+        ...common, id: crypto.randomUUID(), sequence, role: 'user', content: text, status: 'completed',
+        ...(quotes.length ? { quotes } : {}), ...(attachments.length ? { attachments } : {}),
+      }
+      const answer = { ...common, id: request.answerId, sequence: sequence + 1, role: 'assistant', content: '', status: 'pending' }
+      try {
+        await this.store.messages([user, answer])
+      } catch (cause) {
+        request.unwritten = { user, answer, branch }
+        throw cause
+      }
+      this.records = [...this.records, user, answer]
+      // 即使在等待写入时停止，服务端也已选中新叶，下一问必须接在它后面。
+      if (branch) this.setBranchPath(conversationId, [...branch, request.id])
+      else this.publish({ messages: this.records })
+      return history
+    })
     this.publishLane(request, 'preparing', { error: '' })
     try {
-      await this.enqueue(() => this.store.messages([user, answer]))
+      const history = await saving
       if (!this.isCurrent(request)) return
-      // With a branch tree, the new question is the selected leaf; a linear conversation stays linear.
-      if (kind === 'question' && branch) this.setBranchPath(conversationId, [...branch, id])
-      this.publish({ messages: [...this.records] })
       await this.streamRequest(request, { input, range: options.range, history, attachments })
     } catch (cause) {
       if (this.isCurrent(request)) {

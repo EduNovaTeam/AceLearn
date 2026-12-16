@@ -79,7 +79,7 @@
         :draft-quote="draftQuote"
         :focused-page="workspace.currentPage"
         :streaming="asking"
-        :disabled="disabled"
+        :disabled="disabled || switching"
         :conversation-id="snapshot.conversationId ?? ''"
         :session-id="app.activeSessionId"
         :screenshots-enabled="!!capture"
@@ -179,8 +179,9 @@ const snapshot = useExternalStore(() => props.app.controller)
 const workspace = computed(() => snapshot.value.workspace)
 const disabled = computed(() => props.app.busy || !props.app.ready)
 /** 各通道的生成状态：每页讲解各自独立（可同时生成多页）；提问只锁打开的对话的发送，其它对话可以同时回答。 */
-const asking = computed(() => snapshot.value.phases.question !== 'idle')
-const answering = computed(() => Object.keys(snapshot.value.questionPhases).length > 0)
+const switching = computed(() => snapshot.value.phases.question === 'switching')
+const asking = computed(() => !switching.value && snapshot.value.phases.question !== 'idle')
+const answering = computed(() => Object.values(snapshot.value.questionPhases).some(phase => phase !== 'switching'))
 const explaining = computed(() => Object.keys(snapshot.value.explainPhases).length > 0)
 /** The open conversation's questions and answers (explanations live in the left column). */
 const conversationMessages = computed(() => {
@@ -201,8 +202,10 @@ const renderTick = ref(0)
 const quotes = ref([])
 /** Selection waiting for 「引用」: shown dashed above the composer, not sent. */
 const draftQuote = ref(null)
-const editDraft = ref(null)
-const editSubmitting = ref(false)
+// 切走时仍在保存的编辑归原对话所有。成功后释放草稿，失败后切回可继续编辑。
+const editDrafts = ref(new Map())
+const editDraft = computed(() => editDrafts.value.get(snapshot.value.conversationId) ?? null)
+const editSubmitting = computed(() => !!editDraft.value?.submitting)
 const activeQuotes = computed({
   get: () => editDraft.value?.quotes ?? quotes.value,
   set: value => { if (editDraft.value) editDraft.value.quotes = value; else quotes.value = value },
@@ -439,7 +442,7 @@ function removeScreenshot(item) {
 
 // ── Chat ─────────────────────────────────────────────────────────────────
 function onSend(text) {
-  if (editDraft.value) return
+  if (editDraft.value || snapshot.value.phases.question !== 'idle') return
   const { pagesBefore: before, pagesAfter: after } = chatLimits.value
   void controller.send(text, 'question', {
     quotes: quotes.value, attachments: screenshots.value.map(item => item.id), range: { before, after },
@@ -453,23 +456,26 @@ function onSend(text) {
 }
 
 function startEditQuestion(messageId) {
-  if (disabled.value || asking.value || editSubmitting.value) return
+  if (disabled.value || snapshot.value.phases.question !== 'idle' || editSubmitting.value) return
   const original = conversationMessages.value.find(item => item.id === messageId && item.role === 'user')
   if (!original) return
   cancelEditQuestion()
-  editDraft.value = {
-    messageId, conversationId: snapshot.value.conversationId, text: original.content,
+  const { conversationId } = snapshot.value
+  editDrafts.value.set(conversationId, {
+    messageId, conversationId, text: original.content, submitting: false,
     quotes: [...(original.quotes ?? [])],
     screenshots: (original.attachments ?? []).map(id => ({ id, url: attachmentUrl(props.app.activeSessionId, id), persisted: true })),
-  }
+  })
+}
+
+function discardEditDraft(draft) {
+  for (const item of draft.screenshots) if (!item.persisted) discardScreenshot(props.app.activeSessionId, item.id)
+  editDrafts.value.delete(draft.conversationId)
 }
 
 function cancelEditQuestion() {
-  if (editDraft.value) {
-    for (const item of editDraft.value.screenshots) if (!item.persisted) discardScreenshot(props.app.activeSessionId, item.id)
-  }
-  editDraft.value = null
-  editSubmitting.value = false
+  if (editSubmitting.value) return
+  if (editDraft.value) discardEditDraft(editDraft.value)
   draftQuote.value = null
   selection.dismiss()
 }
@@ -478,28 +484,41 @@ async function onEditQuestion(messageId, text) {
   const draft = editDraft.value
   if (!draft || draft.messageId !== messageId || editSubmitting.value || capturing.value) return
   const { pagesBefore: before, pagesAfter: after } = chatLimits.value
-  editSubmitting.value = true
+  draft.submitting = true
   try {
     await controller.editQuestion(messageId, text, {
       range: { before, after }, quotes: draft.quotes, attachments: draft.screenshots.map(item => item.id),
       onAccepted: () => {
-        if (editDraft.value !== draft) return
         // The new branch now owns these screenshots. Do not run cancellation's orphan cleanup.
-        editDraft.value = null
-        editSubmitting.value = false
+        editDrafts.value.delete(draft.conversationId)
+        if (snapshot.value.conversationId !== draft.conversationId) return
         draftQuote.value = null
         selection.dismiss()
       },
     })
   } finally {
-    if (editDraft.value === draft) editSubmitting.value = false
+    if (editDrafts.value.get(draft.conversationId) === draft) {
+      draft.submitting = false
+      if (disposed || !controller.conversation(draft.conversationId)) discardEditDraft(draft)
+    }
   }
 }
 
-watch([() => snapshot.value.conversationId, conversationMessages], () => {
+watch(() => snapshot.value.conversationId, (_, previous) => {
+  const draft = editDrafts.value.get(previous)
+  if (!draft) return
+  if (!draft.submitting) discardEditDraft(draft)
+  draftQuote.value = null
+  selection.dismiss()
+})
+watch(conversationMessages, messages => {
   const draft = editDraft.value
-  if (draft && (draft.conversationId !== snapshot.value.conversationId
-    || !conversationMessages.value.some(item => item.id === draft.messageId))) cancelEditQuestion()
+  if (draft && !messages.some(item => item.id === draft.messageId)) cancelEditQuestion()
+})
+watch(() => snapshot.value.conversations, conversations => {
+  for (const draft of editDrafts.value.values()) {
+    if (!draft.submitting && !conversations.some(item => item.id === draft.conversationId)) discardEditDraft(draft)
+  }
 })
 
 // ── Conversations (the chat column's tabs) ───────────────────────────────
@@ -518,7 +537,7 @@ const conversationTabs = computed(() => {
       id: conversation.id,
       title: question ? question.replace(/\s+/g, ' ').trim().slice(0, 80) : t('chat.newConversation'),
       used: question !== undefined,
-      generating: Object.hasOwn(questionPhases, conversation.id),
+      generating: Object.hasOwn(questionPhases, conversation.id) && questionPhases[conversation.id] !== 'switching',
     }
   })
 })
@@ -599,7 +618,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unregisterDocumentTasks()
   disposed = true
-  cancelEditQuestion()
+  for (const draft of editDrafts.value.values()) if (!draft.submitting) discardEditDraft(draft)
   for (const item of screenshots.value) discardScreenshot(props.app.activeSessionId, item.id)
   observer?.disconnect()
   clearTimeout(flashTimer)

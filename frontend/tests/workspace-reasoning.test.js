@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { PAGE_LABEL } from '@/lib/learning/page-label.js'
 import ChatMessage from '@/components/Workspace/ChatMessage.vue'
 import PageExplanation from '@/components/Workspace/PageExplanation.vue'
@@ -7,6 +7,7 @@ import { locale } from '@/i18n/Index.js'
 
 beforeEach(() => { locale.value = 'zh-CN' })
 afterEach(() => { document.body.innerHTML = '' })
+enableAutoUnmount(afterEach)
 
 function mountMessage(props = {}) {
   return mount(ChatMessage, {

@@ -38,6 +38,7 @@ export function storedQuotes(quotes) {
 
 export const sameQuote = (a, b) => a.kind === b.kind && a.page === b.page && a.messageId === b.messageId
   && a.start === b.start && a.length === b.length && (a.layer ?? null) === (b.layer ?? null)
+  && (a.layer !== 'translation' || a.text === b.text)
 
 function elementOf(node) {
   return node?.nodeType === 1 ? node : node?.parentElement ?? null
@@ -97,6 +98,9 @@ export function rangeText(range) {
   return text
 }
 
+// 译文随语言设置或重译而变化，校验时必须沿用选取时的分段、空白和长度规则。
+const quotedText = range => collapse(rangeText(range)).slice(0, QUOTE_MAX_LENGTH)
+
 /** Quote for the current selection when it starts inside a `[data-quote-root]` within `boundary`. */
 export function quoteFromSelection(selection, boundary) {
   if (!selection || selection.isCollapsed || !selection.rangeCount) return null
@@ -108,11 +112,11 @@ export function quoteFromSelection(selection, boundary) {
   if (root.contains(range.endContainer)) clipped.setEnd(range.endContainer, range.endOffset)
   else clipped.setEnd(root, root.childNodes.length)
   const raw = clipped.toString()
-  const text = collapse(rangeText(clipped))
+  const text = quotedText(clipped)
   if (!text) return null
   return {
     id: crypto.randomUUID(),
-    text: text.slice(0, QUOTE_MAX_LENGTH),
+    text,
     kind: ['explanation', 'answer'].includes(root.dataset.quoteKind) ? root.dataset.quoteKind : 'page',
     page: Number(root.dataset.quotePage),
     ...(root.dataset.quoteMessage ? { messageId: root.dataset.quoteMessage } : {}),
@@ -131,7 +135,9 @@ export function quoteRootSelector(quote) {
 /** Live DOM range of a quote inside `boundary`, or null while its page / explanation is not rendered. */
 export function resolveQuote(boundary, quote) {
   const root = boundary?.querySelector(quoteRootSelector(quote))
-  return root ? rangeFromOffsets(root, quote.start, quote.length) : null
+  const range = root ? rangeFromOffsets(root, quote.start, quote.length) : null
+  if (range && quote.layer === 'translation' && quotedText(range) !== quote.text) return null
+  return range
 }
 
 const highlightsSupported = () => typeof CSS !== 'undefined' && !!CSS.highlights && typeof Highlight !== 'undefined'

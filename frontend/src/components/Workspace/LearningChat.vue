@@ -251,7 +251,8 @@ function jumpToBottom() {
 
 // Existing answers (restoring or switching a branch) never trigger the new-turn scroll.
 const lastAnswer = computed(() => visibleMessages.value.findLast(message => message.role === 'assistant') ?? null)
-const finalAnswerVisible = computed(() => !!normalizeMathDelimiters(lastAnswer.value?.content ?? '', true, true).trim())
+const lastAnswerStreaming = computed(() => lastAnswer.value?.status === 'pending' || lastAnswer.value?.status === 'streaming')
+const finalAnswerVisible = computed(() => !!normalizeMathDelimiters(lastAnswer.value?.content ?? '', true, lastAnswerStreaming.value).trim())
 let answersSeen = new Set()
 let activeTurn = null
 let answerPinned = false
@@ -259,8 +260,7 @@ function rememberAnswers() {
   answersSeen = new Set(visibleMessages.value.filter(message => message.role === 'assistant').map(message => message.id))
 }
 watch(() => [lastAnswer.value?.id, finalAnswerVisible.value], ([id, finalVisible]) => {
-  const fresh = lastAnswer.value?.status === 'pending' || lastAnswer.value?.status === 'streaming'
-  if (id && fresh && !answersSeen.has(id)) {
+  if (id && lastAnswerStreaming.value && !answersSeen.has(id)) {
     activeTurn = id
     answerPinned = false
     const question = visibleMessages.value.findLast(message => message.role === 'user' && message.requestId === lastAnswer.value.requestId)

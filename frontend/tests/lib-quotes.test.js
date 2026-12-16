@@ -209,6 +209,42 @@ describe('resolveQuote', () => {
     expect(resolveQuote(boundary, { kind: 'page', page: 2, start: 0, length: 2 }).toString()).toBe('讲义')
   })
 
+  it('rejects a stale translation at the same offsets, but accepts the source again when restored', () => {
+    const boundary = document.createElement('main')
+    const root = quoteRoot('signal')
+    root.dataset.quoteLayer = 'translation'
+    boundary.append(root)
+    document.body.append(boundary)
+    const selected = () => quoteFromSelection(select(root.firstChild, 0, root.firstChild, 6), boundary)
+    const previous = selected()
+    root.textContent = 'señal!'
+    const current = selected()
+    expect(sameQuote(previous, current)).toBe(false)
+    expect(sameQuote(current, selected())).toBe(true)
+    expect(resolveQuote(boundary, previous)).toBeNull()
+    expect(resolveQuote(boundary, current).toString()).toBe('señal!')
+    root.textContent = 'signal'
+    expect(resolveQuote(boundary, previous).toString()).toBe('signal')
+    expect(resolveQuote(boundary, current)).toBeNull()
+    boundary.remove()
+  })
+
+  it('uses the same whitespace, paragraph and storage limits for selecting and validating a translated range', () => {
+    const boundary = document.createElement('main')
+    const root = quoteRoot('')
+    root.dataset.quoteLayer = 'translation'
+    root.innerHTML = `<p>First   line</p><p>${'b'.repeat(QUOTE_MAX_LENGTH)}</p>`
+    boundary.append(root)
+    document.body.append(boundary)
+    const text = root.lastChild.firstChild
+    const quote = quoteFromSelection(select(root.firstChild.firstChild, 0, text, text.length), boundary)
+    expect(quote.text).toBe(`First line ${'b'.repeat(QUOTE_MAX_LENGTH - 11)}`)
+    expect(resolveQuote(boundary, quote).toString()).toBe(root.textContent)
+    root.firstChild.textContent = 'Other   line'
+    expect(resolveQuote(boundary, quote)).toBeNull()
+    boundary.remove()
+  })
+
   it('keeps the original page and its translation apart', () => {
     const boundary = document.createElement('main')
     const translation = quoteRoot('信号与系统', { page: '2' })
@@ -217,7 +253,7 @@ describe('resolveQuote', () => {
     document.body.append(boundary)
 
     expect(resolveQuote(boundary, { kind: 'page', page: 2, start: 0, length: 7 }).toString()).toBe('Signals')
-    expect(resolveQuote(boundary, { kind: 'page', page: 2, start: 0, length: 2, layer: 'translation' }).toString()).toBe('信号')
+    expect(resolveQuote(boundary, { kind: 'page', page: 2, start: 0, length: 2, layer: 'translation', text: '信号' }).toString()).toBe('信号')
     const text = translation.firstChild
     expect(quoteFromSelection(select(text, 3, text, 5), boundary)).toMatchObject({ text: '系统', page: 2, start: 3, length: 2, layer: 'translation' })
   })

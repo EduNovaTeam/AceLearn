@@ -100,6 +100,7 @@ export async function streamAnswer(request, signal, text, reasoning = () => {}, 
     chatId: request.documentId, trigger: 'submit-message', messageId: undefined, messages: [], abortSignal: signal,
   })
   let finished = false
+  let finishReason
   // readUIMessageStream resets the message when the `start` chunk arrives, so a budget the server writes before the
   // model's first chunk must be delivered after `start`; otherwise the initial value would be dropped.
   const earlyBudget = { chunk: undefined, started: false }
@@ -125,8 +126,7 @@ export async function streamAnswer(request, signal, text, reasoning = () => {}, 
       }
       if (chunk.type === 'finish') {
         finished = true
-        if (request.kind === 'explain' && chunk.finishReason === 'length') throw new Error(t('chat.explainLengthLimit'))
-        if (request.kind === 'explain' && chunk.finishReason && chunk.finishReason !== 'stop') throw new Error(t('chat.explainIncomplete'))
+        finishReason = chunk.finishReason
       }
       if (chunk.type === 'abort') throw new Error(t('chat.aborted'))
       if (chunk.type === 'data-context-budget' && !earlyBudget.started) {
@@ -163,4 +163,10 @@ export async function streamAnswer(request, signal, text, reasoning = () => {}, 
   }
   signal.throwIfAborted()
   if (!finished) throw new Error(t('chat.disconnected'))
+  // Check after consuming the stream: a terminal error must not discard earlier text deltas.
+  if (finishReason === 'length') {
+    if (request.kind === 'question') return 'stopped'
+    throw new Error(t('chat.explainLengthLimit'))
+  }
+  if (finishReason && finishReason !== 'stop') throw new Error(t(request.kind === 'explain' ? 'chat.explainIncomplete' : 'chat.answerIncomplete'))
 }

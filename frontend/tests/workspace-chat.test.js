@@ -167,6 +167,23 @@ describe('ChatMessage', () => {
     expect(wrapper.find('[data-testid="generation-feedback"]').exists()).toBe(false)
   })
 
+  it.each([['\\', 'completed'], ['~', 'completed'], ['\\', 'stopped'], ['~', 'error']])(
+    'shows the short answer %s and its actions only once its status is %s', async (content, status) => {
+      const wrapper = mountView(ChatMessage, {
+        role: 'assistant', content, status: 'streaming', pageNumber: 1, messageId: 'answer',
+        showBudget: true, budget: { usedTokens: 25, contextWindow: 100, estimated: false },
+      })
+      expect(wrapper.find('[data-testid="message-content"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="message-copy"]').exists()).toBe(false)
+      await wrapper.setProps({ status })
+      expect(wrapper.get('[data-testid="message-content"]').text()).toBe(content)
+      expect(wrapper.get('[data-testid="message-copy"]').attributes('aria-label')).toBe('复制')
+      expect(wrapper.get('[data-testid="context-budget"]').attributes('aria-label')).toContain('25.0%')
+      expect(wrapper.find('[data-quote-root]').exists()).toBe(status === 'completed')
+      expect(wrapper.find('.msg-empty').exists()).toBe(false)
+    },
+  )
+
   it('explains a stopped or failed answer instead of leaving the block empty', async () => {
     const stopped = mountView(ChatMessage, {
       role: 'assistant', content: '', pageNumber: 2, status: 'stopped',

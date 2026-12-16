@@ -10,7 +10,7 @@
     <div v-if="role === 'assistant'" class="doc">
       <GenerationFeedback v-if="waiting" :has-visible-content="false" />
       <ReasoningSection v-if="reasoning.trim() || tools.length" :reasoning="reasoning" :tools="tools" :active="thinking" />
-      <n-skeleton v-if="waiting || (thinking && !answerVisible)" class="reply-skeleton" text :repeat="3" />
+      <n-skeleton v-if="thinking" class="reply-skeleton" text :repeat="3" />
       <!-- A finished answer is a quote source (its text only, not the reasoning); one still streaming is not. -->
       <div
         v-if="answerVisible"
@@ -19,7 +19,7 @@
       >
         <MarkdownContent
           :content="content"
-          :streaming="status === 'pending' || status === 'streaming'"
+          :streaming="streaming"
           @reveal-page="(page) => emit('reveal-page', page)"
         />
       </div>
@@ -113,12 +113,10 @@ const props = defineProps({
 const emit = defineEmits(['reveal-page', 'reveal-quote', 'edit', 'branch'])
 const pageLabel = usePageLabel()
 
-const answerVisible = computed(() => !!normalizeMathDelimiters(props.content, true, true).trim())
-const waiting = computed(() => (props.status === 'pending' || props.status === 'streaming')
-  && !answerVisible.value && !props.reasoning.trim() && !props.tools.length)
-// Reasoning is still arriving (or the answer has not started yet) while streaming.
-const thinking = computed(() => (props.status === 'pending' || props.status === 'streaming')
-  && !answerVisible.value)
+const streaming = computed(() => props.status === 'pending' || props.status === 'streaming')
+const answerVisible = computed(() => !!normalizeMathDelimiters(props.content, true, streaming.value).trim())
+const thinking = computed(() => streaming.value && !answerVisible.value)
+const waiting = computed(() => thinking.value && !props.reasoning.trim() && !props.tools.length)
 const quotable = computed(() => !!props.messageId && props.status === 'completed' && props.pageNumber > 0)
 
 const copied = ref(false)

@@ -45,9 +45,18 @@ it('completes a plain explanation stream without a metadata event', async () => 
   expect(text.mock.calls.at(-1)).toEqual(['讲解正文'])
 })
 
-it('retains an error on truncated or disconnected explanations', async () => {
+it.each(['question', 'explain'])('retains the partial %s and reports a terminal limit instead of completing it', async kind => {
   fetchStream([...body, { type: 'finish', finishReason: 'length' }])
-  await expect(streamAnswer(request, new AbortController().signal, vi.fn())).rejects.toThrow('输出上限')
+  const text = vi.fn()
+  const result = streamAnswer({ ...request, kind }, new AbortController().signal, text)
+  if (kind === 'question') await expect(result).resolves.toBe('stopped')
+  else await expect(result).rejects.toThrow('输出上限')
+  expect(text.mock.calls.at(-1)).toEqual(['讲解正文'])
+  fetchStream([...body, { type: 'finish', finishReason: 'content-filter' }])
+  await expect(streamAnswer({ ...request, kind }, new AbortController().signal, text)).rejects.toThrow('未完整结束')
+})
+
+it('retains an error on disconnected explanations', async () => {
   fetchStream(body)
   await expect(streamAnswer(request, new AbortController().signal, vi.fn())).rejects.toThrow('未完成')
 })

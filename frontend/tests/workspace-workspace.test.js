@@ -153,6 +153,21 @@ describe('LearningArea quotes', () => {
     await vi.waitFor(() => expect(phaseOf(coordinator)).toBe('idle'))
   })
 
+  it('keeps distinct translations of the same position and sends both without duplicates', async () => {
+    const { coordinator } = await setup()
+    const wrapper = await mountArea(coordinator)
+    const original = { ...quote(1), text: 'signal', layer: 'translation' }
+    const revised = { ...original, id: 'revised', text: 'señal!' }
+    await addQuote(original)
+    await addQuote(revised)
+    await addQuote({ ...revised, id: 'duplicate' })
+    expect(pendingChips(wrapper).map(chip => chip.get('.quote-chip-text').text())).toEqual(['signal', 'señal!'])
+    await wrapper.get('textarea').setValue('比较两种译法')
+    await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(messagesOf(coordinator)[0].quotes).toEqual([original, revised])
+  })
+
   it('ignores duplicate selections and keeps at most four quotes', async () => {
     const { coordinator } = await setup()
     const wrapper = await mountArea(coordinator)
@@ -388,6 +403,107 @@ describe('LearningArea question editing', () => {
     await wrapper.get('[data-testid="message-edit"]').trigger('click')
     return { ...state, controller, wrapper, editor: () => wrapper.get('[data-testid="message-editor"]') }
   }
+
+  it('keeps the editor and its quotes when a shorter replacement file no longer has the original page', async () => {
+    const { coordinator, db, session } = await setup()
+    const controller = coordinator.getSnapshot().controller
+    await controller.send('第五页的问题', 'question', { page: 5, quotes: [quote(1)] })
+    await db.pages(session.id, 3)
+    await controller.restore()
+    controller.store.editQuestion = vi.fn()
+    const wrapper = await mountArea(coordinator)
+    await wrapper.get('[data-testid="message-edit"]').trigger('click')
+    const editor = () => wrapper.get('[data-testid="message-editor"]')
+    await editor().get('textarea').setValue('保留我的修改')
+    await editor().get('[data-testid="message-edit-send"]').trigger('click')
+    await flushPromises()
+    expect(controller.store.editQuestion).not.toHaveBeenCalled()
+    expect(controller.getSnapshot().error).toContain('页面已不存在')
+    expect(editor().get('textarea').element.value).toBe('保留我的修改')
+    expect(editor().get('[data-testid="quote-chip"]').text()).toContain(quote(1).text)
+    expect(editor().get('[data-testid="message-edit-cancel"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('keeps an uploading edit attached to its chat while allowing another chat to compose', async () => {
+    vi.spyOn(attachments, 'apiUploadAttachment').mockResolvedValue({ id: 'editing-shot' })
+    const deleted = vi.spyOn(attachments, 'apiDeleteAttachment').mockResolvedValue(undefined)
+    const { controller, wrapper, editor } = await editingArea(true)
+    await editor().get('[data-testid="composer-capture"]').trigger('click')
+    wrapper.getComponent(RegionScreenshotOverlay).vm.$emit('confirm', { x: 0, y: 0, width: 20, height: 20 })
+    await flushPromises()
+    const { conversationId, messages: [user, answer] } = controller.getSnapshot()
+    let finishSave
+    controller.store.editQuestion = vi.fn((_chat, _id, text, selection) => new Promise(resolve => {
+      finishSave = () => resolve({
+        changed: true, requestId: 'edit', branchPath: ['edit'],
+        user: { ...user, ...selection, id: 'edited-user', requestId: 'edit', sequence: 2, content: text },
+        answer: { ...answer, id: 'edited-answer', requestId: 'edit', sequence: 3, content: '', status: 'pending' },
+      })
+    }))
+    await editor().get('textarea').setValue('带有新截图的编辑')
+    await editor().get('[data-testid="message-edit-send"]').trigger('click')
+    const creating = controller.createConversation()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-editor"]').exists()).toBe(false)
+    expect(wrapper.get('textarea').attributes('disabled')).toBeUndefined()
+    expect(deleted).not.toHaveBeenCalled()
+    controller.selectConversation(conversationId)
+    await nextTick()
+    expect(editor().get('[data-testid="message-edit-send"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="composer-send"]').attributes('aria-label')).toBe('停止回答')
+    finishSave()
+    await creating
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-editor"]').exists()).toBe(false)
+    expect(wrapper.get('.user-text').text()).toBe('带有新截图的编辑')
+    expect(wrapper.get('[data-status="completed"].assistant').text()).toContain('回答')
+    expect(controller.getSnapshot().messages.at(-2).attachments).toEqual(['sent-shot', 'editing-shot'])
+    expect(deleted).not.toHaveBeenCalled()
+  })
+
+  it('restores a rejected background edit without replacing the other chat’s input', async () => {
+    const { controller, wrapper, editor } = await editingArea()
+    let rejectSave
+    controller.store.editQuestion = vi.fn(() => new Promise((_resolve, reject) => { rejectSave = reject }))
+    const { conversationId } = controller.getSnapshot()
+    await editor().get('textarea').setValue('保存失败的草稿')
+    await editor().get('[data-testid="message-edit-send"]').trigger('click')
+    const creating = controller.createConversation()
+    await flushPromises()
+    await wrapper.get('textarea').setValue('另一个对话的输入')
+    rejectSave(new Error('写入失败'))
+    await creating
+    await flushPromises()
+    expect(wrapper.get('textarea').element.value).toBe('另一个对话的输入')
+    controller.selectConversation(conversationId)
+    await nextTick()
+    expect(editor().get('textarea').element.value).toBe('保存失败的草稿')
+    expect(editor().get('[data-testid="message-edit-send"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('disables submission without showing a stop button during a branch selection, preserving the composer text', async () => {
+    const { coordinator } = await setup()
+    const controller = coordinator.getSnapshot().controller
+    await controller.send('原问题')
+    const wrapper = await mountArea(coordinator)
+    await wrapper.get('textarea').setValue('正在输入的新问题')
+    const [user] = controller.getSnapshot().messages
+    let finish
+    controller.store.selectBranch = vi.fn(() => new Promise(resolve => { finish = resolve }))
+    const selection = controller.selectBranch(user.id, user.requestId)
+    await flushPromises()
+    const send = () => wrapper.get('[data-testid="composer-send"]')
+    expect(send().attributes('aria-label')).toBe('发送问题')
+    expect(send().attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="message-edit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
+    finish({ branchPath: [user.requestId] })
+    await selection
+    await nextTick()
+    expect(wrapper.get('textarea').element.value).toBe('正在输入的新问题')
+    expect(send().attributes('disabled')).toBeUndefined()
+    expect(controller.getSnapshot().messages).toHaveLength(2)
+  })
 
   it('routes new quotes into the edit, keeps fixed page references outside, and cancels without touching old or pending input', async () => {
     const { coordinator, wrapper, editor } = await editingArea()

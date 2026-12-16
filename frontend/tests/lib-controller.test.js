@@ -805,6 +805,174 @@ describe('question branches', () => {
     status: 'completed', requestId: 'r-old', conversationId: 'c1',
   }
   const branchConversation = { id: 'c1', createdAt: 1, branchPath: ['r-old'] }
+  const editedTurn = {
+    changed: true, requestId: 'r-new', branchPath: ['r-new'],
+    user: { ...oldUser, id: 'u-new', sequence: 2, requestId: 'r-new', content: '新问题' },
+    answer: { ...oldAnswer, id: 'a-new', sequence: 3, requestId: 'r-new', content: '', status: 'pending' },
+  }
+
+  it('refuses an edit whose original page disappeared without touching the draft or blocking a checkpoint', async () => {
+    const messages = [oldUser, oldAnswer].map(message => ({ ...message, pageNumber: 4 }))
+    const { controller, store, dependencies: deps } = await setup({}, messages, [branchConversation])
+    const onAccepted = vi.fn()
+    expect(await controller.editQuestion(oldUser.id, '新问题', { onAccepted })).toBe(false)
+    expect(store.editQuestion).not.toHaveBeenCalled()
+    expect(onAccepted).not.toHaveBeenCalled()
+    expect(deps.prepare).not.toHaveBeenCalled()
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', messages, error: expect.stringContaining('页面已不存在') })
+    await controller.checkpoint({ graceful: true })
+    await controller.send('改问本页')
+    expect(deps.stream.mock.calls[0][0]).toMatchObject({ pageNumber: 1, input: '改问本页' })
+  })
+
+  it('reserves an edit across tab switches while queuing distinct sequence numbers for a lecture and a second chat', async () => {
+    const writing = deferred(), saved = deferred(), finishAnswer = deferred()
+    const stream = vi.fn(async (request, _signal, text) => {
+      if (request.requestId === editedTurn.requestId) await finishAnswer.promise
+      text(`回答：${request.input}`)
+    })
+    const { controller, store, records } = await setup({ stream }, [oldUser, oldAnswer], [branchConversation, { id: 'c2' }])
+    store.editQuestion.mockImplementationOnce(() => { writing.resolve(); return saved.promise })
+    const editing = controller.editQuestion(oldUser.id, '新问题')
+    await writing.promise
+    const lecture = controller.explainPage(1)
+    controller.selectConversation('c2')
+    expect(controller.getSnapshot().phases.question).toBe('idle')
+    const other = controller.send('另一个对话')
+    controller.selectConversation('c1')
+    expect(controller.getSnapshot()).toMatchObject({ questionPhases: { c1: 'preparing', c2: 'preparing' }, explainPhases: { 1: 'preparing' } })
+    const raced = controller.send('不能抢走编辑的通道')
+    const reedit = controller.editQuestion(oldUser.id, '第二次编辑')
+    const switching = controller.selectBranch(oldUser.id, oldUser.requestId)
+    saved.resolve(editedTurn)
+    await Promise.all([lecture, other, raced])
+    expect(await reedit).toBe(false)
+    expect(await switching).toBe(false)
+    expect(store.editQuestion).toHaveBeenCalledTimes(1)
+    expect(store.selectBranch).not.toHaveBeenCalled()
+    expect(controller.getSnapshot().questionPhases).toEqual({ c1: 'submitted' })
+    expect(stream.mock.calls.map(([request]) => request.input)).toEqual(expect.arrayContaining(['讲解本页', '另一个对话']))
+    finishAnswer.resolve()
+    expect(await editing).toBe(true)
+    expect(stream).toHaveBeenCalledTimes(3)
+    expect(records.get('a-new')).toMatchObject({ status: 'completed', content: expect.stringContaining('新问题') })
+    expect([...records.values()].map(message => message.sequence).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    await controller.send('同页追问')
+    const history = stream.mock.calls.at(-1)[0].history
+    expect(history.map(message => message.sequence)).toEqual([2, 3, 4, 5])
+    expect(history.map(message => message.kind)).toEqual(['question', 'question', 'explain', 'explain'])
+  })
+
+  it('does not reuse server-assigned edit sequences when an earlier lecture could only save its terminal error', async () => {
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    store.messages.mockRejectedValueOnce(new Error('首次保存失败'))
+    store.editQuestion.mockResolvedValueOnce(editedTurn)
+    await Promise.all([controller.explainPage(1), controller.editQuestion(oldUser.id, '新问题')])
+    expect(deps.stream.mock.calls.map(([request]) => request.requestId)).toEqual(['r-new'])
+    expect([...records.values()].filter(message => message.kind === 'explain')).toMatchObject([
+      { sequence: 4, role: 'user' }, { sequence: 5, status: 'error', error: '首次保存失败' },
+    ])
+    expect(records.get('a-new')).toMatchObject({ sequence: 3, status: 'completed' })
+    await expect(controller.checkpoint()).rejects.toThrow('保留当前会话')
+  })
+
+  it('stops a pending edit only after the server supplies its branch and never starts its model', async () => {
+    const saved = deferred()
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    store.editQuestion.mockReturnValueOnce(saved.promise)
+    const onAccepted = vi.fn()
+    const editing = controller.editQuestion(oldUser.id, '新问题', { onAccepted })
+    const stopping = controller.stop()
+    saved.resolve(editedTurn)
+    await Promise.all([stopping, editing])
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(deps.prepare).not.toHaveBeenCalled()
+    expect(records.get('a-new')).toMatchObject({ status: 'stopped', content: '' })
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', conversations: [{ branchPath: ['r-new'] }] })
+    await controller.send('接着问')
+    expect(controller.getSnapshot().messages.at(-2).parentRequestId).toBe('r-new')
+  })
+
+  it('closes a chat during edit persistence without leaving or resurrecting a pending answer', async () => {
+    const saved = deferred()
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation, { id: 'c2' }])
+    store.editQuestion.mockReturnValueOnce(saved.promise)
+    const editing = controller.editQuestion(oldUser.id, '新问题')
+    const closing = controller.closeConversation('c1')
+    const racing = controller.send('正在关闭')
+    saved.resolve(editedTurn)
+    await Promise.all([editing, closing, racing])
+    expect(deps.prepare).not.toHaveBeenCalled()
+    expect(store.messages.mock.calls[0][0][1]).toMatchObject({ id: 'a-new', status: 'stopped' })
+    expect(store.messages.mock.invocationCallOrder[0]).toBeLessThan(store.deleteConversation.mock.invocationCallOrder[0])
+    expect([...records.values()]).toEqual([])
+    expect(controller.getSnapshot()).toMatchObject({ conversationId: 'c2', messages: [], questionPhases: {} })
+  })
+
+  it('keeps the stopped second question on the persisted path when stopped during the first save', async () => {
+    const committed = deferred(), respond = deferred()
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    const save = store.messages.getMockImplementation()
+    store.messages.mockImplementationOnce(async messages => {
+      await save(messages)
+      committed.resolve(messages[0].requestId)
+      await respond.promise
+    })
+    const sending = controller.send('第二问')
+    const second = await committed.promise
+    const stopping = controller.stop()
+    respond.resolve()
+    await Promise.all([stopping, sending])
+    const { messages, conversations } = controller.getSnapshot()
+    expect(conversations[0].branchPath).toEqual(['r-old', second])
+    expect(visibleConversationMessages(messages, conversations[0]).at(-1)).toMatchObject({ requestId: second, status: 'stopped' })
+    expect([...records.values()].at(-1)).toMatchObject({ requestId: second, status: 'stopped' })
+    expect(deps.prepare).not.toHaveBeenCalled()
+    await controller.send('第三问')
+    expect(controller.getSnapshot().messages.at(-2).parentRequestId).toBe(second)
+    expect(deps.stream.mock.calls[0][0].history.map(message => message.content)).toContain('第二问')
+  })
+
+  it('stops the prior turn before switching and never appends a racing submission to the old parent', async () => {
+    const started = deferred(), late = deferred(), selecting = deferred(), selected = deferred()
+    const sibling = [editedTurn.user, { ...editedTurn.answer, status: 'completed', content: '新回答' }]
+    const { controller, store, records, dependencies: deps } = await setup({}, [oldUser, oldAnswer, ...sibling], [branchConversation])
+    deps.stream.mockImplementationOnce(async (_request, signal, text) => {
+      started.resolve(signal)
+      await late.promise
+      text('迟到的回答')
+    })
+    store.selectBranch.mockImplementationOnce(() => { selecting.resolve(); return selected.promise })
+    const sending = controller.send('生成中')
+    const signal = await started.promise
+    const switching = controller.selectBranch(oldUser.id, 'r-new')
+    const immediate = controller.send('切换同时发送')
+    await selecting.promise
+    expect(signal.aborted).toBe(true)
+    expect([...records.values()].at(-1)).toMatchObject({ status: 'stopped', content: '' })
+    const raced = controller.send('选择尚未保存')
+    const edit = controller.editQuestion(oldUser.id, '选择尚未保存时编辑')
+    selected.resolve({ branchPath: ['r-new'] })
+    late.resolve()
+    await Promise.all([sending, switching, immediate, raced])
+    expect(await edit).toBe(false)
+    expect(store.editQuestion).not.toHaveBeenCalled()
+    await controller.send('切换后追问')
+    expect(deps.stream).toHaveBeenCalledTimes(2)
+    expect(deps.stream.mock.calls.at(-1)[0].history.map(message => message.id)).toEqual(['u-new', 'a-new'])
+    expect(controller.getSnapshot().messages.at(-2).parentRequestId).toBe('r-new')
+    expect(controller.getSnapshot().conversations[0].branchPath).toEqual(['r-new', controller.getSnapshot().messages.at(-2).requestId])
+  })
+
+  it('releases a failed branch selection without changing the parent or blocking checkpoints', async () => {
+    const { controller, store } = await setup({}, [oldUser, oldAnswer], [branchConversation])
+    store.selectBranch.mockRejectedValueOnce(new Error('选择失败'))
+    expect(await controller.selectBranch(oldUser.id, 'r-new')).toBe(false)
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', error: '选择失败' })
+    await controller.send('仍在原分支')
+    expect(controller.getSnapshot().messages.at(-2).parentRequestId).toBe('r-old')
+    await controller.checkpoint()
+  })
 
   it('edits a question into a new branch, streams ancestor-only history and stores the answer budget', async () => {
     let streamed
@@ -816,17 +984,7 @@ describe('question branches', () => {
       }),
     }, [oldUser, oldAnswer], [branchConversation])
     await controller.restore()
-    vi.mocked(store.editQuestion).mockResolvedValue({
-      changed: true,
-      requestId: 'r-new',
-      branchPath: ['r-new'],
-      user: {
-        ...oldUser, id: 'u-new', content: '新问题', requestId: 'r-new', status: 'completed',
-      },
-      answer: {
-        ...oldAnswer, id: 'a-new', content: '', requestId: 'r-new', status: 'pending',
-      },
-    })
+    vi.mocked(store.editQuestion).mockResolvedValue(editedTurn)
 
     expect(await controller.editQuestion('u-old', '新问题', { range: { before: 2, after: 3 } })).toBe(true)
     expect(store.editQuestion).toHaveBeenCalledWith('c1', 'u-old', '新问题', { quotes: [quote], attachments: ['shot-1'] })
@@ -848,10 +1006,11 @@ describe('question branches', () => {
     expect(await controller.editQuestion('u-old', '旧问题', { quotes: [], attachments: ['shot-2'], onAccepted })).toBe(false)
     expect(onAccepted).not.toHaveBeenCalled()
     expect(controller.getSnapshot().messages).toHaveLength(2)
+    expect(controller.getSnapshot().questionPhases).toEqual({})
+    await controller.checkpoint()
     vi.mocked(store.editQuestion).mockResolvedValueOnce({
-      changed: true, requestId: 'r-new', branchPath: ['r-new'],
-      user: { ...oldUser, id: 'u-new', requestId: 'r-new', quotes: [], attachments: ['shot-2'] },
-      answer: { ...oldAnswer, id: 'a-new', requestId: 'r-new', content: '', status: 'pending' },
+      ...editedTurn,
+      user: { ...editedTurn.user, content: oldUser.content, quotes: [], attachments: ['shot-2'] },
     })
     await controller.editQuestion('u-old', '旧问题', { quotes: [], attachments: ['shot-2'], onAccepted })
     expect(onAccepted).toHaveBeenCalledTimes(1)
