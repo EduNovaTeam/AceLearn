@@ -1,13 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { closeSettings, openSettings, resetLearningData, sessionRow, uploadDocument } from './support';
+import { closeAuxiliary, openSettings, resetLearningData, sessionRow, uploadDocument } from './support';
 
 async function moveToTop(page: Page) {
   const settings = await openSettings(page, 'personalization');
   await settings.getByTestId('settings-navigation-position').click();
   await settings.getByText('顶部栏', { exact: true }).click();
   await expect(page.getByTestId('session-tabs')).toHaveAttribute('aria-orientation', 'horizontal');
-  await closeSettings(settings);
+  await closeAuxiliary(settings);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -58,7 +58,7 @@ test('left and top tabs keep actions at opposite ends, reorder persistently and 
   await expect(settings.getByRole('switch', { name: '隐藏工具栏', exact: true })).toBeVisible();
   await settings.getByTestId('settings-navigation-autoHide').click();
   await expect(settings.getByTestId('settings-navigation-autoHide')).toHaveAttribute('aria-checked', 'true');
-  await closeSettings(settings);
+  await closeAuxiliary(settings);
   await page.mouse.move(700, 400);
   await expect(page.getByTestId('sidebar-slot')).toHaveCSS('height', '0px');
   await expect.poll(async () => Math.round((await page.locator('aside.sidebar').boundingBox())!.y)).toBe(-52);

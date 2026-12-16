@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { closeSearch, closeSettings, E2E_BASE_URL, openSearch, openSettings, resetLearningData, sessionRow, uploadDocument } from './support';
+import { closeAuxiliary, E2E_BASE_URL, openSearch, openSettings, resetLearningData, sessionRow, uploadDocument } from './support';
 
 async function provider(page: Page): Promise<{ requests: unknown[]; aborted: number }> {
   const response = await page.request.get('http://127.0.0.1:4010/state');
@@ -204,7 +204,7 @@ test('independent search preserves the query, follows new sessions and changes s
     await expect(results.first().locator('.search-row-title')).toHaveCSS('font-size', '15.25px');
     await expect(page.getByTestId('sidebar-search')).toHaveCSS('font-size', '15.25px');
     await expect(input).toHaveValue('Alpha');
-    await closeSettings(settings);
+    await closeAuxiliary(settings);
     await search.setViewportSize({ width: 640, height: 410 });
     await search.screenshot({ path: 'test-results/session-search.png', animations: 'disabled' });
     await search.getByRole('button', { name: '清空搜索' }).click();
@@ -223,7 +223,7 @@ test('independent search preserves the query, follows new sessions and changes s
     await expect(sessionRow(page, 'Alpha.md')).toHaveClass(/active/);
     const again = await openSearch(page);
     await expect(again.getByTestId('session-search-input')).toHaveValue('');
-    await closeSearch(again);
+    await closeAuxiliary(again);
     await expect(page).toHaveURL(alpha);
     expect(extraStateRequests).toEqual([]);
   } finally {

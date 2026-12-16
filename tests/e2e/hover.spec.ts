@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { closeSearch, closeSettings, E2E_BASE_URL, openSearch, openSettings, resetLearningData, uploadDocument } from './support';
+import { closeAuxiliary, E2E_BASE_URL, openSearch, openSettings, resetLearningData, uploadDocument } from './support';
 
 async function surface(element: Locator) {
   return element.evaluate(el => {
@@ -67,7 +67,7 @@ test('turning off hover hints hides tooltips but keeps translation options on ho
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
     await toggle.click();
-    await closeSettings(settings);
+    await closeAuxiliary(settings);
     await page.reload();
     await expect(toggle).toBeEnabled();
     await expect(arrow).toHaveCount(0);
@@ -110,7 +110,7 @@ test('reader, settings and interactive translation options share the theme surfa
   await expect(page.getByRole('tooltip')).toHaveCSS('pointer-events', 'none');
   await hint(page, page.getByTestId('sidebar-new-chat'), '新建会话', `${mod} + N`);
   const searchWindow = await openSearch(page);
-  await closeSearch(searchWindow);
+  await closeAuxiliary(searchWindow);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await hint(page, page.getByTestId('session-row').getByRole('tab'), name)).toEqual(expected);
   expect(await hint(page, page.getByTestId('chat-tab-new'), '新对话', `${mod} + T`)).toEqual(expected);
@@ -137,6 +137,6 @@ test('reader, settings and interactive translation options share the theme surfa
   const settings = await openSettings(page, 'search');
   const handle = settings.getByTestId('settings-search-drag-bocha');
   expect(await hint(settings, handle, '点击展开或收起，拖动调整顺序')).toEqual(expected);
-  await closeSettings(settings);
+  await closeAuxiliary(settings);
   await expect(page.getByTestId('document-preview')).toHaveAttribute('data-ready', 'true');
 });

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { closeSearch, closeSettings, E2E_BASE_URL, openSearch, openSettings, pageOffsetFromCentre, resetLearningData, sessionRow, uploadDocument } from './support';
+import { closeAuxiliary, E2E_BASE_URL, openSearch, openSettings, pageOffsetFromCentre, resetLearningData, sessionRow, uploadDocument } from './support';
 
 const provider = 'http://127.0.0.1:4010';
 const mod = 'ControlOrMeta';
@@ -29,7 +29,7 @@ test('shortcuts open settings and search without the old guide; session cycling 
   await expect(settings.getByTestId('shortcut-key-previousPage')).toHaveText('PageUp');
   await expect(settings.getByTestId('shortcut-key-capture')).toBeVisible();
   await expect(settings.getByTestId('shortcut-key-stop')).toBeVisible();
-  await closeSettings(settings);
+  await closeAuxiliary(settings);
   for (const name of ['Alpha', 'Beta', 'Gamma']) {
     await press(page, 'n');
     await pdf(page, name);
@@ -46,7 +46,7 @@ test('shortcuts open settings and search without the old guide; session cycling 
   const url = page.url();
   await press(search, 'n');
   await search.keyboard.press('Control+Tab');
-  await closeSearch(search);
+  await closeAuxiliary(search);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page).toHaveURL(url);
   await press(page, 'n');
@@ -84,9 +84,9 @@ test('custom shortcuts reject conflicts, cancel, persist, unbind, restore and up
     await press(page, 'k');
     expect(page.context().pages()).toHaveLength(2);
     const searchWindow = await openSearch(page, `${mod}+j`);
-    await closeSearch(searchWindow);
+    await closeAuxiliary(searchWindow);
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await closeSettings(settings);
+    await closeAuxiliary(settings);
     await page.reload();
     settings = await openSettings(page, 'shortcuts');
     await expect(key('search')).toHaveText(`${prefix} + J`);
@@ -140,7 +140,7 @@ test('custom send and newline shortcuts work in both the composer and question e
     await newline.click();
     await settings.keyboard.press('Alt+Enter');
     await expect(newline).toHaveText('Alt + Enter');
-    await closeSettings(settings);
+    await closeAuxiliary(settings);
     const input = page.getByRole('textbox', { name: '你的问题' });
     await input.fill('第一行');
     await page.getByTestId('composer-send').hover();

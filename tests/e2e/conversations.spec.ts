@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { closeSettings, openSettings, resetLearningData, uploadDocument } from './support';
+import { closeAuxiliary, openSettings, resetLearningData, uploadDocument } from './support';
 
 type ProviderRequest = {
   messages: { role: string; content: unknown }[];
@@ -231,7 +231,7 @@ test('「设置 → 对话」 sets the courseware range sent with a question, an
   await expect.poll(() => chatSettings(page)).toEqual({ pagesBefore: 0, pagesAfter: 1, imagesBefore: 0, imagesAfter: 1, maxScreenshots: 6, maxQuotes: 10, maxAgentRounds: 3 });
   await expect(field('imagesBefore')).toHaveValue('0');
   await expect(field('imagesAfter')).toHaveValue('1');
-  await closeSettings(settings);
+  await closeAuxiliary(settings);
 
   await ask(page, '这一页和后一页是什么关系？');
   const readPages = (await providerRequests(page)).at(-1)!.tools?.find(tool => tool.function?.name === 'read_pages');

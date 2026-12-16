@@ -39,10 +39,15 @@ export async function openSearch(reader: Page, shortcut?: string): Promise<Page>
   return search;
 }
 
-export async function closeSearch(search: Page): Promise<void> {
-  const closed = search.waitForEvent('close');
-  await search.keyboard.down('Escape');
-  await closed;
+/** The close event can win the race with Chrome's keydown acknowledgement. Always require
+ * the actual window to close and the browser context to remain available. */
+export async function closeAuxiliary(page: Page): Promise<void> {
+  const closed = page.waitForEvent('close');
+  const dispatched = page.keyboard.down('Escape').catch((error: unknown) => {
+    if (!(error instanceof Error && error.message.includes('Target page, context or browser has been closed'))) throw error;
+  });
+  await Promise.all([closed, dispatched]);
+  expect(page.context().pages().length).toBeGreaterThan(0);
 }
 
 export async function openSettings(reader: Page, tab: string): Promise<Page> {
@@ -54,12 +59,6 @@ export async function openSettings(reader: Page, tab: string): Promise<Page> {
   return settings;
 }
 
-export async function closeSettings(settings: Page): Promise<void> {
-  const closed = settings.waitForEvent('close');
-  // The window can be destroyed between keydown and keyup.
-  await settings.keyboard.down('Escape');
-  await closed;
-}
 
 /** 课件标签；标题来自课件文件名或已有的会话名称。 */
 export function sessionRow(page: Page, title: string) {

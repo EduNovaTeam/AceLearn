@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { closeSettings, openSettings, resetLearningData, uploadDocument } from './support';
+import { closeAuxiliary, openSettings, resetLearningData, uploadDocument } from './support';
 
 test.beforeEach(async ({ page }) => {
   await page.request.get('http://127.0.0.1:4010/reset');
@@ -47,7 +47,7 @@ test('settings use one independent window; only overflowing panes scroll, even i
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   await expect(page.getByTestId('settings-tab-general')).toBeVisible();
-  await closeSettings(page);
+  await closeAuxiliary(page);
   await expect(reader.getByTestId('upload-dragger')).toBeVisible();
 });
 
@@ -101,7 +101,7 @@ test('interface text size has five stops and keeps precise values across windows
     await expect(input).toHaveValue('草稿不能被重置');
     expect(await documentSize()).toEqual(initial);
     await expect(zoom).toHaveText(before);
-    await closeSettings(settings);
+    await closeAuxiliary(settings);
     await page.reload();
     await expect(label).toHaveCSS('font-size', '15.99px');
     const reopened = await openSettings(page, 'personalization');
@@ -122,7 +122,7 @@ test('closing settings with an active field saves it without reopening the reade
   const next = previous === 9 ? 10 : 9;
   try {
     await limit.fill(String(next));
-    await closeSettings(settings);
+    await closeAuxiliary(settings);
     await expect(page).toHaveURL(url);
     await expect(input).toHaveValue('保留这段草稿');
     const reopened = await openSettings(page, 'chat');
@@ -149,7 +149,7 @@ test('formula filter persists and turning it on restores a previously translated
   await expect(copy).toContainText('x²+y²=1');
   await expect(copy.locator('.katex')).toHaveCount(1);
   await expect(copy).toContainText('【译】Price $100 for this book.');
-  await closeSettings(settings);
+  await closeAuxiliary(settings);
   await page.reload();
   const reopened = await openSettings(page, 'reading');
   await expect(reopened.getByTestId('settings-reading-filterFormula')).toHaveAttribute('aria-checked', 'true');

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { closeSettings, E2E_BASE_URL, openSettings, resetLearningData, uploadInput } from './support';
+import { closeAuxiliary, E2E_BASE_URL, openSettings, resetLearningData, uploadInput } from './support';
 
 /** A 2×2 PNG for the relative image next to the Markdown file. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==', 'base64');
@@ -151,7 +151,7 @@ test('Markdown draws mermaid diagrams in the theme colours, redraws them on a th
   const settings = await openSettings(page, 'personalization');
   await settings.locator('.theme-select').click();
   await settings.locator('.n-base-select-option', { hasText: 'Rosé Pine Moon' }).click();
-  await closeSettings(settings);
+  await closeAuxiliary(settings);
   await expect(diagram).toHaveAttribute('data-theme', 'rose-pine-moon');
   expect(await nodeFill()).not.toBe(lightFill);
 

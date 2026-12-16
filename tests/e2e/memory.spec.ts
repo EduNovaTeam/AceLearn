@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { lesson } from './fixtures';
-import { closeSettings, openSettings, resetLearningData, uploadDocument } from './support';
+import { closeAuxiliary, openSettings, resetLearningData, uploadDocument } from './support';
 
 /**
  * Learning memory with the model stand-in: on 「记住偏好」/「记住进度」 the stand-in calls profile_remember /
@@ -62,14 +62,14 @@ test('turning memory off removes the write tools; turning personalization off re
   const settings = await openSettings(page, 'memory');
   await settings.getByTestId('settings-memory-enabled').click();
   await expect.poll(async () => (await (await page.request.get('/api/settings')).json()).settings.capabilities.memory).toBe(false);
-  await closeSettings(settings);
+  await closeAuxiliary(settings);
   await ask(page, '记住偏好：只用英文回答');
   expect(toolNames((await providerRequests(page)).at(-1)!)).toEqual(['memory_recall', 'profile_recall', 'read_pages']);
 
   const reopened = await openSettings(page, 'memory');
   await reopened.getByTestId('settings-personalization-enabled').click();
   await expect.poll(async () => (await (await page.request.get('/api/settings')).json()).settings.capabilities.personalization).toBe(false);
-  await closeSettings(reopened);
+  await closeAuxiliary(reopened);
   await ask(page, '这一页讲了什么？');
   expect(toolNames((await providerRequests(page)).at(-1)!)).toEqual(['read_pages']);
 });

@@ -2,7 +2,7 @@ import { crc32 } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { chartPng } from './fixtures';
-import { closeSettings, E2E_BASE_URL, openSettings, resetLearningData, uploadDocument } from './support';
+import { closeAuxiliary, E2E_BASE_URL, openSettings, resetLearningData, uploadDocument } from './support';
 
 const SAME_ORIGIN = { Origin: E2E_BASE_URL };
 const PROVIDER_URL = 'http://127.0.0.1:4010';
@@ -133,7 +133,7 @@ async function switchThemedDocuments(page: Page): Promise<void> {
   const settings = await openSettings(page, 'personalization');
   await expect(settings.getByTestId('settings-beta')).toHaveText('BETA');
   await settings.getByTestId('settings-reading-themedDocuments').click();
-  await closeSettings(settings);
+  await closeAuxiliary(settings);
 }
 
 test.beforeEach(async ({ page }) => {
