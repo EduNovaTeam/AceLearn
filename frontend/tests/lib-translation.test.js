@@ -584,7 +584,7 @@ describe('PreviewTranslator', () => {
       expect(strong.textContent).toBe('浏览器再次译文')
       expect(parseFloat(target.style.fontSize)).toBeLessThan(20)
       expect(copy.lastElementChild.textContent).toBe('第二段')
-      view.apply(1, [null, null], { restore: () => true })
+      view.apply(1, [null, null], { fullPage: true })
       expect(target.style.fontSize).toBe('20px')
       expect(copy.textContent).toBe(page.textContent)
       expect(view.texts(1)).toEqual(['First heading', 'Second paragraph to translate'])
@@ -592,6 +592,40 @@ describe('PreviewTranslator', () => {
       instance.destroy()
       container.remove()
     }
+  })
+
+  it.each(['docx', 'md'])('restores a rejected fallback even if another piece in that %s paragraph is pending', async kind => {
+    const container = document.createElement('div')
+    const text = 'BrandName $x$ translate this explanation'
+    container.innerHTML = `<section class="md-unit"><p>${text}</p></section>`
+    const page = container.firstElementChild
+    const office = kind === 'md' ? new MarkdownDocument(container, [{ start: 0, end: 1 }], [text]) : {
+      kind, container, pageCount: 1, page: () => page, pagesOf: root => [root.firstElementChild], pageText: () => text,
+    }
+    const translate = vi.fn().mockResolvedValueOnce({ complete: false, blocks: [] })
+      .mockImplementationOnce(async (_id, body) => ({ complete: false, blocks: [{ ...body.blocks[0], status: 'unchanged' }] }))
+      .mockImplementationOnce(async (_id, body) => ({ complete: true, blocks: [
+        { ...body.blocks[0], status: 'unchanged' }, { id: body.blocks[1].id, status: 'translated', text: '解释' },
+      ] }))
+    const fallback = vi.fn().mockResolvedValueOnce(['已否决的翻译', null]).mockResolvedValueOnce([null])
+    const instance = new PreviewTranslator({ sessionId: 'course', document: { kind, office }, translate, fallback })
+    try {
+      instance.configure({ source: 'en', target: 'zh-Hans' })
+      await instance.check()
+      instance.setEnabled(true)
+      const copy = instance.getSnapshot().view.pages[0]
+      instance.request([1])
+      await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('error'))
+      expect(copy.textContent).toBe('已否决的翻译 $x$ translate this explanation')
+      instance.retry(1)
+      await vi.waitFor(() => expect(instance.getSnapshot().pages.get(1)?.status).toBe('error'))
+      expect(copy.textContent).toBe(text)
+      expect(fallback.mock.calls[1][0]).toEqual(['translate this explanation'])
+      instance.retry(1)
+      await instance.settle()
+      expect(copy.textContent).toBe('BrandName $x$ 解释')
+      expect(page.textContent).toBe(text)
+    } finally { instance.destroy() }
   })
 
   it.each([['zh-Hant', '電腦與網路課程介紹'], ['ja', '情報処理技術者試験']])('translates Han-only blocks from %s into simplified Chinese', async (source, title) => {
@@ -938,6 +972,7 @@ describe('formula protection', () => {
   it('consumes bare and control-sequence arguments and only the declared environment options', () => {
     const expressions = [
       String.raw`\sqrt[3]x`, String.raw`\frac12`, String.raw`\frac x{y}`, String.raw`\frac{a} \beta`,
+      String.raw`\sin^2`, String.raw`\log_{10}`, String.raw`\arctan ^{2}`, String.raw`\custom_{i}^2`,
       String.raw`\sqrt [n] \alpha_i`, String.raw`\hat θ`, String.raw`\sum_\alpha^{n}`,
       String.raw`\begin{array}{lr}`, String.raw`\begin {array} [t] {l@{\,}r}`, String.raw`\end{array}`,
       String.raw`\begin{alignedat}[t]{3}`, String.raw`\begin{tabular*}{10cm}[b]{cc}`,
@@ -1063,14 +1098,16 @@ describe('formula-aware PreviewTranslator', () => {
   })
 
   it('keeps token arguments and array specifications out of the model request and restores their exact spacing', async () => {
-    const source = String.raw`Use \sqrt[3]x and \begin{array}{lr} today`
+    const source = String.raw`Use \sqrt[3]x and \begin{array}{lr} today; evaluate \sin^2 x and \log_{10} y`
     const { instance, translate } = formulaTranslator({ items: () => [item(source, 60, 60)] })
     await instance.check()
     instance.setEnabled(true)
     instance.request([1])
     await instance.settle()
-    expect(translate.mock.calls[0][1].blocks.map(block => block.text)).toEqual(['Use', 'and', 'today'])
-    expect(instance.getSnapshot().pages.get(1).texts).toEqual([String.raw`译:Use \sqrt[3]x 译:and \begin{array}{lr} 译:today`])
+    expect(translate.mock.calls[0][1].blocks.map(block => block.text)).toEqual(['Use', 'and', 'today; evaluate', 'x and', 'y'])
+    expect(instance.getSnapshot().pages.get(1).texts).toEqual([
+      String.raw`译:Use \sqrt[3]x 译:and \begin{array}{lr} 译:today; evaluate \sin^2 译:x and \log_{10} 译:y`,
+    ])
   })
 
   it('translates only the text of a mixed block and keeps the formula exactly where it was', async () => {

@@ -15,7 +15,7 @@ const FUNCTIONS = new Set([
   'log', 'ln', 'lg', 'exp', 'lim', 'max', 'min', 'sup', 'inf', 'det', 'dim', 'ker', 'gcd', 'lcm', 'mod', 'deg', 'arg', 'sgn',
 ])
 /**
- * 常见的 TeX 命令：命令名不在表里时必须紧跟 { 参数才算公式，
+ * 常见的 TeX 命令：表外命令须有完整的花括号参数或上下标，
  * 避免把 Windows 路径（\Users、\Documents）或转义字符当成公式。
  */
 const TEX_COMMANDS = new Set([
@@ -148,7 +148,8 @@ function texCommand(source, start) {
   const match = /^\\([A-Za-z]{2,})/.exec(source.slice(start, start + 40))
   if (!match) return 0
   const name = match[1]
-  let cursor = start + match[0].length
+  const commandEnd = start + match[0].length
+  let cursor = commandEnd
   if (name === 'begin') return environmentEnd(source, cursor)
   const required = TWO_ARGUMENTS.has(name) ? 2 : ONE_ARGUMENT.has(name) ? 1 : 0
   for (let i = 0; i < required; i++) {
@@ -164,13 +165,11 @@ function texCommand(source, start) {
     cursor = end
   }
   if (!required) {
-    const commandEnd = cursor
     while (source[cursor] === '{') {
       const end = balanced(source, cursor)
       if (end < 0) break
       cursor = end
     }
-    if (cursor === commandEnd && !TEX_COMMANDS.has(name)) return 0
   }
   for (;;) {
     const next = skipSpace(source, cursor)
@@ -179,6 +178,7 @@ function texCommand(source, start) {
     if (end < 0) break
     cursor = end
   }
+  if (!required && cursor === commandEnd && !TEX_COMMANDS.has(name) && !FUNCTIONS.has(name)) return 0
   return cursor
 }
 

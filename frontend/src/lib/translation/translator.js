@@ -358,9 +358,8 @@ export class PreviewTranslator {
         else gateway = true
       }
       const engine = browser ? (gateway ? 'mixed' : 'browser') : 'gateway'
-      if (!pdf) this.snapshot.view?.apply(pageNumber, texts, {
-        restore: index => parts[index].every(part => part.math || !part.core || blockStates[part.id]?.status === 'unchanged'),
-      })
+      // assemble 已包含每个仍有效的分片。整页快照的 null 表示该段再无有效译文，即使部分片段仍可重试。
+      if (!pdf) this.snapshot.view?.apply(pageNumber, texts, { fullPage: true })
       this.setPage(pageNumber, { status: complete ? 'done' : 'error', texts, blockStates, engine,
         ...(!complete ? { error: failure } : {}), ...(pdf ? { blocks } : {}) })
     } catch (error) {

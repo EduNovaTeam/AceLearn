@@ -158,17 +158,17 @@ export class OfficeTranslation {
     return this.paragraphs(pageNumber).map(({ source }) => paragraphText(source))
   }
 
-  /** null leaves a pending block alone. Only an explicit unchanged result may revert a prior translation. */
-  apply(pageNumber, texts, { restore } = {}) {
+  /** 增量更新跳过 null，整页结果则把无译文的段落还原成原始节点。 */
+  apply(pageNumber, texts, { fullPage = false } = {}) {
     const indexes = this.translated.get(pageNumber) ?? new Set()
     if (this.protectedText) {
-      this.protectedText.apply(pageNumber, texts, indexes, restore)
+      this.protectedText.apply(pageNumber, texts, indexes, fullPage)
     } else {
       this.paragraphs(pageNumber).forEach(({ source, target }, index) => {
         if (typeof texts[index] === 'string') {
           replaceParagraph(target, texts[index])
           indexes.add(index)
-        } else if (indexes.has(index) && restore?.(index)) {
+        } else if (fullPage && indexes.has(index)) {
           const original = textNodes(source)
           textNodes(target).forEach((node, i) => { node.data = original[i].data })
           indexes.delete(index)

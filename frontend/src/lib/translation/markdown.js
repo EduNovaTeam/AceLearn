@@ -95,14 +95,14 @@ export class MarkdownTranslation {
     })
   }
 
-  apply(pageNumber, texts, indexes, restore) {
+  apply(pageNumber, texts, indexes, fullPage) {
     this.blocks(pageNumber).forEach(({ source, target }, index) => {
       if (typeof texts[index] === 'string') {
         const { leading, trailing } = runWhitespace(source)
         target.nodes[0].data = `${leading}${texts[index]}${trailing}`
         for (let i = 1; i < target.nodes.length; i++) target.nodes[i].data = ''
         indexes.add(index)
-      } else if (indexes.has(index) && restore?.(index)) {
+      } else if (fullPage && indexes.has(index)) {
         // A model-confirmed original supersedes the browser translation. Keep each original node and its whitespace.
         target.nodes.forEach((node, i) => { node.data = source.nodes[i].data })
         indexes.delete(index)
